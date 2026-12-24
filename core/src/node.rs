@@ -3,14 +3,13 @@ use crate::{
     saved::Saved,
     wire::{self, ALPN, Message},
 };
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use futures::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr, Watcher,
     address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item as Found},
     endpoint::{
-        BindOpts, Builder, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream, SendStream, VarInt,
-        presets,
+        BindOpts, Builder, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream, SendStream, presets,
     },
 };
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
@@ -27,7 +26,7 @@ use tokio::{sync::mpsc, task::JoinSet, time::timeout};
 const NOTHING_IN_COMMON: &str = "error 120";
 const PHONE: bool = cfg!(target_os = "android");
 const PATIENCE: Duration = Duration::from_secs(20);
-const PUNCH: Duration = Duration::from_secs(15);
+const PUNCH: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(15);
 const WINDOW: u32 = 16 * 1024 * 1024;
 
@@ -193,7 +192,7 @@ async fn listen(endpoint: Endpoint, name: String, welcome: Welcome, heard: mpsc:
 
 async fn answer(incoming: Incoming, hello: Message) -> Result<Opened> {
     let conn = incoming.await?;
-    direct(&conn).await?;
+    find_direct(&conn).await;
     let (mut send, mut recv) = conn.accept_bi().await?;
     let (name, addr, quiet, phone) = greeting(&conn, &mut recv).await?;
     wire::write(&mut send, &hello).await?;
@@ -210,7 +209,7 @@ pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String, quie
             }
             _ => error.into(),
         })?;
-        direct(&conn).await?;
+        find_direct(&conn).await;
         let (mut send, mut recv) = conn.open_bi().await?;
         wire::write(&mut send, &Message::Hello { name, addr: endpoint.addr(), quiet, phone: PHONE }).await?;
         let (name, addr, _, phone) = greeting(&conn, &mut recv).await?;
@@ -227,26 +226,26 @@ async fn greeting(conn: &Connection, recv: &mut RecvStream) -> Result<(String, E
     Ok((wire::tidy(&name), addr, quiet, phone))
 }
 
-async fn direct(conn: &Connection) -> Result<()> {
-    timeout(PUNCH, find_direct(conn)).await.context("The two networks do not allow a direct connection.")?
-}
-
-async fn find_direct(conn: &Connection) -> Result<()> {
+async fn find_direct(conn: &Connection) {
     let mut paths = conn.paths_stream();
-    while let Some(paths) = paths.next().await {
-        if paths.iter().any(|path| path.is_selected() && path.is_ip()) {
-            return Ok(());
+    let direct = async {
+        while let Some(paths) = paths.next().await {
+            if paths.iter().any(|path| path.is_selected() && path.is_ip()) {
+                return;
+            }
         }
-    }
-    Err(conn.close_reason().context("The connection ended.")?.into())
+    };
+    timeout(PUNCH, direct).await.ok();
 }
 
-pub async fn stay_direct(conn: Connection) {
+pub async fn follow_path(conn: Connection, relayed: impl Fn(bool)) {
     let mut paths = conn.paths_stream();
+    let mut before = None;
     while let Some(paths) = paths.next().await {
-        if paths.iter().any(|path| path.is_selected() && !path.is_ip()) {
-            conn.close(VarInt::from_u32(1), b"no longer direct");
-            return;
+        let now = paths.iter().find(|path| path.is_selected()).map(|path| !path.is_ip());
+        if let Some(now) = now.filter(|_| now != before) {
+            before = Some(now);
+            relayed(now);
         }
     }
 }

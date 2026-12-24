@@ -11,12 +11,14 @@ connect, and nothing else.
 | Where the two are | How they connect |
 | --- | --- |
 | On the same network | They see each other by themselves (mDNS). Networks that keep devices apart, like many guest networks, prevent this |
-| Apart, both online | With a username. The server asks the other person, and a relay carries the first packets until both routers let the other one in |
+| Apart, both online | With a username. The server asks the other person, and a relay carries the packets until both routers let the other one in, or for as long as they do not |
 | Apart, without the server | With a link, when one of them can be reached from outside |
 
-The relays are the free public ones of [iroh](https://docs.iroh.computer/concepts/relays). Files, chat and calls never go
-through them: Tincan waits for a direct connection, and hangs up if it is lost. [`security.md`](security.md) says who
-sees what.
+The relays are the free public ones of [iroh](https://docs.iroh.computer/concepts/relays). Tincan waits five seconds for
+a direct connection. Without one it goes on through a relay, says **Through a relay** in the chat, and moves to a direct
+path as soon as there is one. The relays are shared by many and let about 50 KB a second through (measured in December
+2026). A screen shared through one starts at the lowest quality and stays there, so that voices keep their room.
+[`security.md`](security.md) says who sees what.
 
 ## The server
 

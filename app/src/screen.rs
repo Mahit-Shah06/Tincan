@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tincan_core::{EndpointId, Place, View};
 
 const SIDE: Pixels = px(372.);
-const GAP: Pixels = px(12.);
+const RIM: Pixels = px(8.);
 
 #[derive(Default)]
 pub struct Screens(HashMap<EndpointId, (View, Option<Arc<RenderImage>>)>);
@@ -40,13 +40,13 @@ impl Screens {
         }
     }
 
-    fn height(&self, area: Size<Pixels>) -> Pixels {
+    fn height(&self, wide: Pixels, most: Pixels) -> Pixels {
         let tall = self.0.values().filter_map(|(_, image)| image.as_ref()).map(|image| {
             let size = image.size(0);
             size.height.0 as f32 / size.width.0.max(1) as f32
         });
         let tall = tall.reduce(f32::max).unwrap_or(0.5625) / self.0.len().max(1) as f32;
-        (area.width * tall).min(area.height * 0.45)
+        ((wide - RIM * 2.) * tall + RIM * 2.).min(most)
     }
 }
 
@@ -86,12 +86,8 @@ impl Root {
         div().absolute().inset(rim).flex().gap(px(4.)).children(images)
     }
 
-    fn is_watching(&self, place: Place) -> bool {
+    pub fn is_watching(&self, place: Place) -> bool {
         !self.screens.is_empty() && self.people.on_call == Some(place)
-    }
-
-    pub fn has_panels(&self, place: Place, window: &Window) -> bool {
-        self.is_watching(place) && !compact(window)
     }
 
     pub fn beside_screens(&self, place: Place, talk: Div, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -100,27 +96,30 @@ impl Root {
             return whole.child(talk.flex_1().min_w_0());
         }
         let colors = palette(cx);
+        let edge = colors.ink.opacity(0.25);
         let stage = pressable(div().id("stage"), "Fill the screen", cx)
             .relative()
+            .flex_none()
+            .rounded(PANE)
+            .border_color(edge)
             .bg(colors.stage)
+            .child(self.pictures(RIM))
             .on_click(cx.listener(|root, _, window, cx| root.fill(true, window, cx)));
-        if compact(window) {
-            let stage = stage.border_0().flex_none().w_full().h(self.screens.height(window.viewport_size()));
-            return whole
-                .flex_col()
-                .child(stage.child(self.pictures(Pixels::ZERO)))
-                .child(talk.flex_1().min_h_0().w_full());
-        }
-        let edge = colors.ink.opacity(0.25);
-        let stage = stage.flex_1().min_w_0().rounded(px(16.)).border_2().border_color(edge);
         let talk = talk
             .flex_none()
-            .w(SIDE)
-            .rounded(px(16.))
+            .rounded(PANE)
             .border_2()
             .border_color(edge)
             .bg(colors.stage.opacity(if colors.dark { 0.35 } else { 0.06 }));
-        whole.gap(GAP).px(GAP).pb(GAP + edges(window).bottom).child(stage.child(self.pictures(px(8.)))).child(talk)
+        let edges = edges(window);
+        let whole = whole.gap(GAP).px(GAP);
+        if compact(window) {
+            let area = window.viewport_size();
+            let most = (area.height - edges.top - edges.bottom) * 0.45;
+            let stage = stage.w_full().h(self.screens.height(area.width - GAP * 2., most));
+            return whole.flex_col().pb(GAP + edges.bottom).child(stage).child(talk.flex_1().min_h_0().w_full());
+        }
+        whole.pb(GAP).child(stage.flex_1().min_w_0()).child(talk.w(SIDE))
     }
 
     pub fn filled(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {

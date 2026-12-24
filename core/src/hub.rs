@@ -27,7 +27,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -156,6 +156,7 @@ pub enum Command {
     Deafen(bool),
     Hold(bool),
     Play(Play),
+    Fold(bool),
     Volume(EndpointId, Kind, f32),
     Devices,
     Sound(Choice),
@@ -183,6 +184,7 @@ pub enum Event {
     Nearby(Vec<Nearby>),
     Online(HashSet<EndpointId>),
     Person { id: EndpointId, name: String, standing: Standing },
+    Relayed(EndpointId, bool),
     WantsFriend(EndpointId),
     Mood(EndpointId, Mood),
     Said(Said),
@@ -248,6 +250,7 @@ struct Peer {
     mine: bool,
     open: bool,
     quiet: bool,
+    relayed: Arc<AtomicBool>,
     last: Cell<Instant>,
     wants_friend: bool,
     asked_friend: bool,
@@ -1137,6 +1140,10 @@ impl Hub {
                 self.saved.play = play;
                 self.keep_and_tell();
             }
+            Command::Fold(folded) => {
+                self.saved.folded = folded;
+                self.keep_and_tell();
+            }
             Command::Volume(id, kind, volume) => {
                 self.mixer.set_volume(id, kind, volume);
                 if kind == Kind::Voice {
@@ -1273,7 +1280,12 @@ impl Hub {
         let (out, outgoing) = mpsc::unbounded_channel();
         tokio::spawn(write_all(send, outgoing));
         tokio::spawn(read_all(conn.clone(), recv, self.news.clone()));
-        tokio::spawn(node::stay_direct(conn.clone()));
+        let (events, relayed) = (self.events.clone(), Arc::<AtomicBool>::default());
+        let tells = relayed.clone();
+        tokio::spawn(node::follow_path(conn.clone(), move |relayed| {
+            tells.store(relayed, Ordering::Relaxed);
+            events.unbounded_send(Event::Relayed(id, relayed)).ok();
+        }));
         let peer = Peer {
             conn,
             name: name.clone(),
@@ -1282,6 +1294,7 @@ impl Hub {
             mine,
             open: false,
             quiet,
+            relayed,
             last: Cell::new(Instant::now()),
             wants_friend: false,
             asked_friend: false,
@@ -1756,12 +1769,13 @@ impl Hub {
         if let Err(error) = self.mixer.listen_to(&with) {
             self.problem(format!("The call has no sound: {error:#}"));
         }
-        let with = with.iter().filter_map(|id| Some((*id, self.peers.get(id)?.conn.clone())));
+        let with = with.iter().filter_map(|id| Some((*id, self.peers.get(id)?)));
+        let with = with.map(|(id, peer)| (id, peer.conn.clone(), peer.relayed.clone()));
         let with: Vec<_> = with.collect();
         if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
             share.0.show_to(&with);
         }
-        *self.listeners.lock().unwrap() = with.into_iter().map(|(_, conn)| conn).collect();
+        *self.listeners.lock().unwrap() = with.into_iter().map(|(_, conn, _)| conn).collect();
         self.tell(Event::Call { place, people, mine: ours == Some(place) });
     }
 

@@ -15,11 +15,15 @@ use tincan_core::{
 
 actions!(tincan, [Close, Search]);
 
-const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. Relays run by n0 help the two devices find a way to each other, and see their IP addresses. Files, messages and calls go straight between you, never through either.";
+const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. Relays run by n0 help the two devices find a way to each other, and see their IP addresses. Files, messages and calls go straight between you. Where two networks do not allow that, a relay passes them on, locked so that it cannot read them.";
 
 pub fn bind_keys(cx: &mut App) {
     let window = Some("Tincan");
-    cx.bind_keys([KeyBinding::new("escape", Close, window), KeyBinding::new(command!("k"), Search, window)]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, window),
+        KeyBinding::new("shift-escape", Close, window),
+        KeyBinding::new(command!("k"), Search, window),
+    ]);
 }
 
 pub enum Sheet {

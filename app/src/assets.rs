@@ -38,6 +38,7 @@ icons![
     "monitor-up",
     "monitor-x",
     "moon",
+    "panel-left",
     "paperclip",
     "pause",
     "pencil",

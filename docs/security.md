@@ -8,7 +8,7 @@ What Tincan protects, how, and where it stops. Last reviewed on 24 December 2026
 | --- | --- | --- |
 | The person you are connected to | Your name, your IP addresses, what you send them, and your status if you are friends | Anything you send to someone else |
 | The username server (`server/`, on Cloudflare) | Your username, name, line and photo, the public keys of your devices, when you are online, your IP address, and whose devices look for whom | Your password, files, messages, calls, screens |
-| The relays run by n0 | The IP addresses and keys of two devices that look for each other | Anything readable: a connection through a relay is encrypted before it gets there, and Tincan sends nothing of yours until a direct path is found |
+| The relays run by n0 | The IP addresses and keys of two devices that look for each other. When their networks allow no direct path, also when and how much they send | Anything readable: messages, files, calls and screens are encrypted on your device, and only the other person can open them |
 | Someone on the same Wi-Fi | Your name, key and local address, unless **Hide on this network** is on | Anything readable |
 | Someone who only knows your username | Your name, your line and your photo | Your key, your IP address, or whether you are online, until you let them in |
 
@@ -83,7 +83,8 @@ A **link** holds the key itself, so it needs no such check when it reached you s
   can fill the disk. You can switch it off for one friend or for a list, and be asked again.
 - A group is as trusted as its members: any member can add someone, and pass on what was written and sent since that
   person joined. Every message is signed by who wrote it, so nobody can change it or make one up on the way.
-- Being let in shows them your IP address. That is what a direct connection is.
+- Being let in shows them your IP address, also when a relay is used, because both devices keep trying to reach each
+  other directly.
 
 ## Known limits
 

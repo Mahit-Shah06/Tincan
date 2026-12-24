@@ -70,7 +70,15 @@ pub enum Mood {
     Busy,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub key: u16,
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Play {
     pub push: bool,
@@ -80,6 +88,27 @@ pub struct Play {
     pub bare: bool,
     pub closes: bool,
     pub told: bool,
+    pub chat: Option<Shortcut>,
+    pub chat_at: Option<(i32, i32)>,
+    pub voices_at: Option<(i32, i32)>,
+}
+
+impl Default for Play {
+    fn default() -> Self {
+        let tilde = Shortcut { key: 0xC0, shift: true, control: false, alt: false };
+        Self {
+            push: false,
+            talk: None,
+            mute: None,
+            deafen: None,
+            bare: false,
+            closes: false,
+            told: false,
+            chat: Some(tilde),
+            chat_at: None,
+            voices_at: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,6 +177,7 @@ pub struct Saved {
     pub mood: Mood,
     pub nicks: HashMap<EndpointId, String>,
     pub play: Play,
+    pub folded: bool,
 }
 
 impl Saved {

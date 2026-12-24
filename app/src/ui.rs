@@ -6,6 +6,9 @@ use std::{sync::LazyLock, time::Duration};
 pub const TITLEBAR: Pixels = px(36.);
 pub const RADIUS: Pixels = px(12.);
 pub const NARROWEST: Pixels = px(820.);
+pub const GAP: Pixels = px(10.);
+pub const PANE: Pixels = px(16.);
+const RING: Pixels = px(8.);
 
 pub fn wants_own_frame() -> bool {
     static ASKED: LazyLock<bool> = LazyLock::new(|| std::env::var("TINCAN_FRAME").is_ok_and(|frame| frame == "own"));
@@ -23,6 +26,14 @@ pub fn edges(window: &Window) -> Edges<Pixels> {
 
 pub fn compact(window: &Window) -> bool {
     window.viewport_size().width < NARROWEST
+}
+
+pub fn above_pane(above: Pixels, window: &Window) -> Pixels {
+    if has_titlebar(window) { RING } else { GAP + above }
+}
+
+pub fn round_off(ground: Hsla) -> Div {
+    div().absolute().inset(-RING).border(RING).border_color(ground).rounded(PANE + RING)
 }
 
 pub fn lively() -> SpringConfig {

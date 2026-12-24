@@ -35,7 +35,9 @@ in it.
 On Windows, Tincan stays out of the way of a game:
 
 - **Push to talk, mute and hear nobody** with any key or mouse button, inside the game.
-- **Who is talking** shows in a corner of games that run borderless. Clicks go through it.
+- **Who is talking** shows over games that run borderless. Clicks go through it.
+- **Chat inside the game** with `Shift+~`, or keys of your own. Write, press Enter, and Escape takes you back. While it is
+  open, drag the chat and the voices to where you like them.
 - **Your screen is recorded and packed on the graphics card**, by the part made for video, so the processor is left to
   the game. Without such a card, the processor does it.
 - **A big file does not drown a voice.** Files take what the line has to spare, and calls stay without delay.
@@ -44,7 +46,8 @@ On Windows, Tincan stays out of the way of a game:
 
 ## Nobody misses anything
 
-- **Friends and groups stay beside the chat**, with whoever wrote last on top. `Ctrl+K` finds anyone.
+- **Friends and groups stay beside the chat**, with whoever wrote last on top. The button beside the name hides them, and
+  `Ctrl+K` finds anyone.
 - **Say how you are:** online, away, or busy, so that nothing pops up. Give a friend a nickname only you see.
 - **Online is not connected.** You see who is there. The thread between you appears when you press **Connect**, and is
   cut when you press **Disconnect**.
@@ -77,8 +80,9 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
 
 ## Good to know
 
-- A few networks allow no direct connection at all, mostly mobile ones on both sides. Tincan then says so instead of
-  sending your things through someone else.
+- Some networks allow no direct connection, mostly mobile ones. Then a free public relay passes everything on, locked so
+  that it cannot read it, and the chat says **Through a relay**. It carries about 50 KB a second: enough to write and
+  talk, but a shared screen is small and coarse, and big files take hours.
 - A paused file goes on as long as both have Tincan open. Closing it starts the file over.
 - Android shows screens and plays their sound, but does not share its own.
 - On Wayland, the system chooses what can be shared.

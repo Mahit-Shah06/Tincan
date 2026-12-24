@@ -1,6 +1,6 @@
 use crate::app::{Draft, Root};
 use crate::clock;
-use crate::linen::{cloth, medal, patch, placed, sewing};
+use crate::linen::{cloth, medal, patch, placed, seam, sewing};
 use crate::people::{Entry, Face, Moving, What};
 use crate::theme::{paint, palette};
 use crate::ui::*;
@@ -50,12 +50,11 @@ impl Root {
         if let Some(cords) = &self.cords {
             cords.update(cx, |cords, cx| cords.show(lines, cx));
         }
-        let anyone = faces.iter().any(Face::is_open);
-        let can_write = anyone || self.can_wait(place);
+        let can_write = self.can_write(place);
         self.composer.update(cx, |field, cx| field.hint(self.people.hint(place, can_write), cx));
         let talk = self.people.talk(place);
         let (state, quiet) = (talk.list.clone(), talk.entries.is_empty());
-        let panels = self.has_panels(place, window);
+        let (panels, paned) = (self.is_watching(place), !compact(window));
         let root = cx.entity();
         let entries = list(state, move |ix, window, cx| root.update(cx, |root, cx| root.entry(place, ix, window, cx)))
             .size_full()
@@ -100,14 +99,23 @@ impl Root {
             .flex_none()
             .gap(px(6.))
             .mx(px(if panels { 8. } else { 12. }))
-            .mb(if panels { px(8.) } else { px(12.) + edges(window).bottom })
+            .mb(match (panels, paned) {
+                (true, _) => px(8.),
+                (_, true) => px(14.),
+                _ => px(12.) + edges(window).bottom,
+            })
             .mt(px(10.))
             .p(px(9.))
             .when(!can_write, |el| el.opacity(0.55))
             .children(self.drafting(place, cx))
             .child(row)
             .when(!panels, |el| el.flex_1().max_w(COLUMN));
-        let (inside, below) = if panels { (Some(composer), None) } else { (None, Some(composer)) };
+        let centred = |composer: Div| div().flex().flex_none().justify_center().child(composer);
+        let (inside, below) = match (panels, paned) {
+            (true, _) => (Some(composer), None),
+            (_, true) => (Some(centred(composer)), None),
+            _ => (None, Some(centred(composer))),
+        };
         let entries = div().relative().flex_1().min_h_0().child(entries).children(hint);
         let talk = div().flex().flex_col().child(entries).children(inside);
         div()
@@ -116,6 +124,12 @@ impl Root {
             .size_full()
             .flex()
             .flex_col()
+            .when(paned, |el| {
+                el.pt(above_pane(self.above(window), window))
+                    .pl(if self.may_have_side(window) { Pixels::ZERO } else { GAP })
+                    .pr(GAP)
+                    .pb(GAP + edges(window).bottom)
+            })
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(colors.thread.opacity(0.12)))
             .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, _, cx| {
                 root.send(place, paths.paths().to_vec(), cx);
@@ -130,9 +144,10 @@ impl Root {
                     .child(cloth(cx))
                     .child(self.head(place, faces, window, cx))
                     .children(self.call_strip(place, window, cx))
-                    .child(self.beside_screens(place, talk, window, cx)),
+                    .child(self.beside_screens(place, talk, window, cx))
+                    .when(paned, |el| el.child(round_off(colors.tin)).child(seam(12., colors.ink.opacity(0.3)))),
             )
-            .children(below.map(|composer| div().flex().flex_none().justify_center().child(composer)))
+            .children(below)
     }
 
     fn head(
@@ -145,7 +160,7 @@ impl Root {
         let colors = palette(cx);
         let narrow = compact(window);
         let edges = edges(window);
-        let above = self.above(window);
+        let above = if narrow { self.above(window) } else { Pixels::ZERO };
         let on_call = self.people.on_call == Some(place);
         let roomy = window.viewport_size().height - edges.top - edges.bottom > px(560.);
         let thread = roomy && !(on_call && (narrow || !self.screens.is_empty()));
@@ -174,6 +189,7 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(if narrow { 4. } else { 8. }))
+            .when(!has_titlebar(window) && self.may_have_side(window), |el| el.child(self.fold_button(colors.ink, cx)))
             .child(self.back(place, cx))
             .child(self.names(place, &faces, narrow, cx))
             .children(self.acts(place, &faces, cx));

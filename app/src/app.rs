@@ -152,7 +152,7 @@ impl Root {
     }
 
     fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        let looking_at = self.page.filter(|_| window.is_window_active());
+        let looking_at = self.chatting().or(self.page.filter(|_| window.is_window_active()));
         let was_empty = matches!(event, Event::Call { place, .. } if self.people.in_room(place) == 0);
         self.people.hear(&event, looking_at);
         match &event {
@@ -247,7 +247,7 @@ impl Root {
                 }
             }
             Event::Levels(levels) => {
-                if let Some(cords) = &self.cords {
+                if let Some(cords) = self.cords.as_ref().filter(|_| !self.in_game()) {
                     cords.update(cx, |cords, cx| cords.hum(levels, cx));
                 }
                 let mine = levels.iter().find(|(id, _)| Some(*id) == self.me);
@@ -285,14 +285,14 @@ impl Root {
             _ => {}
         }
         #[cfg(windows)]
-        self.keep_up(cx);
+        self.keep_up();
         #[cfg(target_os = "android")]
         crate::android::stay_with(&self.people, !self.screens.is_empty());
         cx.notify();
     }
 
     fn alert(&self, tag: String, title: String, body: &str, window: &Window, cx: &App) {
-        if !window.is_window_active() && !self.is_busy() {
+        if !window.is_window_active() && !self.is_busy() && self.chatting().is_none() {
             let body: String = body.chars().take(160).collect();
             #[cfg(target_os = "android")]
             crate::android::notify(&tag, &title, &body);
@@ -373,7 +373,7 @@ impl Root {
     pub fn say_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text().trim().to_owned();
         let Some(place) = self.page.filter(|_| !text.is_empty()) else { return };
-        let is_kept = self.can_wait(place) || self.people.others(place).iter().any(|face| face.is_open());
+        let is_kept = self.can_write(place);
         self.handle.tell(match self.draft {
             Draft::New => Command::Say(place, text),
             Draft::Reply(to) => Command::Reply(place, to, text),
@@ -420,6 +420,30 @@ impl Root {
             Place::Peer(id) => self.people.saved.knows(id),
             Place::Group(id) => self.people.saved.group(id).is_some(),
         }
+    }
+
+    pub fn can_write(&self, place: Place) -> bool {
+        self.can_wait(place) || self.people.others(place).iter().any(Face::is_open)
+    }
+
+    #[cfg(windows)]
+    fn chatting(&self) -> Option<Place> {
+        self.pc.chatting
+    }
+
+    #[cfg(not(windows))]
+    fn chatting(&self) -> Option<Place> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn in_game(&self) -> bool {
+        self.pc.game.is_some()
+    }
+
+    #[cfg(not(windows))]
+    fn in_game(&self) -> bool {
+        false
     }
 
     pub fn send(&mut self, place: Place, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -713,7 +737,7 @@ impl Root {
         arriving(key, card).into_any_element()
     }
 
-    fn titlebar(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+    fn titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = palette(cx);
         let control = |label: &'static str, name: &'static str, area: WindowControlArea, act: fn(&mut Window)| {
             let closes = matches!(area, WindowControlArea::Close);
@@ -745,7 +769,16 @@ impl Root {
             .flex_none()
             .h(TITLEBAR)
             .w_full()
-            .child(title("Tincan", 17.).absolute().left(px(18.)).top(px(9.)).text_color(colors.on_tin))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(18.))
+                    .child(title("Tincan", 17.).text_color(colors.on_tin))
+                    .when(self.may_have_side(window), |el| el.child(self.fold_button(colors.on_tin, cx))),
+            )
             .child(handle)
             .child(control("Minimise", "minus", WindowControlArea::Min, |window| window.minimize_window()))
             .child(control(grow, "square", WindowControlArea::Max, |window| window.zoom_window()))
@@ -778,7 +811,7 @@ impl Render for Root {
             Some(place) => self.talk_page(place, window, cx).into_any_element(),
             None => self.shelf_page(window, cx).into_any_element(),
         };
-        let side = self.has_side(window).then(|| self.side(window, cx));
+        let side = self.side(window, cx);
         let edges = edges(window);
         let below = px(if self.elsewhere().is_some() { 112. } else { 50. }) + edges.top;
         let said = self.said.clone().map(|text| {

@@ -12,8 +12,9 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 - Conventional Commits. After the first version: an issue, a branch, and a pull request that closes it, merged with a
   title like `feat: calls (#4)`.
 - The server in `server/` knows usernames, a locked form of each password, profiles, keys, who is online and who knocks
-  on whom, and nothing else. Files, chat and calls only go over a direct connection: `node::direct` waits for one, and
-  `node::stay_direct` hangs up without it.
+  on whom, and nothing else. Files, chat and calls go straight between two people, or through a public iroh relay when
+  their networks allow no direct path, and people always see which: `node::find_direct` waits for one, and
+  `node::follow_path` tells when it changes.
 - Online is not connected. Only `Hub::connect` makes a connection people see; `Hub::visit` makes a quiet one.
 - Whatever arrives from someone else is checked where it is read: lengths in `wire.rs`, names of files in
   `files::safe_parts`, who may say what in `hub.rs`.
@@ -25,7 +26,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/hub.rs` | The one task that owns all state. Takes a `Command`, gives an `Event` |
 | `core/src/hub/post.rs` | Messages, groups, and catching up whoever was away |
 | `core/src/talks.rs` | Signed messages, and keeping them on disk |
-| `core/src/node.rs` | Finding people, calling them, and staying direct |
+| `core/src/node.rs` | Finding people, calling them, and the path between them |
 | `core/src/desk.rs` | Talking to the username server |
 | `core/src/safety.rs` | The number both sides compare |
 | `core/src/wire.rs` | What two Tincans say to each other |
@@ -43,7 +44,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |
 | `app/src/stitch.rs`, `linen.rs` | Drawing patches, letters and cloth as thread, and putting them on the screen |
 | `app/src/cord.rs` | The thread to someone in a conversation |
-| `app/src/pc.rs`, `small.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game |
+| `app/src/pc.rs`, `small.rs`, `over.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game, and the chat over it |
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare |
 | `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |

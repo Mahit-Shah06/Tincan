@@ -100,6 +100,7 @@ pub struct Face {
     pub username: Option<String>,
     pub changed: bool,
     pub mood: Mood,
+    pub relayed: bool,
 }
 
 impl Face {
@@ -126,6 +127,7 @@ impl Face {
 
     pub fn status(&self) -> &'static str {
         match self.standing {
+            Standing::Open if self.relayed => "Through a relay",
             Standing::Open if self.mood == Mood::Busy => "Connected, busy",
             Standing::Open if self.mood == Mood::Away => "Connected, away",
             Standing::Open => "Connected",
@@ -165,6 +167,7 @@ pub struct People {
     pub usernames: HashMap<EndpointId, (String, bool)>,
     pub typing: HashMap<(Place, EndpointId), Instant>,
     pub moods: HashMap<EndpointId, Mood>,
+    pub relayed: HashSet<EndpointId>,
 }
 
 impl People {
@@ -208,6 +211,7 @@ impl People {
             username: username.cloned(),
             changed: heard.is_some_and(|(_, changed)| *changed),
             mood: self.moods.get(&id).copied().unwrap_or_default(),
+            relayed: self.relayed.contains(&id),
         }
     }
 
@@ -284,6 +288,15 @@ impl People {
 
     pub fn last_at(&self, place: Place) -> u64 {
         self.talks.get(&place).and_then(|talk| talk.entries.last()).map_or(0, |entry| entry.at)
+    }
+
+    #[cfg(windows)]
+    pub fn latest(&self) -> Vec<Place> {
+        let people = self.faces().into_iter().map(|face| Place::Peer(face.id));
+        let groups = self.saved.groups.iter().map(|group| Place::Group(group.id));
+        let mut places: Vec<_> = people.chain(groups).collect();
+        places.sort_by_key(|place| std::cmp::Reverse((self.unread(*place) > 0, self.last_at(*place))));
+        places
     }
 
     pub fn in_room(&self, place: Place) -> usize {
@@ -372,6 +385,8 @@ impl People {
                 }
             }
             Event::Mood(id, mood) => drop(self.moods.insert(*id, *mood)),
+            Event::Relayed(id, true) => drop(self.relayed.insert(*id)),
+            Event::Relayed(id, false) => drop(self.relayed.remove(id)),
             Event::Reach(online) => self.online = *online,
             Event::Known { id, username, changed } => {
                 self.usernames.insert(*id, (username.clone(), *changed));

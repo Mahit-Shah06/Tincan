@@ -46,22 +46,25 @@ const fn rung(widest: usize, bitrate: u32) -> Rung {
     Rung { widest, bitrate }
 }
 
-const SHARP: [Rung; 6] = [
+const SHARP: [Rung; 7] = [
     rung(2560, 20_000_000),
     rung(2560, 12_000_000),
     rung(1920, 8_000_000),
     rung(1600, 4_000_000),
     rung(1280, 2_000_000),
     rung(1280, 1_000_000),
+    rung(960, 250_000),
 ];
-const SMOOTH: [Rung; 6] = [
+const SMOOTH: [Rung; 7] = [
     rung(1920, 20_000_000),
     rung(1920, 12_000_000),
     rung(1280, 7_000_000),
     rung(1280, 4_000_000),
     rung(960, 2_000_000),
     rung(640, 1_000_000),
+    rung(480, 250_000),
 ];
+const THROUGH_A_RELAY: usize = SHARP.len() - 1;
 
 pub struct Picture {
     pub width: u32,
@@ -150,12 +153,17 @@ struct Viewer {
     frames: mpsc::UnboundedSender<Bytes>,
     waiting: usize,
     behind: bool,
+    relayed: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
 struct Viewers(Mutex<Vec<Viewer>>);
 
 impl Viewers {
+    fn use_a_relay(&self) -> bool {
+        self.0.lock().unwrap().iter().any(|viewer| viewer.relayed.load(Relaxed))
+    }
+
     fn need_whole(&self) -> bool {
         self.0.lock().unwrap().iter().any(|viewer| viewer.behind && viewer.waiting <= MOST_WAITING / 2)
     }
@@ -196,14 +204,14 @@ impl Share {
         *self.wanted.lock().unwrap() = Some((what, smooth));
     }
 
-    pub fn show_to(&self, people: &[(EndpointId, Connection)]) {
+    pub fn show_to(&self, people: &[(EndpointId, Connection, Arc<AtomicBool>)]) {
         let mut viewers = self.viewers.0.lock().unwrap();
-        viewers.retain(|viewer| people.iter().any(|(id, _)| *id == viewer.id));
-        for (id, conn) in people {
+        viewers.retain(|viewer| people.iter().any(|(id, ..)| *id == viewer.id));
+        for (id, conn, relayed) in people {
             if viewers.iter().all(|viewer| viewer.id != *id) {
                 let (frames, outgoing) = mpsc::unbounded_channel();
                 tokio::spawn(send(conn.clone(), outgoing));
-                viewers.push(Viewer { id: *id, frames, waiting: 0, behind: true });
+                viewers.push(Viewer { id: *id, frames, waiting: 0, behind: true, relayed: relayed.clone() });
             }
         }
     }
@@ -261,7 +269,12 @@ impl Film {
         self.slow = if late { self.slow + 1 } else { self.slow.saturating_sub(1) };
     }
 
-    fn adapt(&mut self, fell_behind: bool) -> bool {
+    fn adapt(&mut self, fell_behind: bool, relayed: bool) -> bool {
+        if relayed {
+            let changes = self.at != THROUGH_A_RELAY;
+            (self.at, self.changed, self.climbed, self.slow) = (THROUGH_A_RELAY, Instant::now(), false, 0);
+            return changes;
+        }
         let since = self.changed.elapsed();
         let struggles = fell_behind || self.slow > rate(self.smooth);
         let climbs = !struggles && since > self.patience && self.at > 0;
@@ -448,6 +461,7 @@ struct Recording<'a> {
     studio: Box<dyn Studio>,
     viewers: &'a Viewers,
     fresh: bool,
+    fell_behind: bool,
     still: usize,
 }
 
@@ -460,17 +474,17 @@ impl Recording<'_> {
         } else {
             return Ok(());
         }
+        if self.film.adapt(std::mem::take(&mut self.fell_behind), self.viewers.use_a_relay()) {
+            self.studio.tune(self.film.smooth, self.film.rung())?;
+            self.fresh = true;
+        }
         let began = Instant::now();
         let Some((printed, whole)) = self.studio.print(self.viewers.need_whole() || self.fresh)? else {
             return Ok(());
         };
         self.fresh &= !whole;
         self.film.took(began.elapsed());
-        let fell_behind = self.viewers.show(&printed, whole);
-        if self.film.adapt(fell_behind) {
-            self.studio.tune(self.film.smooth, self.film.rung())?;
-            self.fresh = true;
-        }
+        self.fell_behind = self.viewers.show(&printed, whole);
         Ok(())
     }
 
@@ -494,7 +508,7 @@ fn record(
 ) -> Result<()> {
     let film = Film::new(smooth);
     let studio = studio(what, smooth, film.rung())?;
-    let mut recording = Recording { what, film, studio, viewers, fresh: true, still: 0 };
+    let mut recording = Recording { what, film, studio, viewers, fresh: true, fell_behind: false, still: 0 };
     let mut due = Instant::now();
     while !stop.load(Relaxed) {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
@@ -664,21 +678,32 @@ mod tests {
     #[test]
     fn a_film_steps_down_and_is_patient_after() {
         let mut film = Film::new(false);
-        assert!(!film.adapt(true));
+        assert!(!film.adapt(true, false));
         let later = |film: &mut Film, passed| film.changed = Instant::now().checked_sub(passed).unwrap();
         later(&mut film, FASTER_AFTER * 2);
-        assert!(film.adapt(false) && film.at == 0);
+        assert!(film.adapt(false, false) && film.at == 0);
         later(&mut film, SLOWER_AFTER * 2);
-        assert!(film.adapt(true) && film.at == 1 && film.patience == FASTER_AFTER * 2);
+        assert!(film.adapt(true, false) && film.at == 1 && film.patience == FASTER_AFTER * 2);
         (0..40).for_each(|_| film.took(Duration::from_millis(50)));
         later(&mut film, SLOWER_AFTER * 2);
-        assert!(film.adapt(false) && film.at == 2 && film.slow == 0);
+        assert!(film.adapt(false, false) && film.at == 2 && film.slow == 0);
+        assert!(film.adapt(false, true) && film.at == THROUGH_A_RELAY);
+        later(&mut film, FASTER_AT_LAST * 2);
+        assert!(!film.adapt(false, true));
+        later(&mut film, FASTER_AT_LAST * 2);
+        assert!(film.adapt(false, false) && film.at == THROUGH_A_RELAY - 1);
     }
 
     #[test]
     fn a_slow_viewer_skips_ahead() {
         let (frames, mut sent) = mpsc::unbounded_channel();
-        let viewer = Viewer { id: iroh::SecretKey::generate().public(), frames, waiting: 0, behind: true };
+        let viewer = Viewer {
+            id: iroh::SecretKey::generate().public(),
+            frames,
+            waiting: 0,
+            behind: true,
+            relayed: Arc::default(),
+        };
         let share = Share {
             viewers: Arc::new(Viewers(Mutex::new(vec![viewer]))),
             wanted: Arc::default(),

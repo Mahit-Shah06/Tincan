@@ -1,5 +1,5 @@
 use crate::app::{Root, cluster};
-use crate::linen::patch;
+use crate::linen::{patch, seam};
 use crate::people::Face;
 use crate::sheet::{Search, Sheet};
 use crate::theme::{Palette, night, palette};
@@ -7,7 +7,7 @@ use crate::ui::*;
 use gpui::{prelude::*, *};
 use tincan_core::{Command, Mood, Place, Reach, is_username};
 
-const WIDE: Pixels = px(248.);
+const WIDE: Pixels = px(272.);
 const FIGURE: f32 = 36.;
 const ROOM_WITH_SCREENS: Pixels = px(1500.);
 pub const MOODS: [(Mood, &str, &str, &str); 3] = [
@@ -22,10 +22,35 @@ impl Root {
         (!text.is_empty()).then_some(text)
     }
 
-    pub fn has_side(&self, window: &Window) -> bool {
-        let watching = self.page.is_some_and(|place| self.has_panels(place, window));
+    pub fn may_have_side(&self, window: &Window) -> bool {
+        let watching = self.page.is_some_and(|place| self.is_watching(place));
         let needed = if watching { ROOM_WITH_SCREENS } else { NARROWEST + WIDE };
         self.page.is_some() && window.viewport_size().width >= needed
+    }
+
+    fn has_side(&self, window: &Window) -> bool {
+        self.may_have_side(window) && !self.people.saved.folded
+    }
+
+    pub fn fold_button(&self, ink: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
+        let folded = self.people.saved.folded;
+        let label = if folded { "Show the list" } else { "Hide the list" };
+        pressable(div().id("fold"), label, cx)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(30.))
+            .rounded(px(9.))
+            .hover(move |s| s.bg(ink.opacity(0.16)))
+            .active(|s| s.opacity(0.6))
+            .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+            .child(icon("panel-left", 17., ink))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                root.people.saved.folded = !folded;
+                root.handle.tell(Command::Fold(!folded));
+                cx.notify();
+            }))
     }
 
     pub fn search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
@@ -37,7 +62,18 @@ impl Root {
         cx.notify();
     }
 
-    pub fn side(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub fn side(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.may_have_side(window) {
+            return None;
+        }
+        let shown = self.has_side(window).then(|| self.list_pane(window, cx));
+        let width = if shown.is_some() { 1. } else { 0. };
+        let opening = SpringAnimation::new(gentle()).to(width);
+        let side = div().flex().flex_none().justify_end().h_full().overflow_hidden().children(shown);
+        Some(side.with_spring("side", opening, |el, open: f32| el.w(GAP + (WIDE - GAP) * open.max(0.))))
+    }
+
+    fn list_pane(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let night = night();
         let sought = self.sought(cx);
         let is_sought = |face: &Face| sought.as_ref().is_none_or(|sought| face.is_called(sought));
@@ -101,12 +137,16 @@ impl Root {
             .flex_none()
             .flex_col()
             .gap(px(14.))
-            .w(WIDE)
-            .h_full()
-            .px(px(8.))
-            .pt(px(6.) + self.above(window))
-            .pb(px(8.) + edges(window).bottom)
+            .relative()
+            .w(WIDE - GAP * 2.)
+            .mx(GAP)
+            .mt(above_pane(self.above(window), window))
+            .mb(GAP + edges(window).bottom)
+            .p(px(10.))
+            .rounded(PANE)
+            .bg(night.ink.opacity(0.12))
             .text_color(night.ink)
+            .child(seam(12., night.ink.opacity(0.35)))
             .child(field)
             .child(lines)
             .child(self.own_line(cx))

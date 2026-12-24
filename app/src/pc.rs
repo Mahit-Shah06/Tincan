@@ -1,4 +1,5 @@
 use crate::app::Root;
+use crate::over::Over;
 use crate::small::Small;
 use crate::ui::*;
 use anyhow::{Context as _, Result};
@@ -9,31 +10,37 @@ use futures::{
 use gpui::{prelude::*, *};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
+    cell::Cell,
     collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
-    sync::{Arc, Mutex},
+    rc::Rc,
+    sync::{Arc, Mutex, mpsc},
     thread::{self, Thread},
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tincan_core::{Command, Play};
+use tincan_core::{Command, Place, Play, Shortcut};
 use tray_icon::{
     Icon, MouseButton as Button, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
 };
 use windows::{
     Win32::{
-        Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, RECT, WAIT_OBJECT_0},
+        Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0, WPARAM},
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
         Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FLAGS, SND_LOOP, SND_NODEFAULT},
-        System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject},
+        System::Threading::{CreateEventW, GetCurrentThreadId, INFINITE, SetEvent, WaitForSingleObject},
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, GetKeyNameTextW, HOT_KEY_MODIFIERS, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL,
+                MOD_NOREPEAT, MOD_SHIFT, MapVirtualKeyW, RegisterHotKey, UnregisterHotKey,
+            },
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetShellWindow,
-                GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, LWA_ALPHA, SW_HIDE, SW_SHOW,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
-                SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetMessageW,
+                GetShellWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, LWA_ALPHA, MSG,
+                PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+                SetWindowPos, ShowWindowAsync, WM_APP, WM_HOTKEY, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
@@ -48,12 +55,23 @@ const HIDDEN: &str = "--hidden";
 const LOOKS_AGAIN: Duration = Duration::from_millis(10);
 const LETS_GO: Duration = Duration::from_millis(200);
 const ESCAPE: u16 = 0x1B;
-const EITHER_SIDE: std::ops::RangeInclusive<u16> = 0x10..=0x12;
+const EITHER_SIDE: std::ops::RangeInclusive<u16> = SHIFT..=ALT;
+const ONE_SIDE: std::ops::RangeInclusive<u16> = 0xA0..=0xA5;
+const WINDOWS_KEYS: [u16; 2] = [0x5B, 0x5C];
+const SHIFT: u16 = 0x10;
+const CONTROL: u16 = 0x11;
+const ALT: u16 = 0x12;
+const LAST_MOUSE_BUTTON: u16 = 6;
+const LISTEN_FOR: u32 = WM_APP;
+const CORNER: i32 = 16;
+const BOTTOM: i32 = 1 << 20;
+const STAYS_IN_SIGHT: i32 = 60;
 
 pub enum News {
     Open,
     Quit,
     Key(u16, bool),
+    Chat,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +79,7 @@ pub enum Does {
     Talk,
     Mute,
     Deafen,
+    Chat,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,8 +94,14 @@ pub struct Pc {
     watcher: Thread,
     pub picking: Option<Does>,
     letting_go: Task<()>,
-    minding: Option<Task<()>>,
-    small: Option<Task<Result<WindowHandle<Small>>>>,
+    ears: u32,
+    listening: Option<Shortcut>,
+    pub game: Option<HWND>,
+    small: Option<Float<Small>>,
+    over: Option<Float<Over>>,
+    staying: Task<()>,
+    pub chatting: Option<Place>,
+    _minding: Task<()>,
     is_ringing: bool,
     _tray: Option<TrayIcon>,
 }
@@ -157,7 +182,7 @@ fn watch(look: &Mutex<Look>, news: &UnboundedSender<News>) {
             Look::Any => (4..255).filter(|key| *key != ESCAPE && !EITHER_SIDE.contains(key)).collect(),
         };
         for key in keys {
-            let is_down = unsafe { GetAsyncKeyState(key.into()) } < 0;
+            let is_down = is_down(key);
             if is_down == down.contains(&key) {
                 continue;
             }
@@ -172,6 +197,31 @@ fn watch(look: &Mutex<Look>, news: &UnboundedSender<News>) {
         }
         thread::sleep(LOOKS_AGAIN);
     }
+}
+
+fn listen(news: &UnboundedSender<News>, ears: &mpsc::Sender<u32>) {
+    let mut message = MSG::default();
+    unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) }.ok().ok();
+    ears.send(unsafe { GetCurrentThreadId() }).ok();
+    while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+        match message.message {
+            WM_HOTKEY if news.unbounded_send(News::Chat).is_err() => return,
+            LISTEN_FOR => {
+                unsafe { UnregisterHotKey(None, 1) }.ok();
+                let (key, with) = (message.wParam.0 as u32, HOT_KEY_MODIFIERS(message.lParam.0 as u32));
+                if key != 0
+                    && let Err(error) = unsafe { RegisterHotKey(None, 1, with | MOD_NOREPEAT, key) }
+                {
+                    log::warn!("another program has the shortcut: {error}");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_down(key: u16) -> bool {
+    unsafe { GetAsyncKeyState(key.into()) < 0 }
 }
 
 fn key_name(key: u16) -> String {
@@ -191,8 +241,29 @@ fn key_name(key: u16) -> String {
     }
 }
 
-fn is_covered_by_a_game() -> bool {
-    let front = unsafe { GetForegroundWindow() };
+fn shortcut_name(shortcut: Shortcut) -> String {
+    let Shortcut { key, shift, control, alt } = shortcut;
+    let with = [(control, CONTROL), (alt, ALT), (shift, SHIFT)].into_iter().filter(|(held, _)| *held);
+    let keys: Vec<_> = with.map(|(_, key)| key).chain([key]).map(key_name).collect();
+    keys.join(" + ")
+}
+
+fn screen_of(window: HWND) -> Option<RECT> {
+    let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let is_known = unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut about).as_bool()
+    };
+    is_known.then_some(about.rcMonitor)
+}
+
+fn sides(window: HWND) -> Option<RECT> {
+    let mut sides = RECT::default();
+    unsafe { GetWindowRect(window, &mut sides) }.ok()?;
+    Some(sides)
+}
+
+fn is_game(front: HWND) -> bool {
     let (mut owner, mut desktop) = (0, 0);
     let has_frame = unsafe {
         GetWindowThreadProcessId(front, Some(&mut owner));
@@ -202,15 +273,9 @@ fn is_covered_by_a_game() -> bool {
     if has_frame || [0, desktop, std::process::id()].contains(&owner) {
         return false;
     }
-    let mut window = RECT::default();
-    let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let is_known = unsafe {
-        let monitor = MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST);
-        GetWindowRect(front, &mut window).is_ok() && GetMonitorInfoW(monitor, &mut about).as_bool()
-    };
-    let screen = about.rcMonitor;
+    let (Some(window), Some(screen)) = (sides(front), screen_of(front)) else { return false };
     let covers_corner = window.left <= screen.left && window.top <= screen.top;
-    is_known && covers_corner && window.right >= screen.right && window.bottom >= screen.bottom
+    covers_corner && window.right >= screen.right && window.bottom >= screen.bottom
 }
 
 fn ring(on: bool) {
@@ -246,15 +311,62 @@ pub fn show(window: &Window) {
     window.activate_window();
 }
 
-fn float_over_games(window: &Window) {
-    let Some(hwnd) = hwnd(window) else { return };
-    let through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
-    let stays = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+struct Float<V> {
+    hwnd: Rc<Cell<HWND>>,
+    window: Task<Result<WindowHandle<V>>>,
+}
+
+impl<V: Render> Float<V> {
+    fn open(
+        options: WindowOptions,
+        over: HWND,
+        (at, first): (Option<(i32, i32)>, (i32, i32)),
+        cx: &mut Context<Root>,
+        build: impl FnOnce(HWND, &mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> Self {
+        let known = Rc::<Cell<HWND>>::default();
+        let tell = known.clone();
+        let window = cx.open_window(options, move |window, cx| {
+            let hwnd = hwnd(window).unwrap_or_default();
+            tell.set(hwnd);
+            put(hwnd, over, at, first);
+            build(hwnd, window, cx)
+        });
+        Self { hwnd: known, window }
+    }
+
+    fn place(&self) -> Option<(i32, i32)> {
+        let (window, screen) = (sides(self.hwnd.get())?, screen_of(self.hwnd.get())?);
+        Some((window.left - screen.left, window.top - screen.top))
+    }
+
+    async fn close(self, cx: &mut AsyncApp) {
+        let closed = self.window.await.and_then(|window| window.update(cx, |_, window, _| window.remove_window()));
+        if let Err(error) = closed {
+            log::error!("a window over the game: {error:#}");
+        }
+    }
+}
+
+fn put(hwnd: HWND, over: HWND, at: Option<(i32, i32)>, first: (i32, i32)) {
+    let (Some(screen), Some(window)) = (screen_of(over), sides(hwnd)) else { return };
+    let whole = (window.right - window.left + CORNER, window.bottom - window.top + CORNER);
+    let ((left, top), (wide, tall)) = at.map_or((first, whole), |at| (at, (STAYS_IN_SIGHT, STAYS_IN_SIGHT)));
+    let left = (screen.left + left).min(screen.right - wide).max(screen.left);
+    let top = (screen.top + top).min(screen.bottom - tall).max(screen.top);
+    let how = SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) & !(WS_CAPTION.0 as isize) | WS_POPUP.0 as isize;
         SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-        SetWindowPos(hwnd, None, 0, 0, 0, 0, stays).ok();
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | through.0 as isize);
+        SetWindowPos(hwnd, None, left, top, 0, 0, how).ok();
+    }
+}
+
+fn let_clicks_through(hwnd: HWND, on: bool) {
+    let (stays, through) = ((WS_EX_LAYERED | WS_EX_NOACTIVATE).0 as isize, WS_EX_TRANSPARENT.0 as isize);
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & !through | stays;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { style | through } else { style });
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).ok();
     }
 }
@@ -275,15 +387,31 @@ impl Pc {
         })
         .detach();
         let look = Arc::new(Mutex::new(Look::Nothing));
-        let (looks, tells) = (look.clone(), news.clone());
+        let (looks, tells, calls) = (look.clone(), news.clone(), news.clone());
+        let (ears, found) = mpsc::channel();
+        thread::spawn(move || listen(&calls, &ears));
+        let minding = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |root, cx| root.mind_the_game(cx)).is_err() {
+                    return;
+                }
+            }
+        });
         let tray = tray(news).inspect_err(|error| log::error!("no icon by the clock: {error:#}")).ok();
         Self {
             look,
             watcher: thread::spawn(move || watch(&looks, &tells)).thread().clone(),
             picking: None,
             letting_go: Task::ready(()),
-            minding: None,
+            ears: found.recv().unwrap_or_default(),
+            listening: None,
+            game: None,
             small: None,
+            over: None,
+            staying: Task::ready(()),
+            chatting: None,
+            _minding: minding,
             is_ringing: false,
             _tray: tray,
         }
@@ -295,6 +423,9 @@ impl Root {
         match news {
             News::Open => show(window),
             News::Quit => cx.quit(),
+            News::Chat if self.pc.over.is_some() => self.shut_chat(true, cx),
+            News::Chat => self.open_chat(cx),
+            News::Key(key, true) if self.pc.picking == Some(Does::Chat) => self.pick_shortcut(key, cx),
             News::Key(key, true) if self.pc.picking.is_some() => self.pick(key, cx),
             News::Key(key, down) => self.pressed(key, down, cx),
         }
@@ -307,8 +438,20 @@ impl Root {
                 other.take_if(|other| *other == key);
             }
             play.push |= does == Does::Talk;
-            *key_for(play, does) = Some(key);
+            if let Some(slot) = key_for(play, does) {
+                *slot = Some(key);
+            }
         });
+        cx.notify();
+    }
+
+    fn pick_shortcut(&mut self, key: u16, cx: &mut Context<Self>) {
+        if key <= LAST_MOUSE_BUTTON || ONE_SIDE.contains(&key) || WINDOWS_KEYS.contains(&key) {
+            return;
+        }
+        self.pc.picking = None;
+        let shortcut = Shortcut { key, shift: is_down(SHIFT), control: is_down(CONTROL), alt: is_down(ALT) };
+        self.change_play(|play| play.chat = Some(shortcut));
         cx.notify();
     }
 
@@ -351,52 +494,126 @@ impl Root {
         }
     }
 
-    pub fn keep_up(&mut self, cx: &mut Context<Self>) {
+    pub fn keep_up(&mut self) {
         self.watch_keys();
         let rings = self.people.ringing().is_some() && !self.is_busy();
         if std::mem::replace(&mut self.pc.is_ringing, rings) != rings {
             ring(rings);
         }
-        match (self.people.on_call.is_some(), self.pc.minding.is_some()) {
-            (true, false) => {
-                self.pc.minding = Some(cx.spawn(async move |this, cx| {
-                    while this.update(cx, |root, cx| root.mind_the_game(cx)).is_ok() {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                    }
+    }
+
+    fn is_ours(&self, front: HWND) -> bool {
+        let small = self.pc.small.as_ref().map(|small| small.hwnd.get());
+        let over = self.pc.over.as_ref().map(|over| over.hwnd.get());
+        [small, over].contains(&Some(front))
+    }
+
+    fn mind_the_game(&mut self, cx: &mut Context<Self>) {
+        let front = unsafe { GetForegroundWindow() };
+        if !self.is_ours(front) {
+            self.pc.game = Some(front).filter(|front| is_game(*front));
+        }
+        if self.pc.game.is_none() {
+            self.shut_chat(false, cx);
+        }
+        let shortcut = self.people.saved.play.chat.filter(|_| self.pc.game.is_some());
+        if std::mem::replace(&mut self.pc.listening, shortcut) != shortcut {
+            let (key, with) = shortcut.map_or((0, HOT_KEY_MODIFIERS(0)), |Shortcut { key, shift, control, alt }| {
+                let with = [(shift, MOD_SHIFT), (control, MOD_CONTROL), (alt, MOD_ALT)];
+                let with = with.into_iter().filter(|(held, _)| *held);
+                (key, with.fold(HOT_KEY_MODIFIERS(0), |all, (_, one)| all | one))
+            });
+            let (key, with) = (WPARAM(key.into()), LPARAM(with.0 as isize));
+            unsafe { PostThreadMessageW(self.pc.ears, LISTEN_FOR, key, with) }.ok();
+        }
+        let game = self.pc.game.filter(|_| !self.people.saved.play.bare);
+        match (self.people.on_call.zip(game), self.pc.small.is_some()) {
+            (Some((place, game)), false) => {
+                let (root, voices, loose) = (cx.entity(), self.voices(place), self.pc.chatting.is_some());
+                let at = (self.people.saved.play.voices_at, (CORNER, CORNER));
+                self.pc.small = Some(Float::open(Small::options(), game, at, cx, move |hwnd, _, cx| {
+                    let_clicks_through(hwnd, !loose);
+                    cx.new(|cx| Small::new(root, voices, loose, cx))
                 }));
             }
-            (false, true) => {
-                self.pc.minding = None;
-                self.mind_the_game(cx);
+            (None, true) => {
+                if let Some(small) = self.pc.small.take() {
+                    cx.spawn(async move |_, cx| small.close(cx).await).detach();
+                }
             }
             _ => {}
         }
     }
 
-    fn mind_the_game(&mut self, cx: &mut Context<Self>) {
-        let place = self.people.on_call.filter(|_| !self.people.saved.play.bare && is_covered_by_a_game());
-        match (place, self.pc.small.is_some()) {
-            (Some(place), false) => {
-                let (root, voices) = (cx.entity(), self.voices(place));
-                let options = Small::options();
-                self.pc.small = Some(cx.open_window(options, |window, cx| {
-                    float_over_games(window);
-                    cx.new(|cx| Small::new(root, voices, cx))
-                }));
+    fn open_chat(&mut self, cx: &mut Context<Self>) {
+        self.mind_the_game(cx);
+        let latest = self.people.latest();
+        let new = latest.first().filter(|place| self.people.unread(**place) > 0).copied();
+        let place = self.people.on_call.or(new).or(self.page).or(latest.first().copied());
+        let (Some(game), Some(place)) = (self.pc.game, place) else { return };
+        self.chat_with(place, cx);
+        let root = cx.entity();
+        let at = (self.people.saved.play.chat_at, (CORNER, BOTTOM));
+        self.pc.over = Some(Float::open(Over::options(), game, at, cx, move |hwnd, window, cx| {
+            if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+                window.activate_window();
             }
-            (None, true) => {
-                let small = self.pc.small.take();
-                cx.spawn(async move |_, cx| match small?.await {
-                    Ok(small) => small.update(cx, |_, window, _| window.remove_window()).ok(),
-                    Err(error) => {
-                        log::error!("no small window: {error:#}");
-                        None
-                    }
-                })
-                .detach();
-            }
-            _ => {}
+            cx.new(|cx| Over::new(root, window, cx))
+        }));
+        if let Some(small) = &self.pc.small {
+            let_clicks_through(small.hwnd.get(), false);
         }
+        self.pc.staying = cx.spawn(async move |this, cx| {
+            let mut came = false;
+            loop {
+                cx.background_executor().timer(LETS_GO).await;
+                let left = this.update(cx, |root, cx| {
+                    let is_here = root.is_ours(unsafe { GetForegroundWindow() });
+                    let left = came && !is_here;
+                    came |= is_here;
+                    if left {
+                        root.shut_chat(false, cx);
+                    }
+                    left
+                });
+                if left.unwrap_or(true) {
+                    return;
+                }
+            }
+        });
+    }
+
+    pub fn chat_with(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.pc.chatting = Some(place);
+        self.people.talk(place).unread = 0;
+        cx.notify();
+    }
+
+    pub fn shut_chat(&mut self, to_game: bool, cx: &mut Context<Self>) {
+        let Some(over) = self.pc.over.take() else { return };
+        self.pc.chatting = None;
+        let small = self.pc.small.as_ref();
+        if let Some(small) = small {
+            let_clicks_through(small.hwnd.get(), true);
+        }
+        let play = &self.people.saved.play;
+        let (chat_at, voices_at) = (over.place().or(play.chat_at), small.and_then(Float::place).or(play.voices_at));
+        if (chat_at, voices_at) != (play.chat_at, play.voices_at) {
+            self.change_play(|play| (play.chat_at, play.voices_at) = (chat_at, voices_at));
+        }
+        let game = self.pc.game.filter(|_| to_game);
+        cx.spawn(async move |_, cx| {
+            if let Some(game) = game {
+                let since = Instant::now();
+                while is_down(ESCAPE) && since.elapsed() < LETS_GO * 2 {
+                    cx.background_executor().timer(LOOKS_AGAIN).await;
+                }
+                unsafe { SetForegroundWindow(game) }.ok().ok();
+            }
+            over.close(cx).await;
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -429,40 +646,50 @@ impl Root {
         }));
         let small = switch("small", "Show who talks over games", !play.bare, cx)
             .on_click(cx.listener(|root, _, _, _| root.change_play(|play| play.bare = !play.bare)));
-        let text = "A small list in the corner while a game fills the screen. Clicks go through it. A game that takes the screen for itself hides it: choose borderless in its settings.";
+        let text = "A small list while a game fills the screen. Clicks go through it. A game that takes the screen for itself hides it: choose borderless in its settings.";
+        let chat = "Opens a chat over the game, and closes it again. While it is open, drag it and the voices to where you like them.";
+        let key = |key: Option<u16>| key.map(key_name);
+        let inside = "Works inside a game too. Mouse buttons on the side are fine.";
         div()
             .flex()
             .flex_col()
             .gap(px(20.))
             .child(row(about("Push to talk", "Others hear you only while you hold a key.", cx), push))
-            .child(self.key_row(Does::Talk, "Key to talk", play.talk, cx))
-            .child(self.key_row(Does::Mute, "Key to mute yourself", play.mute, cx))
-            .child(self.key_row(Does::Deafen, "Key to hear nobody", play.deafen, cx))
+            .child(self.key_row(Does::Talk, "Key to talk", inside, key(play.talk), cx))
+            .child(self.key_row(Does::Mute, "Key to mute yourself", inside, key(play.mute), cx))
+            .child(self.key_row(Does::Deafen, "Key to hear nobody", inside, key(play.deafen), cx))
+            .child(self.key_row(Does::Chat, "Chat inside games", chat, play.chat.map(shortcut_name), cx))
             .child(row(about("Show who talks over games", text, cx), small))
     }
 
-    fn key_row(&self, does: Does, heading: &'static str, key: Option<u16>, cx: &mut Context<Self>) -> Div {
+    fn key_row(
+        &self,
+        does: Does,
+        heading: &'static str,
+        text: &'static str,
+        key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let picking = self.pc.picking == Some(does);
-        let label = match key {
-            _ if picking => "Press a key".into(),
-            Some(key) => key_name(key),
-            None => "Choose".into(),
-        };
+        let has_key = key.is_some();
+        let label = if picking { "Press a key".into() } else { key.unwrap_or("Choose".into()) };
         let choose = button(heading, label, if picking { Tone::Thread } else { Tone::Quiet }, cx).on_click(
             cx.listener(move |root, _, _, cx| {
                 root.pick_for(does);
                 cx.notify();
             }),
         );
-        let forget = key.map(|_| {
+        let forget = has_key.then(|| {
             icon_button(("forget", does as usize), "x", "Use no key", cx).on_click(cx.listener(
                 move |root, _, _, cx| {
-                    root.change_play(|play| *key_for(play, does) = None);
+                    root.change_play(|play| match key_for(play, does) {
+                        Some(key) => *key = None,
+                        None => play.chat = None,
+                    });
                     cx.notify();
                 },
             ))
         });
-        let text = "Works inside a game too. Mouse buttons on the side are fine.";
         row(about(heading, text, cx), div().flex().flex_none().items_center().children(forget).child(choose))
     }
 
@@ -497,10 +724,11 @@ impl Root {
     }
 }
 
-fn key_for(play: &mut Play, does: Does) -> &mut Option<u16> {
+fn key_for(play: &mut Play, does: Does) -> Option<&mut Option<u16>> {
     match does {
-        Does::Talk => &mut play.talk,
-        Does::Mute => &mut play.mute,
-        Does::Deafen => &mut play.deafen,
+        Does::Talk => Some(&mut play.talk),
+        Does::Mute => Some(&mut play.mute),
+        Does::Deafen => Some(&mut play.deafen),
+        Does::Chat => None,
     }
 }
