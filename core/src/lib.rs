@@ -1,5 +1,7 @@
 mod desk;
 mod files;
+#[cfg(windows)]
+mod graphics;
 mod hub;
 mod link;
 mod node;

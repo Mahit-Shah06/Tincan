@@ -33,6 +33,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/voice.rs` | A call: microphone, echo, Opus, lost packets, speaker |
 | `core/src/overhear.rs` | The sound of a window or of the computer, on Windows |
 | `core/src/screen.rs` | Recording, encoding and watching a screen |
+| `core/src/graphics.rs` | Recording and encoding on the graphics card, on Windows |
 | `core/src/saved.rs` | Name, key, friends, groups and settings on disk |
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |
 | `app/src/app.rs` | The window: events, pages, asking, calls |

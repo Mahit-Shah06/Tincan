@@ -30,16 +30,16 @@ const LARGEST: usize = 8 * 1024 * 1024;
 const MOST_WAITING: usize = 12;
 const SLICE: u32 = 200_000;
 const MOST_THREADS: usize = 4;
-const QUIET: Duration = Duration::from_millis(250);
+pub(crate) const QUIET: Duration = Duration::from_millis(250);
 const SETTLING: usize = 8;
 const SLOWER_AFTER: Duration = Duration::from_secs(2);
 const FASTER_AFTER: Duration = Duration::from_secs(12);
 const FASTER_AT_LAST: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy)]
-struct Rung {
-    widest: usize,
-    bitrate: u32,
+pub(crate) struct Rung {
+    pub widest: usize,
+    pub bitrate: u32,
 }
 
 const fn rung(widest: usize, bitrate: u32) -> Rung {
@@ -239,7 +239,6 @@ async fn send(conn: Connection, mut frames: mpsc::UnboundedReceiver<Bytes>) {
 }
 
 struct Film {
-    encoder: Encoder,
     smooth: bool,
     at: usize,
     changed: Instant,
@@ -249,22 +248,12 @@ struct Film {
 }
 
 impl Film {
-    fn new(smooth: bool) -> Result<Self> {
-        let at = 1;
-        let encoder = encoder(smooth, at)?;
-        let changed = Instant::now();
-        Ok(Self { encoder, smooth, at, changed, patience: FASTER_AFTER, climbed: false, slow: 0 })
+    fn new(smooth: bool) -> Self {
+        Self { smooth, at: 1, changed: Instant::now(), patience: FASTER_AFTER, climbed: false, slow: 0 }
     }
 
     fn rung(&self) -> Rung {
         if self.smooth { SMOOTH[self.at] } else { SHARP[self.at] }
-    }
-
-    fn encode(&mut self, picture: &YUVBuffer, whole: bool) -> Result<Bytes> {
-        if whole {
-            self.encoder.force_intra_frame();
-        }
-        Ok(self.encoder.encode(picture)?.to_vec().into())
     }
 
     fn took(&mut self, spent: Duration) {
@@ -272,7 +261,7 @@ impl Film {
         self.slow = if late { self.slow + 1 } else { self.slow.saturating_sub(1) };
     }
 
-    fn adapt(&mut self, fell_behind: bool) -> Result<bool> {
+    fn adapt(&mut self, fell_behind: bool) -> bool {
         let since = self.changed.elapsed();
         let struggles = fell_behind || self.slow > rate(self.smooth);
         let climbs = !struggles && since > self.patience && self.at > 0;
@@ -284,23 +273,19 @@ impl Film {
         } else if climbs {
             self.at -= 1;
         } else {
-            return Ok(false);
+            return false;
         }
-        self.encoder = encoder(self.smooth, self.at)?;
         (self.changed, self.climbed, self.slow) = (Instant::now(), climbs, 0);
-        Ok(true)
+        true
     }
 }
 
-fn rate(smooth: bool) -> u32 {
+pub(crate) fn rate(smooth: bool) -> u32 {
     if smooth { 60 } else { 30 }
 }
 
-fn encoder(smooth: bool, at: usize) -> Result<Encoder> {
-    let (usage, rung) = match smooth {
-        true => (UsageType::CameraVideoRealTime, SMOOTH[at]),
-        false => (UsageType::ScreenContentRealTime, SHARP[at]),
-    };
+fn encoder(smooth: bool, rung: Rung) -> Result<Encoder> {
+    let usage = if smooth { UsageType::CameraVideoRealTime } else { UsageType::ScreenContentRealTime };
     let threads = std::thread::available_parallelism().map_or(1, usize::from).min(MOST_THREADS);
     let config = EncoderConfig::new()
         .usage_type(usage)
@@ -382,6 +367,124 @@ impl Drop for Feed {
     }
 }
 
+pub(crate) trait Studio {
+    fn look(&mut self) -> Result<bool>;
+    fn print(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>>;
+    fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()>;
+    fn can_fail(&self) -> bool;
+}
+
+struct Plain {
+    feed: Feed,
+    encoder: Encoder,
+    widest: usize,
+    resizer: Resizer,
+    seen: Option<(Vec<u8>, usize, usize)>,
+    last: Option<YUVBuffer>,
+}
+
+impl Plain {
+    fn open(what: What, smooth: bool, rung: Rung) -> Result<Self> {
+        let (feed, encoder) = (Feed::open(what)?, encoder(smooth, rung)?);
+        Ok(Self { feed, encoder, widest: rung.widest, resizer: Resizer::new(), seen: None, last: None })
+    }
+}
+
+impl Studio for Plain {
+    fn look(&mut self) -> Result<bool> {
+        let seen = self.feed.next()?;
+        let is_new = seen.is_some();
+        self.seen = seen.or(self.seen.take());
+        Ok(is_new)
+    }
+
+    fn print(&mut self, mut whole: bool) -> Result<Option<(Bytes, bool)>> {
+        if let Some((pixels, width, height)) = self.seen.take() {
+            let (pixels, size) = fit(&mut self.resizer, pixels, width, height, self.widest)?;
+            let pixels = RgbaSliceU8::new(&pixels, size);
+            match self.last.as_mut().filter(|last| last.dimensions() == size) {
+                Some(last) => last.read_rgba8(pixels),
+                None => {
+                    self.last = Some(YUVBuffer::from_rgba8_source(pixels));
+                    whole = true;
+                }
+            }
+        }
+        let Some(picture) = &self.last else { return Ok(None) };
+        let printed = print(&mut self.encoder, picture, whole)?;
+        Ok((!printed.is_empty()).then_some((printed, whole)))
+    }
+
+    fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()> {
+        self.encoder = encoder(smooth, rung)?;
+        self.widest = rung.widest;
+        Ok(())
+    }
+
+    fn can_fail(&self) -> bool {
+        false
+    }
+}
+
+fn print(encoder: &mut Encoder, picture: &YUVBuffer, whole: bool) -> Result<Bytes> {
+    if whole {
+        encoder.force_intra_frame();
+    }
+    Ok(encoder.encode(picture)?.to_vec().into())
+}
+
+fn studio(what: What, smooth: bool, rung: Rung) -> Result<Box<dyn Studio>> {
+    #[cfg(windows)]
+    match crate::graphics::Card::open(what, smooth, rung) {
+        Ok(card) => return Ok(Box::new(card)),
+        Err(error) => log::warn!("the graphics card does not record: {error:#}"),
+    }
+    Ok(Box::new(Plain::open(what, smooth, rung)?))
+}
+
+struct Recording<'a> {
+    what: What,
+    film: Film,
+    studio: Box<dyn Studio>,
+    viewers: &'a Viewers,
+    fresh: bool,
+    still: usize,
+}
+
+impl Recording<'_> {
+    fn next(&mut self) -> Result<()> {
+        if self.studio.look()? {
+            self.still = 0;
+        } else if self.viewers.need_whole() || self.still < SETTLING {
+            self.still += 1;
+        } else {
+            return Ok(());
+        }
+        let began = Instant::now();
+        let Some((printed, whole)) = self.studio.print(self.viewers.need_whole() || self.fresh)? else {
+            return Ok(());
+        };
+        self.fresh &= !whole;
+        self.film.took(began.elapsed());
+        let fell_behind = self.viewers.show(&printed, whole);
+        if self.film.adapt(fell_behind) {
+            self.studio.tune(self.film.smooth, self.film.rung())?;
+            self.fresh = true;
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, what: What, smooth: bool) -> Result<()> {
+        if smooth != self.film.smooth {
+            self.film = Film::new(smooth);
+        }
+        self.what = what;
+        self.studio = studio(what, smooth, self.film.rung())?;
+        self.fresh = true;
+        Ok(())
+    }
+}
+
 fn record(
     what: What,
     smooth: bool,
@@ -389,53 +492,34 @@ fn record(
     wanted: &Mutex<Option<(What, bool)>>,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let mut feed = Feed::open(what)?;
-    let mut film = Film::new(smooth)?;
-    let mut resizer = Resizer::new();
-    let mut fresh = true;
-    let mut still = 0;
-    let mut last: Option<YUVBuffer> = None;
+    let film = Film::new(smooth);
+    let studio = studio(what, smooth, film.rung())?;
+    let mut recording = Recording { what, film, studio, viewers, fresh: true, still: 0 };
     let mut due = Instant::now();
     while !stop.load(Relaxed) {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        due = Instant::now() + Duration::from_secs(1) / rate(film.smooth);
+        due = Instant::now() + Duration::from_secs(1) / rate(recording.film.smooth);
         let change = wanted.lock().unwrap().take();
         if let Some((what, smooth)) = change {
-            feed = Feed::open(what)?;
-            if smooth != film.smooth {
-                film = Film::new(smooth)?;
-                fresh = true;
+            recording.change(what, smooth)?;
+        }
+        match recording.next() {
+            Err(error) if recording.studio.can_fail() => {
+                log::warn!("the graphics card stopped recording: {error:#}");
+                let (smooth, rung) = (recording.film.smooth, recording.film.rung());
+                recording.studio = Box::new(Plain::open(recording.what, smooth, rung)?);
+                recording.fresh = true;
             }
+            went => went?,
         }
-        let seen = feed.next()?;
-        let began = Instant::now();
-        match seen {
-            Some((pixels, width, height)) => {
-                still = 0;
-                let (pixels, size) = fit(&mut resizer, pixels, width, height, film.rung().widest)?;
-                let pixels = RgbaSliceU8::new(&pixels, size);
-                match last.as_mut().filter(|last| last.dimensions() == size) {
-                    Some(last) => last.read_rgba8(pixels),
-                    None => {
-                        last = Some(YUVBuffer::from_rgba8_source(pixels));
-                        fresh = true;
-                    }
-                }
-            }
-            None if viewers.need_whole() || still < SETTLING => still += 1,
-            None => continue,
-        }
-        let Some(picture) = &last else { continue };
-        let whole = viewers.need_whole() || fresh;
-        let encoded = film.encode(picture, whole)?;
-        if encoded.is_empty() {
-            continue;
-        }
-        film.took(began.elapsed());
-        let fell_behind = viewers.show(&encoded, whole);
-        fresh = film.adapt(fell_behind)?;
     }
     Ok(())
+}
+
+pub(crate) fn fitted(width: usize, height: usize, widest: usize) -> (f64, (usize, usize)) {
+    let share = (widest as f64 / width.max(height) as f64).min(1.);
+    let even = |side: usize| ((side as f64 * share).round() as usize & !1).max(2);
+    (share, (even(width), even(height)))
 }
 
 fn fit(
@@ -446,9 +530,7 @@ fn fit(
     widest: usize,
 ) -> Result<(Vec<u8>, (usize, usize))> {
     ensure!(width >= 16 && height >= 16 && pixels.len() == width * height * 4, "The screen sent a broken picture.");
-    let share = (widest as f64 / width.max(height) as f64).min(1.);
-    let across = ((width as f64 * share).round() as usize & !1).max(2);
-    let down = ((height as f64 * share).round() as usize & !1).max(2);
+    let (share, (across, down)) = fitted(width, height, widest);
     if across == width {
         pixels.truncate(across * down * 4);
         return Ok((pixels, (across, down)));
@@ -484,7 +566,7 @@ pub async fn watch(mut stream: RecvStream, view: View, drew: impl Fn(bool)) -> R
     }
 }
 
-fn decode(decoder: &mut Decoder, frame: &[u8]) -> Result<Option<Picture>> {
+pub(crate) fn decode(decoder: &mut Decoder, frame: &[u8]) -> Result<Option<Picture>> {
     let Some(decoded) = decoder.decode(frame)? else { return Ok(None) };
     let (width, height) = decoded.dimensions();
     let mut bgra = vec![0; width * height * 4];
@@ -508,11 +590,11 @@ mod tests {
         assert_eq!(size, (1280, 720));
         let picture = YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&pixels, size));
         for smooth in [false, true] {
-            let mut film = Film::new(smooth).unwrap();
+            let mut press = encoder(smooth, Film::new(smooth).rung()).unwrap();
             let mut decoder = Decoder::new().unwrap();
             let mut shown = None;
             for n in 0..10 {
-                shown = decode(&mut decoder, &film.encode(&picture, n == 0).unwrap()).unwrap().or(shown);
+                shown = decode(&mut decoder, &print(&mut press, &picture, n == 0).unwrap()).unwrap().or(shown);
             }
             let shown = shown.unwrap();
             assert_eq!((shown.width, shown.height), (1280, 720));
@@ -526,7 +608,7 @@ mod tests {
     #[test]
     fn a_moving_picture_is_quick_enough() {
         for (smooth, width, height) in [(false, 2560, 1440), (true, 1920, 1080)] {
-            let mut film = Film::new(smooth).unwrap();
+            let mut press = encoder(smooth, Film::new(smooth).rung()).unwrap();
             let mut decoder = Decoder::new().unwrap();
             let wide = stripes(width * 2, height);
             let (mut encoding, mut decoding, mut size) = (Duration::ZERO, Duration::ZERO, 0);
@@ -535,7 +617,7 @@ mod tests {
                 let pixels: Vec<u8> = (0..height).flat_map(row).copied().collect();
                 let began = Instant::now();
                 let picture = YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&pixels, (width, height)));
-                let frame = film.encode(&picture, n == 0).unwrap();
+                let frame = print(&mut press, &picture, n == 0).unwrap();
                 encoding += began.elapsed();
                 let began = Instant::now();
                 decode(&mut decoder, &frame).unwrap();
@@ -551,7 +633,7 @@ mod tests {
         let (width, height) = (2560, 1440);
         let mut seed = 1_u32;
         for smooth in [false, true] {
-            let mut film = Film::new(smooth).unwrap();
+            let mut press = encoder(smooth, Film::new(smooth).rung()).unwrap();
             let mut decoder = Decoder::new().unwrap();
             for n in 0..4 {
                 let grain = || {
@@ -560,7 +642,7 @@ mod tests {
                 };
                 let pixels: Vec<u8> = std::iter::repeat_with(grain).take(width * height * 4).collect();
                 let picture = YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&pixels, (width, height)));
-                let frame = film.encode(&picture, n == 0).unwrap();
+                let frame = print(&mut press, &picture, n == 0).unwrap();
                 assert!(frame.len() <= LARGEST);
                 let shown = decode(&mut decoder, &frame).unwrap().unwrap();
                 assert_eq!((shown.width, shown.height), (2560, 1440));
@@ -581,16 +663,16 @@ mod tests {
 
     #[test]
     fn a_film_steps_down_and_is_patient_after() {
-        let mut film = Film::new(false).unwrap();
-        assert!(!film.adapt(true).unwrap());
+        let mut film = Film::new(false);
+        assert!(!film.adapt(true));
         let later = |film: &mut Film, passed| film.changed = Instant::now().checked_sub(passed).unwrap();
         later(&mut film, FASTER_AFTER * 2);
-        assert!(film.adapt(false).unwrap() && film.at == 0);
+        assert!(film.adapt(false) && film.at == 0);
         later(&mut film, SLOWER_AFTER * 2);
-        assert!(film.adapt(true).unwrap() && film.at == 1 && film.patience == FASTER_AFTER * 2);
+        assert!(film.adapt(true) && film.at == 1 && film.patience == FASTER_AFTER * 2);
         (0..40).for_each(|_| film.took(Duration::from_millis(50)));
         later(&mut film, SLOWER_AFTER * 2);
-        assert!(film.adapt(false).unwrap() && film.at == 2 && film.slow == 0);
+        assert!(film.adapt(false) && film.at == 2 && film.slow == 0);
     }
 
     #[test]

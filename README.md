@@ -36,6 +36,9 @@ On Windows, Tincan stays out of the way of a game:
 
 - **Push to talk, mute and hear nobody** with any key or mouse button, inside the game.
 - **Who is talking** shows in a corner of games that run borderless. Clicks go through it.
+- **Your screen is recorded and packed on the graphics card**, by the part made for video, so the processor is left to
+  the game. Without such a card, the processor does it.
+- **A big file does not drown a voice.** Files take what the line has to spare, and calls stay without delay.
 - **Close the window and stay reachable.** Tincan waits by the clock, rings when a friend calls, and can start with the
   computer.
 

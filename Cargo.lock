@@ -7540,7 +7540,7 @@ dependencies = [
 
 [[package]]
 name = "tincan"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -7567,7 +7567,7 @@ dependencies = [
 
 [[package]]
 name = "tincan-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -7583,6 +7583,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "log",
  "n0-future",
+ "noq-proto",
  "openh264",
  "opus",
  "postcard",
@@ -7594,6 +7595,7 @@ dependencies = [
  "tokio",
  "tokio-websockets",
  "wasapi",
+ "windows 0.62.2",
  "xcap",
 ]
 
