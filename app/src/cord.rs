@@ -1,5 +1,6 @@
 use crate::can::Places;
 use crate::theme::{paint, palette};
+use crate::ui::compact;
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, time::Instant};
 use tincan_core::EndpointId;
@@ -57,7 +58,7 @@ impl Strand {
         for (n, mode) in self.modes.iter_mut().enumerate() {
             let pitch = 9. * (n + 1) as f32;
             if self.hum > 0.01 {
-                mode.velocity += (now * (17. + 7. * n as f32)).sin() * self.hum * 2600. * passed / (n + 1) as f32;
+                mode.velocity += (now * (17. + 7. * n as f32)).sin() * self.hum * 5200. * passed / (n + 1) as f32;
             }
             let spring = SpringConfig::new(pitch * pitch, 2.6 + n as f32 * 1.4, 1.);
             *mode = spring.step(*mode, 0., passed);
@@ -147,6 +148,16 @@ impl Cords {
         }
     }
 
+    pub fn hum(&mut self, levels: &[(EndpointId, f32)], cx: &mut Context<Self>) {
+        let mine = levels.iter().find(|(id, _)| *id == self.me).map_or(0., |(_, level)| *level);
+        for (id, level) in levels {
+            if let Some(strand) = self.strands.get_mut(id).filter(|_| level.max(mine) > 0.02) {
+                strand.hum = level.max(mine);
+                cx.notify();
+            }
+        }
+    }
+
     fn ends(&self, to: EndpointId) -> Option<(Point<Pixels>, Point<Pixels>)> {
         let places = self.places.borrow();
         let (mine, theirs) = (places.get(&self.me)?, places.get(&to)?);
@@ -205,11 +216,12 @@ impl Cords {
                 dot(from, 5., colors.thread, window);
                 dot(end, 9., colors.thread, window);
             } else {
+                let far = if compact(window) { 26. } else { 74. };
                 let shape: Vec<_> = (0..=STEPS)
                     .map(|step| {
                         let x = step as f32 / STEPS as f32;
                         let rise = -30. * (x * 2.6).sin() + 78. * x.powi(3);
-                        from + point(px(72. * x + 7. * (x * 9.).sin()), px(rise))
+                        from + point(px(far * x), px(rise))
                     })
                     .collect();
                 twine(&shape, 3.5, colors.thread, colors.fibre, window);

@@ -33,6 +33,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "clippy, rustfmt" }
       - run: cargo fmt --all --check
+      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p tincan-core --all-targets -- -D warnings
       - run: cargo test -p tincan-core -- --nocapture --test-threads 1
@@ -77,6 +78,7 @@ jobs:
       - run: >-
           sudo apt-get update && sudo apt-get install -y
           libxkbcommon-x11-0 libvulkan1 libasound2t64 libpipewire-0.3-0t64 mesa-vulkan-drivers xvfb imagemagick xdotool
+          pulseaudio libasound2-plugins espeak-ng ffmpeg
       - uses: actions/download-artifact@v8
         with: { name: tincan-linux-x64, path: bin }
       - uses: actions/download-artifact@v8

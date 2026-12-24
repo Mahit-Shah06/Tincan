@@ -1,6 +1,9 @@
 use crate::cord::{Bead, Line, Reach};
 use gpui::{ListAlignment, ListState, px};
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 use tincan_core::{EndpointId, Event, Flow, Group, Link, Nearby, Place, Saved, Standing, Transfer, TransferKey};
 
 pub enum Entry {
@@ -94,6 +97,9 @@ pub struct People {
     pub moving: HashMap<TransferKey, Moving>,
     pub wants: Vec<EndpointId>,
     pub invites: Vec<(Group, EndpointId)>,
+    pub calls: HashMap<Place, Vec<EndpointId>>,
+    pub on_call: Option<Place>,
+    pub hushed: HashSet<Place>,
 }
 
 impl People {
@@ -206,7 +212,35 @@ impl People {
                 }
             }
             Event::Invited { group, by } => self.invites.push((group.clone(), *by)),
-            Event::WantsFriend(_) | Event::Problem(_) => {}
+            Event::Call { place, people, mine } => self.call(*place, people, *mine),
+            Event::WantsFriend(_) | Event::Problem(_) | Event::Levels(_) => {}
+        }
+    }
+
+    pub fn ringing(&self) -> Option<(Place, EndpointId)> {
+        let waiting = |place: &Place| self.on_call != Some(*place) && !self.hushed.contains(place);
+        let mut ringing = self.calls.iter().filter(|(place, _)| waiting(place));
+        ringing.find_map(|(place, people)| Some((*place, *people.first()?)))
+    }
+
+    fn call(&mut self, place: Place, people: &[EndpointId], mine: bool) {
+        let was_mine = self.on_call == Some(place);
+        let was_ringing = self.calls.contains_key(&place);
+        if mine {
+            self.on_call = Some(place);
+        } else if was_mine {
+            self.on_call = None;
+            self.hushed.insert(place);
+            self.note(place, "The call ended");
+        }
+        if !people.is_empty() {
+            self.calls.insert(place, people.to_vec());
+            return;
+        }
+        self.calls.remove(&place);
+        self.hushed.remove(&place);
+        if was_ringing && !mine && !was_mine {
+            self.note(place, "You did not pick up");
         }
     }
 

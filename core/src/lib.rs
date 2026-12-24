@@ -3,6 +3,7 @@ mod hub;
 mod link;
 mod node;
 mod saved;
+mod voice;
 mod wire;
 
 pub use hub::{Command, Event, Flow, Handle, Nearby, Place, Standing, Transfer, TransferKey};

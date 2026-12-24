@@ -57,6 +57,14 @@ impl Person {
         .await
     }
 
+    async fn call(&mut self, wanted: Place, with: &[EndpointId], ours: bool) {
+        wait(&mut self.events, |event| match event {
+            Event::Call { place, people, mine } if place == wanted && people == with && mine == ours => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+
     fn downloads(&self) -> std::path::PathBuf {
         self.home.path().join("downloads")
     }
@@ -179,4 +187,32 @@ async fn friends_and_groups_find_each_other_again() {
     ben.standing(Standing::Away(None)).await;
     ben.standing(Standing::Open).await;
     ann.standing(Standing::Open).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_begins_and_ends_for_both() {
+    let (mut asha, mut ben) = (Person::new("Asha").await, Person::new("Ben").await);
+    connect(&mut asha, &mut ben).await;
+    let (to_ben, to_asha) = (Place::Peer(ben.id), Place::Peer(asha.id));
+
+    asha.handle.tell(Command::Call(to_ben));
+    asha.call(to_ben, &[], true).await;
+    ben.call(to_asha, &[asha.id], false).await;
+    ben.handle.tell(Command::Call(to_asha));
+    ben.call(to_asha, &[asha.id], true).await;
+    asha.call(to_ben, &[ben.id], true).await;
+    asha.handle.tell(Command::EndCall(to_ben));
+    asha.call(to_ben, &[], false).await;
+    ben.call(to_asha, &[], false).await;
+
+    ben.handle.tell(Command::Call(to_asha));
+    asha.call(to_ben, &[ben.id], false).await;
+    asha.handle.tell(Command::EndCall(to_ben));
+    ben.call(to_asha, &[], true).await;
+    ben.call(to_asha, &[], false).await;
+
+    asha.handle.tell(Command::Call(to_ben));
+    ben.call(to_asha, &[asha.id], false).await;
+    asha.handle.tell(Command::HangUp(ben.id));
+    ben.call(to_asha, &[], false).await;
 }

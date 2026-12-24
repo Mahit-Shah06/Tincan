@@ -6,7 +6,29 @@ out=$3
 work=$(mktemp -d)
 running=()
 failed=0
+
+sound() {
+    pulseaudio --start --exit-idle-time=-1
+    pactl load-module module-null-sink sink_name=mouth rate=48000
+    pactl load-module module-null-sink sink_name=ear rate=48000
+    pactl set-default-source mouth.monitor
+    pactl set-default-sink ear
+    espeak-ng -w "$work/speech.wav" "The harvest was good this year, and everyone came to see the film. Can you hear me well?"
+    while true; do paplay --device=mouth "$work/speech.wav"; done &
+}
+
+audible() {
+    timeout 6 parecord --device=ear.monitor --file-format=wav "$out/heard.wav"
+    local loudest
+    loudest=$(ffmpeg -hide_banner -i "$out/heard.wav" -af volumedetect -f null - 2>&1 | grep -o "max_volume: [-0-9.]*" | cut -d' ' -f2)
+    echo "The call is at most ${loudest:-nothing} dB loud"
+    if [ -z "$loudest" ] || [ "${loudest%.*}" -lt -35 ]; then
+        echo "::error::Nothing is heard on a call"
+        failed=1
+    fi
+}
 mkdir -p "$out"
+sound
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$work"' EXIT
 
 person() {
@@ -84,6 +106,16 @@ sleep 1
 shoot 05-saving
 sleep 25
 shoot 06-saved
+click 1062 68
+sleep 3
+shoot 06-call
+audible
+shoot 06-call-later
+click 40 76
+shoot 06-call-elsewhere
+click 40 138
+click 1062 68
+shoot 06-call-ended
 click 40 66
 shoot 07-home-connected
 click 200 200

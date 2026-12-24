@@ -26,6 +26,7 @@ pub struct Root {
     pub sheet: Option<Sheet>,
     pub hovered: Option<EndpointId>,
     pub focus: FocusHandle,
+    pub muted: bool,
     said: Option<SharedString>,
     silence: Task<()>,
     _watching: Vec<Subscription>,
@@ -91,6 +92,7 @@ impl Root {
             sheet: None,
             hovered: None,
             focus,
+            muted: false,
             said: None,
             silence: Task::ready(()),
             _watching: watching,
@@ -156,6 +158,21 @@ impl Root {
                     window,
                     cx,
                 );
+            }
+            Event::Call { place, people, .. } => {
+                self.muted &= self.people.on_call.is_some();
+                if let Some(first) =
+                    people.first().filter(|_| self.people.ringing().is_some_and(|(at, _)| at == *place))
+                {
+                    let title = format!("{} is calling", self.people.face(*first).name);
+                    self.alert("call".into(), title, "", window, cx);
+                }
+            }
+            Event::Levels(levels) => {
+                for cords in [&self.shelf_cords, &self.talk_cords].into_iter().flatten() {
+                    cords.update(cx, |cords, cx| cords.hum(levels, cx));
+                }
+                return;
             }
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
@@ -245,6 +262,70 @@ impl Root {
             _ => {}
         })
         .detach();
+    }
+
+    pub fn call(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.muted = false;
+        self.handle.tell(Command::Call(place));
+        self.go(Some(place), window, cx);
+    }
+
+    pub fn call_controls(&self, place: Place, cx: &mut Context<Self>) -> Div {
+        let colors = palette(cx);
+        let (name, label) = if self.muted { ("mic-off", "Unmute") } else { ("mic", "Mute") };
+        let mute = icon_button("mute", name, label, cx)
+            .aria_toggled(if self.muted { Toggled::True } else { Toggled::False })
+            .when(self.muted, |el| el.bg(colors.ink.opacity(0.14)))
+            .on_click(cx.listener(|root, _, _, cx| {
+                root.muted = !root.muted;
+                root.handle.tell(Command::Mute(root.muted));
+                cx.notify();
+            }));
+        let end = pressable(div().id("end"), "End the call", cx)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(40.))
+            .rounded(RADIUS)
+            .bg(colors.thread)
+            .hover(|s| s.opacity(0.88))
+            .active(|s| s.opacity(0.7))
+            .tooltip(|_, cx| cx.new(|_| Tip("End the call")).into())
+            .child(icon("phone-off", 20., colors.on_thread))
+            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::EndCall(place))));
+        div().flex().flex_none().gap(px(6.)).child(mute).child(end)
+    }
+
+    fn call_elsewhere(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let place = self.people.on_call.filter(|place| self.page != Some(*place))?;
+        let colors = palette(cx);
+        let faces = self.me.map_or(Vec::new(), |me| self.people.others(place, me));
+        let back = pressable(div().id("back"), "Back to the call", cx)
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .rounded(RADIUS)
+            .px(px(6.))
+            .child(cluster(&faces, 40., cx))
+            .child(
+                div().font_weight(FontWeight::SEMIBOLD).child(format!("On a call with {}", self.people.title(place))),
+            )
+            .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)));
+        let pill = div()
+            .id("elsewhere")
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .p(px(8.))
+            .rounded(px(18.))
+            .bg(colors.paper)
+            .shadow_lg()
+            .child(back)
+            .child(self.call_controls(place, cx));
+        let centred = div().absolute().top(px(46.)).left_0().right_0().flex().justify_center();
+        Some(centred.child(arriving("elsewhere-in", pill)))
     }
 
     pub fn copy_link(&mut self, cx: &mut Context<Self>) {
@@ -357,6 +438,28 @@ impl Root {
 
     fn asks(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut cards: Vec<AnyElement> = Vec::new();
+        if let Some((place, by)) = self.people.ringing() {
+            let name = self.people.face(by).name;
+            let text = match place {
+                Place::Peer(_) => format!("{name} is calling you"),
+                Place::Group(_) => format!("{name} is calling everyone in {}", self.people.title(place)),
+            };
+            cards.push(self.ask(
+                ("ask", cards.len()),
+                by,
+                text,
+                ("Answer", "Not now"),
+                move |root, yes, window, cx| {
+                    root.people.hushed.insert(place);
+                    if yes {
+                        root.call(place, window, cx);
+                    } else {
+                        root.handle.tell(Command::EndCall(place));
+                    }
+                },
+                cx,
+            ));
+        }
         for face in self.people.faces().into_iter().filter(|face| face.standing == Standing::Asking) {
             let id = face.id;
             cards.push(self.ask(
@@ -364,7 +467,7 @@ impl Root {
                 id,
                 format!("{} wants to connect", face.name),
                 ("Let in", "Not now"),
-                move |root, yes, _| root.handle.tell(Command::Admit(id, yes)),
+                move |root, yes, _, _| root.handle.tell(Command::Admit(id, yes)),
                 cx,
             ));
         }
@@ -374,7 +477,7 @@ impl Root {
                 id,
                 format!("{} wants to be friends. Friends connect without asking.", self.people.face(id).name),
                 ("Be friends", "Not now"),
-                move |root, yes, _| {
+                move |root, yes, _, _| {
                     root.people.wants.retain(|wants| *wants != id);
                     if yes {
                         root.handle.tell(Command::Befriend(id));
@@ -392,7 +495,7 @@ impl Root {
                 *by,
                 format!("{} invites you to {}, with {people}", self.people.face(*by).name, group.name),
                 ("Join", "Not now"),
-                move |root, yes, _| {
+                move |root, yes, _, _| {
                     root.people.invites.retain(|(group, _)| group.id != id);
                     root.handle.tell(Command::Join(id, yes));
                 },
@@ -409,15 +512,15 @@ impl Root {
         from: EndpointId,
         text: String,
         (yes, no): (&'static str, &'static str),
-        answer: impl Fn(&mut Self, bool, &mut Context<Self>) + Clone + 'static,
+        answer: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = palette(cx);
         let name = self.people.face(from).name;
         let respond = |yes: bool| {
             let answer = answer.clone();
-            cx.listener(move |root, _: &ClickEvent, _, cx| {
-                answer(root, yes, cx);
+            cx.listener(move |root, _: &ClickEvent, window, cx| {
+                answer(root, yes, window, cx);
                 cx.notify();
             })
         };
@@ -520,6 +623,8 @@ impl Render for Root {
             Some(place) => self.talk_page(place, window, cx).into_any_element(),
             None => self.shelf_page(window, cx).into_any_element(),
         };
+        let away = self.people.on_call.is_some_and(|place| self.page != Some(place));
+        let below = px(if away { 112. } else { 50. });
         let said = self.said.clone().map(|text| {
             let toast = div()
                 .px(px(18.))
@@ -534,7 +639,7 @@ impl Render for Root {
             let key = ElementId::Name(format!("said-{text}").into());
             div()
                 .absolute()
-                .top(px(50.))
+                .top(below)
                 .left_0()
                 .right_0()
                 .px(px(12.))
@@ -572,6 +677,7 @@ impl Render for Root {
                     .child(div().relative().flex_1().min_w_0().h_full().child(page)),
             )
             .children(said)
+            .children(self.call_elsewhere(cx))
             .child(self.asks(window, cx))
             .children(sheet)
     }

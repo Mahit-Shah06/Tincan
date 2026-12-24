@@ -3,9 +3,11 @@ use crate::{
     link::Link,
     node::{self, Heard, Net, Opened},
     saved::{self, Friend, Group, MOST_MEMBERS, Saved},
+    voice::{Mixer, Sound},
     wire::{self, FILES, LONGEST_TEXT, Message, Room},
 };
 use anyhow::{Context, Result, ensure};
+use bytes::Bytes;
 use futures::channel::mpsc as outward;
 use iroh::{
     EndpointAddr, EndpointId, SecretKey,
@@ -15,7 +17,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -31,6 +33,7 @@ const MOST_OFFERS: usize = 32;
 const MOST_ASKING: usize = 8;
 const AGAIN: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(100);
+const BEAT: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
@@ -98,6 +101,9 @@ pub enum Command {
     Add(u64, EndpointId),
     Join(u64, bool),
     Leave(u64),
+    Call(Place),
+    EndCall(Place),
+    Mute(bool),
     Quit(oneshot::Sender<()>),
 }
 
@@ -113,6 +119,8 @@ pub enum Event {
     Transfer(Transfer),
     Progress(TransferKey, u64),
     Invited { group: Group, by: EndpointId },
+    Call { place: Place, people: Vec<EndpointId>, mine: bool },
+    Levels(Vec<(EndpointId, f32)>),
     Problem(String),
 }
 
@@ -170,6 +178,11 @@ struct Job {
     task: Option<AbortHandle>,
 }
 
+struct Call {
+    place: Place,
+    sound: Sound,
+}
+
 enum News {
     Failed(EndpointId, bool, String),
     Message(EndpointId, usize, Message),
@@ -178,6 +191,7 @@ enum News {
     Gathered(Place, Result<Vec<Item>>),
     Sent(TransferKey, Result<()>),
     Received(TransferKey, Result<Vec<PathBuf>>),
+    Trouble(String),
 }
 
 struct Hub {
@@ -194,6 +208,10 @@ struct Hub {
     nearby: HashMap<EndpointId, (String, EndpointAddr)>,
     invites: HashMap<u64, Group>,
     jobs: HashMap<TransferKey, Job>,
+    calls: HashMap<Place, HashSet<EndpointId>>,
+    call: Option<Call>,
+    mixer: Arc<Mixer>,
+    listeners: Arc<Mutex<Vec<Connection>>>,
 }
 
 async fn run(
@@ -220,6 +238,10 @@ async fn run(
         nearby: HashMap::new(),
         invites: HashMap::new(),
         jobs: HashMap::new(),
+        calls: HashMap::new(),
+        call: None,
+        mixer: Arc::default(),
+        listeners: Arc::default(),
     };
     hub.keep_port();
     hub.keep();
@@ -227,6 +249,8 @@ async fn run(
     let mut tick = interval(TICK);
     let mut again = interval(AGAIN);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut beat = interval(BEAT);
+    beat.set_missed_tick_behavior(MissedTickBehavior::Skip);
     again.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -245,6 +269,7 @@ async fn run(
             Some(heard) = hears.recv() => hub.hear(heard),
             Some(news) = arrives.recv() => hub.learn(news),
             _ = tick.tick() => hub.report(),
+            _ = beat.tick(), if hub.call.is_some() => hub.tell_levels(),
             _ = again.tick() => hub.call_known(),
         }
     }
@@ -364,9 +389,18 @@ impl Hub {
                 }
             }
             Command::Leave(id) => {
+                self.end_call(Place::Group(id));
+                self.calls.remove(&Place::Group(id));
                 self.to_group(id, &Message::Left { group: id });
                 self.saved.groups.retain(|group| group.id != id);
                 self.keep_and_tell();
+            }
+            Command::Call(place) => self.join_call(place),
+            Command::EndCall(place) => self.end_call(place),
+            Command::Mute(muted) => {
+                if let Some(call) = &self.call {
+                    call.sound.mute(muted);
+                }
             }
             Command::Quit(_) => {}
         }
@@ -495,11 +529,17 @@ impl Hub {
         peer.open = true;
         let (name, addr) = (peer.name.clone(), peer.addr.clone());
         tokio::spawn(take_streams(peer.conn.clone(), self.news.clone()));
+        tokio::spawn(take_voice(peer.conn.clone(), self.mixer.clone()));
         if self.saved.knows(id) {
             self.saved.refresh(&name, &addr);
             self.keep_and_tell();
         }
         self.tell(Event::Person { id, name, standing: Standing::Open });
+        if let Some(place) =
+            self.call.as_ref().map(|call| call.place).filter(|place| self.present(*place).contains(&id))
+        {
+            self.say(id, Message::Call { room: room(place), on: true });
+        }
     }
 
     fn lose(&mut self, id: EndpointId, why: Option<String>) {
@@ -514,6 +554,9 @@ impl Hub {
             self.finish(key, Flow::Stopped(format!("{} is no longer connected.", peer.name)));
         }
         self.tell(Event::Person { id, name: peer.name, standing: Standing::Away(why) });
+        for place in self.calls.keys().copied().collect::<Vec<_>>() {
+            self.left_call(place, id);
+        }
     }
 
     fn say(&self, id: EndpointId, message: Message) {
@@ -582,6 +625,7 @@ impl Hub {
             },
             News::Sent(key, Err(error)) => self.finish(key, Flow::Stopped(format!("{error:#}"))),
             News::Sent(_, Ok(())) => {}
+            News::Trouble(text) => self.problem(text),
             News::Received(key, Ok(paths)) => {
                 self.say(key.peer, Message::Kept { id: key.id });
                 self.finish(key, Flow::Kept(paths));
@@ -642,7 +686,12 @@ impl Hub {
                 }
             }
             Message::Invite { group } => self.invited(id, group),
+            Message::Call { room, on } => {
+                let Some(place) = self.place(id, room) else { return };
+                if on { self.joined_call(place, id) } else { self.left_call(place, id) }
+            }
             Message::Left { group } => {
+                self.left_call(Place::Group(group), id);
                 let mut groups = self.saved.groups.iter_mut();
                 if let Some(group) = groups.find(|mine| mine.id == group && mine.has(id)) {
                     group.members.retain(|member| member.id() != id);
@@ -723,6 +772,87 @@ impl Hub {
         if self.invites.len() < MOST_ASKING && self.invites.insert(group.id, group.clone()).is_none() {
             self.tell(Event::Invited { group, by });
         }
+    }
+
+    fn join_call(&mut self, place: Place) {
+        if self.call.as_ref().is_some_and(|call| call.place == place) {
+            return;
+        }
+        if self.present(place).is_empty() {
+            return self.problem("Nobody is there to talk to. Connect first.");
+        }
+        if let Some(place) = self.call.as_ref().map(|call| call.place) {
+            self.end_call(place);
+        }
+        let (listeners, news) = (self.listeners.clone(), self.news.clone());
+        let send = move |packet: Vec<u8>| {
+            let packet = Bytes::from(packet);
+            for conn in listeners.lock().unwrap().iter() {
+                conn.send_datagram(packet.clone()).ok();
+            }
+        };
+        let trouble = move |text| drop(news.blocking_send(News::Trouble(text)));
+        match Sound::start(self.mixer.clone(), send, trouble) {
+            Ok(sound) => self.call = Some(Call { place, sound }),
+            Err(error) => return self.problem(format!("The call did not start: {error:#}")),
+        }
+        self.tell_call(place, true);
+        self.call_changed(place);
+    }
+
+    fn end_call(&mut self, place: Place) {
+        if self.call.take_if(|call| call.place == place).is_none() && !self.calls.contains_key(&place) {
+            return;
+        }
+        self.tell_call(place, false);
+        if matches!(place, Place::Peer(_)) {
+            self.calls.remove(&place);
+        }
+        self.call_changed(place);
+    }
+
+    fn joined_call(&mut self, place: Place, id: EndpointId) {
+        if self.calls.entry(place).or_default().insert(id) {
+            self.call_changed(place);
+        }
+    }
+
+    fn left_call(&mut self, place: Place, id: EndpointId) {
+        let was_there = self.calls.get_mut(&place).is_some_and(|people| people.remove(&id));
+        let ours = self.call.as_ref().is_some_and(|call| call.place == place);
+        if place == Place::Peer(id) && ours {
+            self.call = None;
+        } else if !was_there {
+            return;
+        }
+        self.calls.retain(|_, people| !people.is_empty());
+        self.call_changed(place);
+    }
+
+    fn tell_call(&self, place: Place, on: bool) {
+        for id in self.present(place) {
+            self.say(id, Message::Call { room: room(place), on });
+        }
+    }
+
+    fn call_changed(&self, place: Place) {
+        let people: Vec<_> = self.calls.get(&place).into_iter().flatten().copied().collect();
+        let ours = self.call.as_ref().map(|call| call.place);
+        let with = ours.and_then(|place| self.calls.get(&place)).into_iter().flatten();
+        let with: Vec<_> = with.copied().collect();
+        if let Err(error) = self.mixer.listen_to(&with) {
+            self.problem(format!("The call has no sound: {error:#}"));
+        }
+        *self.listeners.lock().unwrap() =
+            with.iter().filter_map(|id| self.peers.get(id)).map(|peer| peer.conn.clone()).collect();
+        self.tell(Event::Call { place, people, mine: ours == Some(place) });
+    }
+
+    fn tell_levels(&self) {
+        let Some(call) = &self.call else { return };
+        let mut levels = self.mixer.levels();
+        levels.push((self.me(), call.sound.level()));
+        self.tell(Event::Levels(levels));
     }
 
     fn offer(&mut self, place: Place, items: Vec<Item>) {
@@ -848,6 +978,12 @@ async fn read_all(conn: Connection, mut recv: RecvStream, news: mpsc::Sender<New
     };
     conn.close(VarInt::from_u32(0), b"bye");
     news.send(News::Closed(id, stable, why)).await.ok();
+}
+
+async fn take_voice(conn: Connection, mixer: Arc<Mixer>) {
+    while let Ok(packet) = conn.read_datagram().await {
+        mixer.hear(conn.remote_id(), &packet);
+    }
 }
 
 async fn take_streams(conn: Connection, news: mpsc::Sender<News>) {

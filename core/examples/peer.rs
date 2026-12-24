@@ -32,6 +32,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             Event::WantsFriend(id) => handle.tell(Command::Befriend(id)),
+            Event::Call { place, people, mine: false } if !people.is_empty() => handle.tell(Command::Call(place)),
             Event::Invited { group, .. } => handle.tell(Command::Join(group.id, true)),
             Event::Transfer(transfer) if !transfer.mine && transfer.flow == Flow::Offered => {
                 handle.tell(Command::Take(transfer.key, true));

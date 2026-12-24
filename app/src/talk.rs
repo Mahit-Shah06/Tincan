@@ -117,7 +117,13 @@ impl Root {
                     )
                 })
         });
+        let on_call = self.people.calls.get(&place).map_or(0, Vec::len);
         let status = match (place, faces.first()) {
+            _ if self.people.on_call == Some(place) => match on_call {
+                0 => "Calling".into(),
+                1 if single => "On a call".into(),
+                others => format!("{} on the call", others + 1),
+            },
             (Place::Peer(_), Some(face)) => face.status().to_owned(),
             _ => {
                 let there = faces.iter().filter(|face| face.is_open()).count();
@@ -151,6 +157,7 @@ impl Root {
                             .text_color(if connected { colors.good } else { colors.soft })
                             .child(status),
                     )
+                    .children(self.call_action(place, connected, cx))
                     .children(self.actions(place, faces.first(), cx)),
             )
             .child(
@@ -167,6 +174,16 @@ impl Root {
                     .child(div().flex().items_end().gap(px(if narrow { 6. } else { 16. })).children(theirs)),
             )
             .children(self.talk_cords.clone().map(|cords| div().absolute().inset_0().child(cords)))
+    }
+
+    fn call_action(&self, place: Place, anyone: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.people.on_call == Some(place) {
+            return Some(self.call_controls(place, cx).into_any_element());
+        }
+        let label = if self.people.calls.contains_key(&place) { "Join the call" } else { "Call" };
+        let call = icon_button("call", "phone", label, cx);
+        let call = call.on_click(cx.listener(move |root, _, window, cx| root.call(place, window, cx)));
+        anyone.then(|| call.into_any_element())
     }
 
     fn actions(&self, place: Place, face: Option<&Face>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -232,6 +249,7 @@ impl Root {
         let content = match entry {
             Entry::Note(text) => {
                 return div()
+                    .w_full()
                     .py(px(12.))
                     .flex()
                     .justify_center()
