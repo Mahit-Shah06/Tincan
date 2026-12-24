@@ -17,7 +17,7 @@ pub use iroh::EndpointId;
 pub use link::Link;
 pub use overhear::CAN_OVERHEAR;
 pub use safety::{Safety, safety};
-pub use saved::{Choice, Friend, Group, LARGEST_PHOTO, LONGEST_LINE, List, MOST_MEMBERS, Mood, Profile, Saved};
+pub use saved::{Choice, Friend, Group, LARGEST_PHOTO, LONGEST_LINE, List, MOST_MEMBERS, Mood, Play, Profile, Saved};
 pub use screen::{Picture, Source, View, What};
 pub use talks::{Reaction, Said, Shown};
 pub use voice::{Device, Kind};

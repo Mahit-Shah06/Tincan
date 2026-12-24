@@ -125,7 +125,7 @@ struct Heard {
 }
 
 #[derive(Default)]
-pub struct Mixer(Mutex<Heard>);
+pub struct Mixer(Mutex<Heard>, AtomicBool);
 
 impl Mixer {
     pub fn listen_to(&self, people: &[EndpointId]) -> Result<()> {
@@ -141,6 +141,10 @@ impl Mixer {
 
     pub fn set_volume(&self, id: EndpointId, kind: Kind, volume: f32) {
         self.0.lock().unwrap().volumes.insert((id, kind), volume.clamp(0., LOUDEST));
+    }
+
+    pub fn deafen(&self, deaf: bool) {
+        self.1.store(deaf, Relaxed);
     }
 
     pub fn hear(&self, from: EndpointId, packet: &[u8]) {
@@ -167,6 +171,9 @@ impl Mixer {
         let Heard { voices, volumes } = &mut *self.0.lock().unwrap();
         for (who, voice) in voices {
             voice.add_to(&mut block, volumes.get(who).copied().unwrap_or(1.));
+        }
+        if self.1.load(Relaxed) {
+            return [[0.; BLOCK]; 2];
         }
         block.map(|side| side.map(|sample| sample.clamp(-1., 1.)))
     }
@@ -582,5 +589,9 @@ mod tests {
         assert!((quieter / left - 0.5).abs() < 0.1, "{quieter} after {left}");
         mixer.set_volume(from, Kind::Voice, 9.);
         assert_eq!(mixer.levels()[0].1, 0.);
+        mixer.deafen(true);
+        assert_eq!(play(100), [0., 0.]);
+        mixer.deafen(false);
+        assert!(play(150)[0] > 0.05);
     }
 }

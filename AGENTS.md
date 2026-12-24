@@ -42,6 +42,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |
 | `app/src/stitch.rs`, `linen.rs` | Drawing patches, letters and cloth as thread, and putting them on the screen |
 | `app/src/cord.rs` | The thread to someone in a conversation |
+| `app/src/pc.rs`, `small.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game |
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare |
 | `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |

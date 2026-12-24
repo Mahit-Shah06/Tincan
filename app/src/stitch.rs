@@ -174,6 +174,111 @@ const FELTS: [(u32, u32); 8] = [
     (0x23305C, 0xEE6A3A),
 ];
 
+const MEDALS: [([&str; 11], u8, (u32, u32)); 6] = [
+    (
+        [
+            "..rr...rr..",
+            ".rrrr.rrrr.",
+            "rrwrrrrrrrr",
+            "rwrrrrrrrrr",
+            "rrrrrrrrrrr",
+            "rrrrrrrrrrr",
+            ".rrrrrrrrr.",
+            "..rrrrrrr..",
+            "...rrrrr...",
+            "....rrr....",
+            ".....r.....",
+        ],
+        0,
+        (0xF4F1EA, 0xC4283A),
+    ),
+    (
+        [
+            ".....yy....",
+            ".....yyy...",
+            "....yyy....",
+            "....yyy....",
+            "rr.yyyyyyy.",
+            "rryyyyyyyyy",
+            "rryyyyyoooo",
+            "rryyyyyyyyy",
+            "rryyyyyoooo",
+            "rryyyyyyyy.",
+            "rr.yyyyyy..",
+        ],
+        1,
+        (0x1F4FA8, 0xF4F1EA),
+    ),
+    (
+        [
+            "...yyyyy...",
+            ".yyyyyyyyy.",
+            ".yykyyykyy.",
+            "yykykykykyy",
+            "yyyyyyyyyyy",
+            "yykkkkkkkyy",
+            "yykwwwwwkyy",
+            "yyykrrrkyyy",
+            ".yyykkkyyy.",
+            ".yyyyyyyyy.",
+            "...yyyyy...",
+        ],
+        2,
+        (0x5B2F73, 0xF08FA8),
+    ),
+    (
+        [
+            "...w...r..y",
+            ".y...w.....",
+            ".....w..w..",
+            "...o....r..",
+            "..rr..y...o",
+            ".rryr...w..",
+            ".rrryr.....",
+            ".ryrrry..y.",
+            "rrryrr.....",
+            "rryrr......",
+            "rrr........",
+        ],
+        3,
+        (0x1D7F8C, 0xF6C945),
+    ),
+    (
+        [
+            ".....r.....",
+            "....rr.....",
+            "....rrr....",
+            ".r.rrorr...",
+            ".rrroorr.r.",
+            ".rroooorrr.",
+            "rrooyyoorrr",
+            "rrooyyyoorr",
+            "rroyywyyorr",
+            ".rroywyorr.",
+            "..rrrrrrr..",
+        ],
+        0,
+        (0x23305C, 0xEE6A3A),
+    ),
+    (
+        [
+            "...bbbbb...",
+            ".bbbbbbbbb.",
+            ".bbbbbbbbb.",
+            "bbkkbbbkkbb",
+            "bbkkbbbkkbb",
+            "bbwbbbbbbbb",
+            "bbwbkkkbbbb",
+            "bbbkbbbkbbb",
+            ".bkbbbbbkb.",
+            ".bbbbbbbbb.",
+            "...bbbbb...",
+        ],
+        0,
+        (0xF2B632, 0x1F4FA8),
+    ),
+];
+
 const DARK: u32 = 0x1B1730;
 
 pub fn rgb(hex: u32) -> Rgb {
@@ -294,13 +399,12 @@ fn seen(photo: &RgbaImage, size: usize, x: usize, y: usize) -> Rgb {
     sum.map(|part| part / (samples * samples) as f32)
 }
 
-pub fn patch(key: &[u8; 32], size: usize, photo: Option<&RgbaImage>) -> Linen {
+fn blank(size: usize, kind: u8, (ground, trim): (u32, u32), photo: Option<&RgbaImage>) -> Linen {
     let mut linen = Linen::new(size, size);
     let middle = size as f32 / 2.;
     let reach = middle * 0.95;
-    let (ground, trim) = felt(key);
     let (ground, trim) = (rgb(ground), rgb(trim));
-    let shape = |angle: f32| reach * outline(key[1], angle);
+    let shape = |angle: f32| reach * outline(kind, angle);
     for y in 0..size {
         for x in 0..size {
             let (u, v) = (x as f32 + 0.5 - middle, y as f32 + 0.5 - middle);
@@ -325,9 +429,37 @@ pub fn patch(key: &[u8; 32], size: usize, photo: Option<&RgbaImage>) -> Linen {
         };
         linen.thread(at(angle, 0.86), at(angle + 0.05, 0.985), thick, trim);
     }
+    linen
+}
+
+pub fn medal(which: usize, size: usize) -> Linen {
+    let (art, kind, felts) = &MEDALS[which];
+    let mut linen = blank(size, *kind, *felts, None);
+    let cell = size as f32 * 0.62 / 11.;
+    let edge = (size as f32 - cell * 11.) / 2.;
+    for (row, line) in art.iter().enumerate() {
+        for (column, mark) in line.bytes().enumerate() {
+            let color = match mark {
+                b'r' => 0xD42A2E,
+                b'o' => 0xF08A24,
+                b'y' => 0xF4C531,
+                b'b' => 0x62B6CF,
+                b'w' => 0xFFFFFF,
+                b'k' => DARK,
+                _ => continue,
+            };
+            linen.cross(edge + column as f32 * cell, edge + row as f32 * cell, cell, 0.25, rgb(color));
+        }
+    }
+    linen
+}
+
+pub fn patch(key: &[u8; 32], size: usize, photo: Option<&RgbaImage>) -> Linen {
+    let mut linen = blank(size, key[1], felt(key), photo);
     if photo.is_some() {
         return linen;
     }
+    let middle = size as f32 / 2.;
     let creature = &CREATURES[key[2] as usize % CREATURES.len()];
     let mut threads = THREADS[key[3] as usize % THREADS.len()];
     let close = |a: u32, b: u32| rgb(a).iter().zip(rgb(b)).map(|(a, b)| (a - b).abs()).sum::<f32>() < 0.95;

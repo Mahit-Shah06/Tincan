@@ -61,6 +61,11 @@ pub struct Preview {
 impl Root {
     pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
         self.sure = None;
+        #[cfg(windows)]
+        {
+            self.pc.picking = None;
+            self.watch_keys();
+        }
         match self.sheet.take() {
             Some(Sheet::Share(Some(shown))) => {
                 shown.into_iter().filter_map(|shown| shown.image).for_each(|image| cx.drop_image(image, None));
@@ -443,6 +448,27 @@ impl Root {
             })
             .child(row(about("Quieten noise", "Fans, keys and streets are left out of your voice.", cx), noise))
             .children(test)
+            .children(self.while_playing(cx))
+    }
+
+    #[cfg(windows)]
+    fn while_playing(&self, cx: &mut Context<Self>) -> Option<Div> {
+        Some(self.play(cx))
+    }
+
+    #[cfg(not(windows))]
+    fn while_playing(&self, _: &mut Context<Self>) -> Option<Div> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn while_closed(&self, cx: &mut Context<Self>) -> Option<Div> {
+        Some(self.staying(cx))
+    }
+
+    #[cfg(not(windows))]
+    fn while_closed(&self, _: &mut Context<Self>) -> Option<Div> {
+        None
     }
 
     fn test_mic(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -644,7 +670,18 @@ impl Root {
             .gap(px(24.))
             .child(me)
             .child(account)
-            .child(row(about("Sound", "Microphone, speaker and noise.", cx), sound))
+            .child(row(
+                about(
+                    "Sound",
+                    if cfg!(windows) {
+                        "Microphone, speaker, noise, and keys for games."
+                    } else {
+                        "Microphone, speaker and noise."
+                    },
+                    cx,
+                ),
+                sound,
+            ))
             .child(row(
                 about("Friend lists", "Who belongs together, and whose files are saved by themselves.", cx),
                 lists,
@@ -653,6 +690,7 @@ impl Root {
                 true => downloads,
                 false => row(downloads, folder),
             })
+            .children(self.while_closed(cx))
             .child(row(about("Reach people anywhere", ONLINE, cx), online).items_start())
             .child(
                 row(

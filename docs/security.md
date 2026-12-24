@@ -32,6 +32,11 @@ password. **Clear the chat** removes them on yours, not on theirs. **Delete for 
 their devices when Tincan runs there next, but nobody can take back what was already read or copied. A message for a friend who is away waits on your
 device, never on the server.
 
+## Keys inside games
+
+On Windows, Tincan asks the system whether the keys you chose for talking, muting and hearing nobody are down, and only
+during a call. It does not look at any other key, except in the moment you choose one. It puts nothing into games.
+
 ## Your account
 
 - Your device turns the password into a proof with Argon2id (64 MiB, 3 passes), with your username as the salt. Only the

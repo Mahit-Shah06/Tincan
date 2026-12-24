@@ -6,7 +6,7 @@ use crate::{
     link::Link,
     node::{self, Heard, Net, Opened, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
-    saved::{self, Choice, Friend, Group, List, Mood, Profile, Saved},
+    saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
     screen::{self, SCREEN, Share, Source, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Talks, now},
     voice::{self, Device, Kind, Mixer, Sending, Sound},
@@ -153,6 +153,9 @@ pub enum Command {
     Call(Place),
     EndCall(Place),
     Mute(bool),
+    Deafen(bool),
+    Hold(bool),
+    Play(Play),
     Volume(EndpointId, Kind, f32),
     Devices,
     Sound(Choice),
@@ -295,8 +298,16 @@ struct Call {
     place: Place,
     sound: Sound,
     muted: bool,
+    deaf: bool,
+    held: bool,
     share: Option<(Share, What)>,
     overheard: Option<Overheard>,
+}
+
+impl Call {
+    fn is_quiet(&self) -> bool {
+        self.muted || self.deaf
+    }
 }
 
 struct Desk {
@@ -1116,14 +1127,15 @@ impl Hub {
             Command::Leave(id) => self.leave(id),
             Command::Call(place) => self.join_call(place),
             Command::EndCall(place) => self.end_call(place),
-            Command::Mute(muted) => {
-                if let Some(call) = &mut self.call {
-                    call.muted = muted;
-                    call.sound.mute(muted);
-                    for id in self.calls.get(&call.place).into_iter().flatten() {
-                        self.say(*id, Message::Muted(muted));
-                    }
+            Command::Mute(muted) => self.quieten(|call| call.muted = muted),
+            Command::Deafen(deaf) => self.quieten(|call| call.deaf = deaf),
+            Command::Hold(held) => self.quieten(|call| call.held = held),
+            Command::Play(play) => {
+                if play.push != self.saved.play.push {
+                    self.quieten(|call| call.held = play.push);
                 }
+                self.saved.play = play;
+                self.keep_and_tell();
             }
             Command::Volume(id, kind, volume) => {
                 self.mixer.set_volume(id, kind, volume);
@@ -1646,7 +1658,12 @@ impl Hub {
             self.mixer.set_volume(*id, Kind::Voice, *volume);
         }
         match Sound::start(self.mixer.clone(), self.saved.choice.clone(), self.sending(), self.trouble()) {
-            Ok(sound) => self.call = Some(Call { place, sound, muted: false, share: None, overheard: None }),
+            Ok(sound) => {
+                let held = self.saved.play.push;
+                sound.mute(held);
+                self.mixer.deafen(false);
+                self.call = Some(Call { place, sound, muted: false, deaf: false, held, share: None, overheard: None });
+            }
             Err(error) => return self.problem(format!("The call did not start: {error:#}")),
         }
         self.tell_call(place, true);
@@ -1666,6 +1683,20 @@ impl Hub {
     fn trouble(&self) -> impl Fn(String) + Send + use<> {
         let news = self.news.clone();
         move |text| drop(news.blocking_send(News::Trouble(text)))
+    }
+
+    fn quieten(&mut self, change: impl FnOnce(&mut Call)) {
+        let Some(call) = &mut self.call else { return };
+        let was_quiet = call.is_quiet();
+        change(call);
+        call.sound.mute(call.is_quiet() || call.held);
+        self.mixer.deafen(call.deaf);
+        let (place, quiet) = (call.place, call.is_quiet());
+        if quiet != was_quiet {
+            for id in self.calls.get(&place).into_iter().flatten() {
+                self.say(*id, Message::Muted(quiet));
+            }
+        }
     }
 
     fn test_mic(&mut self, on: bool) {
@@ -1693,7 +1724,7 @@ impl Hub {
     fn joined_call(&mut self, place: Place, id: EndpointId) {
         if self.calls.entry(place).or_default().insert(id) {
             self.call_changed(place);
-            if self.call.as_ref().is_some_and(|call| call.place == place && call.muted) {
+            if self.call.as_ref().is_some_and(|call| call.place == place && call.is_quiet()) {
                 self.say(id, Message::Muted(true));
             }
         }

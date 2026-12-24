@@ -13,6 +13,7 @@ pub type Places = Rc<RefCell<HashMap<EndpointId, Bounds<Pixels>>>>;
 #[derive(PartialEq, Eq, Hash)]
 enum Piece {
     Patch(EndpointId, usize),
+    Medal(usize, usize),
     Letters(SharedString, u32, u32),
     Sampler([u8; 32], usize, bool),
     Weave(usize),
@@ -62,6 +63,14 @@ pub fn patch(id: EndpointId, side: f32) -> Div {
         let size = (side * window.scale_factor()).round() as usize;
         let make = || PHOTOS.with_borrow(|photos| stitch::patch(id.as_bytes(), size, photos.get(&id)));
         lay(bounds.origin, made(Piece::Patch(id, size), make), window);
+    };
+    div().relative().flex_none().size(px(side)).child(canvas(|_, _, _| (), sew).size_full())
+}
+
+pub fn medal(which: usize, side: f32) -> Div {
+    let sew = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let size = (side * window.scale_factor()).round() as usize;
+        lay(bounds.origin, made(Piece::Medal(which, size), || stitch::medal(which, size)), window);
     };
     div().relative().flex_none().size(px(side)).child(canvas(|_, _, _| (), sew).size_full())
 }

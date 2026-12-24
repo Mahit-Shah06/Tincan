@@ -35,6 +35,9 @@ pub struct Root {
     pub hovered: Option<EndpointId>,
     pub focus: FocusHandle,
     pub muted: bool,
+    pub deaf: bool,
+    #[cfg(windows)]
+    pub pc: crate::pc::Pc,
     pub sharing: Option<What>,
     pub screens: Screens,
     pub filling: bool,
@@ -57,6 +60,7 @@ impl Root {
     pub fn new(
         handle: Handle,
         mut events: UnboundedReceiver<Event>,
+        #[cfg(windows)] pc: crate::pc::Pc,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -99,6 +103,17 @@ impl Root {
                 async move { drop(closed.await) }
             }),
         ];
+        #[cfg(windows)]
+        {
+            let root = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                root.update(cx, |root, cx| root.may_close(window, cx)).unwrap_or(true)
+            });
+            let shown = window.window_handle();
+            cx.on_system_notification_response(move |_, cx| {
+                shown.update(cx, |_, window, _| crate::pc::show(window)).ok();
+            });
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -114,6 +129,9 @@ impl Root {
             hovered: None,
             focus,
             muted: false,
+            deaf: false,
+            #[cfg(windows)]
+            pc,
             sharing: None,
             screens: Screens::default(),
             filling: false,
@@ -211,6 +229,7 @@ impl Root {
             }
             Event::Call { place, people, .. } => {
                 self.muted &= self.people.on_call.is_some();
+                self.deaf &= self.people.on_call.is_some();
                 self.sharing = self.sharing.filter(|_| self.people.on_call.is_some());
                 if let Some(first) =
                     people.first().filter(|_| self.people.ringing().is_some_and(|(at, _)| at == *place))
@@ -265,16 +284,22 @@ impl Root {
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
         }
+        #[cfg(windows)]
+        self.keep_up(cx);
         #[cfg(target_os = "android")]
         crate::android::stay_with(&self.people, !self.screens.is_empty());
         cx.notify();
     }
 
     fn alert(&self, tag: String, title: String, body: &str, window: &Window, cx: &App) {
-        if !window.is_window_active() && self.people.saved.mood != Mood::Busy {
+        if !window.is_window_active() && !self.is_busy() {
             let body: String = body.chars().take(160).collect();
             #[cfg(target_os = "android")]
             crate::android::notify(&tag, &title, &body);
+            #[cfg(windows)]
+            if tag != "call" {
+                crate::pc::chime();
+            }
             cx.show_system_notification(SystemNotification {
                 tag: tag.into(),
                 title: title.into(),
@@ -282,6 +307,10 @@ impl Root {
                 actions: Vec::new(),
             });
         }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.people.saved.mood == Mood::Busy
     }
 
     pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -429,6 +458,7 @@ impl Root {
             return self.say(format!("{name} is offline and cannot pick up."), cx);
         }
         self.muted = false;
+        self.deaf = false;
         self.go(Some(place), window, cx);
         #[cfg(target_os = "android")]
         if !crate::android::may_record() {
@@ -456,11 +486,28 @@ impl Root {
         icon_button("mute", name, label, cx)
             .aria_toggled(if self.muted { Toggled::True } else { Toggled::False })
             .when(self.muted, |el| el.bg(palette(cx).ink.opacity(0.14)))
-            .on_click(cx.listener(|root, _, _, cx| {
-                root.muted = !root.muted;
-                root.handle.tell(Command::Mute(root.muted));
-                cx.notify();
-            }))
+            .on_click(cx.listener(|root, _, _, cx| root.toggle_mute(cx)))
+    }
+
+    pub fn deafen_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (name, label) =
+            if self.deaf { ("headphone-off", "Hear them again") } else { ("headphones", "Hear nobody") };
+        icon_button("deafen", name, label, cx)
+            .aria_toggled(if self.deaf { Toggled::True } else { Toggled::False })
+            .when(self.deaf, |el| el.bg(palette(cx).ink.opacity(0.14)))
+            .on_click(cx.listener(|root, _, _, cx| root.toggle_deaf(cx)))
+    }
+
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        self.handle.tell(Command::Mute(self.muted));
+        cx.notify();
+    }
+
+    pub fn toggle_deaf(&mut self, cx: &mut Context<Self>) {
+        self.deaf = !self.deaf;
+        self.handle.tell(Command::Deafen(self.deaf));
+        cx.notify();
     }
 
     pub fn end_button(&self, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {

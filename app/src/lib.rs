@@ -7,12 +7,16 @@ mod clock;
 mod cord;
 mod input;
 mod linen;
+#[cfg(windows)]
+mod pc;
 mod people;
 mod photo;
 mod screen;
 mod sheet;
 mod shelf;
 mod side;
+#[cfg(windows)]
+mod small;
 mod stitch;
 mod talk;
 mod theme;
@@ -37,6 +41,12 @@ pub fn run() -> anyhow::Result<()> {
             folders.context("There is no home folder to keep data in.")?.data_dir().into()
         }
     };
+    #[cfg(windows)]
+    let (news, heard) = futures::channel::mpsc::unbounded();
+    #[cfg(windows)]
+    if !pc::is_first(&home, news.clone()) {
+        return Ok(());
+    }
     let downloads = directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(PathBuf::from));
     let first = tincan_core::Saved {
         name: whoami::realname().or_else(|_| whoami::username()).unwrap_or_else(|_| "Me".into()),
@@ -44,11 +54,25 @@ pub fn run() -> anyhow::Result<()> {
         ..Default::default()
     };
     let (handle, events) = Handle::start(home, first)?;
-    gpui_platform::application().with_assets(assets::Assets).run(move |cx| start(handle, events, cx));
+    gpui_platform::application().with_assets(assets::Assets).run(move |cx| {
+        start(
+            handle,
+            events,
+            #[cfg(windows)]
+            (news, heard),
+            cx,
+        );
+    });
     Ok(())
 }
 
-fn start(handle: Handle, events: UnboundedReceiver<Event>, cx: &mut App) {
+fn start(
+    handle: Handle,
+    events: UnboundedReceiver<Event>,
+    #[cfg(windows)] (news, heard): (futures::channel::mpsc::UnboundedSender<pc::News>, UnboundedReceiver<pc::News>),
+    cx: &mut App,
+) {
+    cx.set_app_identity("io.github.spreadsheets600.tincan", "Tincan");
     if let Err(error) = cx.text_system().add_fonts(assets::fonts().map(Into::into).into()) {
         log::error!("loading fonts: {error}");
     }
@@ -58,6 +82,8 @@ fn start(handle: Handle, events: UnboundedReceiver<Event>, cx: &mut App) {
         (!cfg!(target_os = "android")).then(|| WindowBounds::Windowed(Bounds::centered(None, first_size(), cx)));
     let options = WindowOptions {
         window_bounds: bounds,
+        #[cfg(windows)]
+        show: !pc::starts_hidden(),
         window_min_size: Some(size(px(380.), px(560.))),
         titlebar: Some(TitlebarOptions {
             title: Some("Tincan".into()),
@@ -70,10 +96,21 @@ fn start(handle: Handle, events: UnboundedReceiver<Event>, cx: &mut App) {
         icon: image::load_from_memory(include_bytes!("../../assets/icon.png")).ok().map(|icon| icon.to_rgba8().into()),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| app::Root::new(handle, events, window, cx)))
-        .detach_and_log_err(cx);
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| {
+            app::Root::new(
+                handle,
+                events,
+                #[cfg(windows)]
+                pc::Pc::new(news, heard, window, cx),
+                window,
+                cx,
+            )
+        })
+    })
+    .detach_and_log_err(cx);
     cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
+        if !cx.windows().iter().any(|window| window.downcast::<app::Root>().is_some()) {
             cx.quit();
         }
     })

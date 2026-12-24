@@ -70,6 +70,18 @@ pub enum Mood {
     Busy,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Play {
+    pub push: bool,
+    pub talk: Option<u16>,
+    pub mute: Option<u16>,
+    pub deafen: Option<u16>,
+    pub bare: bool,
+    pub closes: bool,
+    pub told: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Gone {
     pub group: u64,
@@ -135,6 +147,7 @@ pub struct Saved {
     pub phones: HashSet<EndpointId>,
     pub mood: Mood,
     pub nicks: HashMap<EndpointId, String>,
+    pub play: Play,
 }
 
 impl Saved {
