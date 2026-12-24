@@ -28,6 +28,8 @@ pub const SCREEN: u8 = 2;
 const SMALL: usize = 480;
 const LARGEST: usize = 8 * 1024 * 1024;
 const MOST_WAITING: usize = 12;
+const SLICE: u32 = 200_000;
+const MOST_THREADS: usize = 4;
 const QUIET: Duration = Duration::from_millis(250);
 const SETTLING: usize = 8;
 const SLOWER_AFTER: Duration = Duration::from_secs(2);
@@ -299,12 +301,15 @@ fn encoder(smooth: bool, at: usize) -> Result<Encoder> {
         true => (UsageType::CameraVideoRealTime, SMOOTH[at]),
         false => (UsageType::ScreenContentRealTime, SHARP[at]),
     };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(MOST_THREADS);
     let config = EncoderConfig::new()
         .usage_type(usage)
         .rate_control_mode(RateControlMode::Bitrate)
         .bitrate(BitRate::from_bps(rung.bitrate))
         .max_frame_rate(FrameRate::from_hz(rate(smooth) as f32))
         .intra_frame_period(IntraFramePeriod::auto())
+        .num_threads(threads as u16)
+        .max_slice_len(SLICE)
         .skip_frames(false);
     Ok(Encoder::with_api_config(OpenH264API::from_source(), config)?)
 }
@@ -538,6 +543,28 @@ mod tests {
                 size += frame.len();
             }
             println!("{width}x{height}: {:?} in, {:?} out, {} bytes", encoding / 30, decoding / 30, size / 30);
+        }
+    }
+
+    #[test]
+    fn a_picture_full_of_noise_arrives() {
+        let (width, height) = (2560, 1440);
+        let mut seed = 1_u32;
+        for smooth in [false, true] {
+            let mut film = Film::new(smooth).unwrap();
+            let mut decoder = Decoder::new().unwrap();
+            for n in 0..4 {
+                let grain = || {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 24) as u8
+                };
+                let pixels: Vec<u8> = std::iter::repeat_with(grain).take(width * height * 4).collect();
+                let picture = YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&pixels, (width, height)));
+                let frame = film.encode(&picture, n == 0).unwrap();
+                assert!(frame.len() <= LARGEST);
+                let shown = decode(&mut decoder, &frame).unwrap().unwrap();
+                assert_eq!((shown.width, shown.height), (2560, 1440));
+            }
         }
     }
 

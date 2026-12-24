@@ -124,7 +124,7 @@ pub enum Command {
     Find(String),
     Profile(Profile),
     Lists(Vec<List>),
-    Takes(EndpointId, bool),
+    Takes(Vec<EndpointId>, bool),
     Downloads(PathBuf),
     Follow(Link),
     Meet(EndpointId),
@@ -966,12 +966,12 @@ impl Hub {
                 self.saved.lists = lists;
                 self.keep_and_tell();
             }
-            Command::Takes(id, takes) => {
+            Command::Takes(ids, takes) => {
                 if takes {
-                    self.saved.takes.insert(id)
+                    self.saved.asks.retain(|id| !ids.contains(id));
                 } else {
-                    self.saved.takes.remove(&id)
-                };
+                    self.saved.asks.extend(ids);
+                }
                 self.keep_and_tell();
             }
             Command::Downloads(folder) => {
@@ -1010,7 +1010,7 @@ impl Hub {
             }
             Command::Unfriend(id) => {
                 self.saved.friends.retain(|friend| friend.id() != id);
-                self.saved.takes.remove(&id);
+                self.saved.asks.remove(&id);
                 self.saved.lists.iter_mut().for_each(|list| list.members.retain(|member| *member != id));
                 self.refused.insert(id);
                 self.let_in.remove(&id);

@@ -6,7 +6,8 @@ use image::{Frame, RgbaImage};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tincan_core::{EndpointId, Place, View};
 
-const SIDE: Pixels = px(340.);
+const SIDE: Pixels = px(372.);
+const GAP: Pixels = px(12.);
 
 #[derive(Default)]
 pub struct Screens(HashMap<EndpointId, (View, Option<Arc<RenderImage>>)>);
@@ -76,32 +77,50 @@ impl Root {
         });
     }
 
-    fn pictures(&self) -> Div {
+    fn pictures(&self, rim: Pixels) -> Div {
         let images = self.screens.0.values().filter_map(|(_, image)| image.clone());
         let images = images.map(|image| {
-            let picture = img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain);
-            div().flex_1().min_w_0().h_full().child(picture)
+            let picture = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(rim);
+            div().relative().flex_1().min_w_0().child(picture.absolute().inset_0().size_full())
         });
-        div().size_full().flex().gap(px(4.)).children(images)
+        div().absolute().inset(rim).flex().gap(px(4.)).children(images)
+    }
+
+    fn is_watching(&self, place: Place) -> bool {
+        !self.screens.is_empty() && self.people.on_call == Some(place)
+    }
+
+    pub fn has_panels(&self, place: Place, window: &Window) -> bool {
+        self.is_watching(place) && !compact(window)
     }
 
     pub fn beside_screens(&self, place: Place, talk: Div, window: &Window, cx: &mut Context<Self>) -> Div {
         let whole = div().flex_1().min_h_0().flex();
-        if self.screens.is_empty() || self.people.on_call != Some(place) {
-            return whole.child(talk.flex_1().min_w_0().h_full());
+        if !self.is_watching(place) {
+            return whole.child(talk.flex_1().min_w_0());
         }
+        let colors = palette(cx);
         let stage = pressable(div().id("stage"), "Fill the screen", cx)
-            .border_0()
-            .bg(palette(cx).stage)
-            .child(self.pictures())
+            .relative()
+            .bg(colors.stage)
             .on_click(cx.listener(|root, _, window, cx| root.fill(true, window, cx)));
-        match compact(window) {
-            true => whole
+        if compact(window) {
+            let stage = stage.border_0().flex_none().w_full().h(self.screens.height(window.viewport_size()));
+            return whole
                 .flex_col()
-                .child(stage.flex_none().w_full().h(self.screens.height(window.viewport_size())))
-                .child(talk.flex_1().min_h_0().w_full()),
-            false => whole.child(stage.flex_1().min_w_0().h_full()).child(talk.w(SIDE).flex_none().h_full()),
+                .child(stage.child(self.pictures(Pixels::ZERO)))
+                .child(talk.flex_1().min_h_0().w_full());
         }
+        let edge = colors.ink.opacity(0.25);
+        let stage = stage.flex_1().min_w_0().rounded(px(16.)).border_2().border_color(edge);
+        let talk = talk
+            .flex_none()
+            .w(SIDE)
+            .rounded(px(16.))
+            .border_2()
+            .border_color(edge)
+            .bg(colors.stage.opacity(if colors.dark { 0.35 } else { 0.06 }));
+        whole.gap(GAP).px(GAP).pb(GAP + edges(window).bottom).child(stage.child(self.pictures(px(8.)))).child(talk)
     }
 
     pub fn filled(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -124,7 +143,7 @@ impl Root {
             .absolute()
             .inset_0()
             .bg(palette(cx).stage)
-            .child(self.pictures())
+            .child(self.pictures(Pixels::ZERO))
             .on_mouse_move(cx.listener(|root, _, _, cx| root.show_controls(cx)))
             .on_click(cx.listener(|root, _, _, cx| {
                 if root.controls && cfg!(target_os = "android") {

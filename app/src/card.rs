@@ -155,14 +155,13 @@ impl Root {
     fn trust(&self, face: &Face, cx: &mut Context<Self>) -> Div {
         let id = face.id;
         let saved = &self.people.saved;
-        let takes = saved.takes.contains(&id);
-        let by_list = saved.lists.iter().find(|list| list.takes && list.members.contains(&id));
-        let text = match by_list.filter(|_| !takes) {
-            Some(list) => format!("On already, because of the list {}.", list.name),
-            None => "Without asking you first, whatever they send.".into(),
+        let takes = saved.takes(id);
+        let text = match takes {
+            true => "You are friends, so what they send is saved by itself.",
+            false => "You are asked about everything they send.",
         };
-        let takes = switch("takes", "Always save their files", takes, cx)
-            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Takes(id, !takes))));
+        let takes = switch("takes", "Save their files", takes, cx)
+            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Takes(vec![id], !takes))));
         let chips = saved.lists.iter().enumerate().map(|(ix, list)| {
             chip(("on-list", ix), list.name.clone(), list.members.contains(&id), cx)
                 .on_click(cx.listener(move |root, _, _, _| root.toggle_listed(ix, id)))
@@ -174,7 +173,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(20.))
-            .child(row(about("Always save their files", text, cx), takes))
+            .child(row(about("Save their files", text, cx), takes))
             .child(row(about("Lists", "Family, work, a team: people who belong together.", cx), edit))
             .when(!chips.is_empty(), |el| el.child(acts().children(chips)))
     }
@@ -321,7 +320,8 @@ impl Root {
         let colors = palette(cx);
         let friends: Vec<_> = self.people.faces().into_iter().filter(|face| face.friend).collect();
         let lists = self.people.saved.lists.iter().enumerate().map(|(ix, list)| {
-            let takes = list.takes;
+            let ids = list.members.clone();
+            let takes = ids.iter().all(|id| self.people.saved.takes(*id));
             let remove = icon_button(("remove-list", ix), "trash-2", "Remove this list", cx).on_click(cx.listener(
                 move |root, _, _, _| {
                     root.list = None;
@@ -332,11 +332,8 @@ impl Root {
                     });
                 },
             ));
-            let takes = switch(("list-takes", ix), "Always save their files", takes, cx).on_click(cx.listener(
-                move |root, _, _, _| {
-                    root.change_lists(|lists| lists.iter_mut().skip(ix).take(1).for_each(|list| list.takes = !takes));
-                },
-            ));
+            let takes = switch(("list-takes", ix), "Save their files", takes, cx)
+                .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Takes(ids.clone(), !takes))));
             let members = friends.iter().map(|face| {
                 let id = face.id;
                 let key = ElementId::Name(format!("listed-{ix}-{id}").into());
@@ -353,7 +350,7 @@ impl Root {
                 .bg(colors.ink.opacity(0.05))
                 .child(row(title(list.name.clone(), 20.).flex_1().min_w_0().truncate(), remove))
                 .child(acts().children(members))
-                .child(row(about("Always save their files", "Without asking you first.", cx), takes))
+                .child(row(about("Save their files", "Without asking you, for everyone on this list.", cx), takes))
         });
         let lists: Vec<_> = lists.collect();
         let make =

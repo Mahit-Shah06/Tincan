@@ -6,7 +6,7 @@ use std::{
 };
 use tempfile::TempDir;
 use tincan_core::{
-    Account, Command, EndpointId, Event, Flow, Handle, Link, List, Place, Profile, Saved, Shown, Standing, TransferKey,
+    Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Profile, Saved, Shown, Standing, TransferKey,
 };
 
 struct Person {
@@ -264,21 +264,26 @@ async fn who_was_away_hears_from_who_was_there() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn files_from_a_trusted_friend_are_taken() {
+async fn files_from_a_friend_are_taken() {
     let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
     connect(&mut ann, &mut ben).await;
     befriend(&mut ann, &mut ben).await;
-    ben.handle.tell(Command::Lists(vec![List { name: "Family".into(), members: vec![ann.id], takes: true }]));
-    wait(&mut ben.events, |event| matches!(event, Event::Saved(saved) if !saved.lists.is_empty()).then_some(())).await;
     ann.handle.tell(Command::HangUp(ben.id));
     ann.standing(Standing::Away(None)).await;
     ann.handle.tell(Command::Meet(ben.id));
     ann.standing(Standing::Open).await;
     let file = ann.home.path().join("letter.txt");
     let letter = fill(&file, 5000);
-    ann.handle.tell(Command::Send(Place::Peer(ben.id), vec![file]));
+    ann.handle.tell(Command::Send(Place::Peer(ben.id), vec![file.clone()]));
     ben.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
     assert!(fs::read(ben.downloads().join("letter.txt")).unwrap() == letter);
+
+    ben.handle.tell(Command::Takes(vec![ann.id], false));
+    wait(&mut ben.events, |event| matches!(event, Event::Saved(saved) if !saved.takes(ann.id)).then_some(())).await;
+    ann.handle.tell(Command::Send(Place::Peer(ben.id), vec![file]));
+    let (key, _) = ben.transfer(|flow| *flow == Flow::Offered).await;
+    ben.handle.tell(Command::Take(key, false));
+    ann.transfer(|flow| *flow == Flow::Declined).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

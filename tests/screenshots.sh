@@ -61,7 +61,11 @@ open() {
         "$app" >"$out/$look-$size.log" 2>&1 &
     window=$!
     running+=("$window")
-    sleep 8
+    for _ in $(seq 40); do
+        [ "$(DISPLAY=:77 import -window root -format %k info:)" -gt 1 ] && break
+        sleep 1
+    done
+    sleep 7
 }
 
 shoot() {
@@ -134,12 +138,12 @@ act key Return
 shoot 04-said
 click 1118 68
 act mousemove 600 500
-click 133 577
+click 219 577
 sleep 1
 shoot 05-saving
-click 386 552
+click 472 552
 shoot 05-paused
-click 386 552
+click 472 552
 sleep 25
 shoot 06-saved
 click 1166 68

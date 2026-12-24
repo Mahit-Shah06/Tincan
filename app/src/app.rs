@@ -500,7 +500,7 @@ impl Root {
                 ("ask", cards.len()),
                 id,
                 format!(
-                    "{} wants to be friends. Friends connect without asking, and messages wait for them.",
+                    "{} wants to be friends. Friends connect without asking, and save each other's files by themselves.",
                     self.people.face(id).name
                 ),
                 ("Be friends", "Not now"),

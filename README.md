@@ -16,8 +16,8 @@ needlework.
 ## Send anything
 
 Drop a file or a whole folder on someone. No size limit, no upload first, no waiting for a server: on your own network it
-goes as fast as the network does. Pause it, go on later, and after a lost connection it goes on by itself. Friends you
-trust can have their files saved without being asked, one by one or a whole list at once.
+goes as fast as the network does. Pause it, go on later, and after a lost connection it goes on by itself. Once you
+are both friends, you save each other's files without asking. Switch that off for one friend or a whole list.
 
 ## Call, and show them
 

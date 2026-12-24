@@ -52,8 +52,8 @@ and a lost connection are the same thing. A file that changed in between stops w
 
 ## Friends
 
-Two people become friends when both say so. Friends are let in without asking. Lists put friends together, with one
-switch for all of them to have their files saved without asking.
+Two people become friends when both say so. Friends are let in without asking, and their files are saved without
+asking. Lists put friends together, with one switch for all of them to be asked again.
 Groups hold eight people at most, because everyone is connected to everyone.
 
 ## Speed

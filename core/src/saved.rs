@@ -48,7 +48,6 @@ impl Group {
 pub struct List {
     pub name: String,
     pub members: Vec<EndpointId>,
-    pub takes: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -113,7 +112,7 @@ pub struct Saved {
     pub usernames: HashMap<EndpointId, String>,
     pub names: HashMap<EndpointId, String>,
     pub lists: Vec<List>,
-    pub takes: HashSet<EndpointId>,
+    pub asks: HashSet<EndpointId>,
     pub gone: Vec<Gone>,
     pub cleared: HashMap<u64, u64>,
     pub choice: Choice,
@@ -150,8 +149,7 @@ impl Saved {
     }
 
     pub fn takes(&self, id: EndpointId) -> bool {
-        let listed = || self.lists.iter().any(|list| list.takes && list.members.contains(&id));
-        self.friend(id).is_some() && (self.takes.contains(&id) || listed())
+        self.friend(id).is_some() && !self.asks.contains(&id)
     }
 
     pub fn went(&mut self, group: u64, id: EndpointId, at: u64) {

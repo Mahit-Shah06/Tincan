@@ -70,11 +70,11 @@ A **link** holds the key itself, so it needs no such check when it reached you s
 
 ## What someone you let in can do
 
-- Files are written only after you press **Save**, only inside the download folder, never over an existing file, and
-  never more files or bytes than were offered. Names are cleaned of paths, reserved Windows names and characters that
+- Files of someone who is not a friend are written only after you press **Save**. Files are written only inside the
+  download folder, never over an existing file, and never more files or bytes than were offered. Names are cleaned of paths, reserved Windows names and characters that
   reverse text. Windows is told that they came from someone else.
-- Files of a friend are saved without asking only when you switched that on for them or for a list they are on. A small
-  file and one that fills the disk are then the same: there is no limit.
+- Files of a friend are saved without asking, because you both said yes to being friends. There is no limit, so a friend
+  can fill the disk. You can switch it off for one friend or for a list, and be asked again.
 - A group is as trusted as its members: any member can add someone, and pass on what was written and sent since that
   person joined. Every message is signed by who wrote it, so nobody can change it or make one up on the way.
 - Being let in shows them your IP address. That is what a direct connection is.
