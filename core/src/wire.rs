@@ -1,0 +1,65 @@
+use crate::saved::Group;
+use anyhow::{Result, ensure};
+use iroh::{
+    EndpointAddr,
+    endpoint::{RecvStream, SendStream},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+pub const ALPN: &[u8] = b"tincan/0";
+pub const LONGEST: usize = 256 * 1024;
+pub const LONGEST_NAME: usize = 40;
+pub const LONGEST_TEXT: usize = 32 * 1024;
+
+pub const FILES: u8 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Room {
+    Direct,
+    Group(u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Message {
+    Hello { name: String, addr: EndpointAddr },
+    Accept,
+    Decline,
+    Befriend,
+    Text { room: Room, text: String },
+    Offer { id: u64, room: Room, names: Vec<String>, files: u64, bytes: u64 },
+    Answer { id: u64, yes: bool },
+    Stop { id: u64 },
+    Kept { id: u64 },
+    Invite { group: Group },
+    Left { group: u64 },
+}
+
+pub fn tidy(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME).collect();
+    match name.trim() {
+        "" => "Someone".into(),
+        name => name.into(),
+    }
+}
+
+pub fn frame<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let mut bytes = postcard::to_extend(value, vec![0; 4])?;
+    let length = bytes.len() - 4;
+    ensure!(length <= LONGEST, "That is too long to send.");
+    bytes[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    Ok(bytes)
+}
+
+pub async fn write<T: Serialize>(stream: &mut SendStream, value: &T) -> Result<()> {
+    Ok(stream.write_all(&frame(value)?).await?)
+}
+
+pub async fn read<T: DeserializeOwned>(stream: &mut RecvStream) -> Result<T> {
+    let mut length = [0; 4];
+    stream.read_exact(&mut length).await?;
+    let length = u32::from_be_bytes(length) as usize;
+    ensure!(length <= LONGEST, "A message was too long.");
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).await?;
+    Ok(postcard::from_bytes(&bytes)?)
+}

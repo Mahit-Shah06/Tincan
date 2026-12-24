@@ -1,0 +1,207 @@
+use crate::{
+    saved::Saved,
+    wire::{self, ALPN, Message},
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use futures::StreamExt;
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, Watcher,
+    address_lookup::{AddressLookup, EndpointData, Error as LookupError, Item as Found},
+    endpoint::{BindOpts, Builder, Connection, Incoming, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
+};
+use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
+use n0_future::boxed::BoxStream;
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    time::Duration,
+};
+use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+const SILENCE: Duration = Duration::from_secs(15);
+const WINDOW: u32 = 16 * 1024 * 1024;
+
+pub struct Opened {
+    pub conn: Connection,
+    pub send: SendStream,
+    pub recv: RecvStream,
+    pub name: String,
+    pub addr: EndpointAddr,
+    pub mine: bool,
+}
+
+pub enum Heard {
+    Addr(EndpointAddr),
+    Near(EndpointId, String, EndpointAddr),
+    Far(EndpointId),
+    Opened(Box<Opened>),
+}
+
+pub struct Net {
+    pub endpoint: Endpoint,
+    tasks: JoinSet<()>,
+}
+
+#[derive(Debug)]
+struct Shout {
+    mdns: MdnsAddressLookup,
+    name: String,
+}
+
+impl AddressLookup for Shout {
+    fn publish(&self, data: &EndpointData) {
+        let mut data = data.clone();
+        data.set_user_data(self.name.parse().ok());
+        self.mdns.publish(&data);
+    }
+
+    fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Found, LookupError>>> {
+        self.mdns.resolve(id)
+    }
+}
+
+impl Net {
+    pub async fn open(key: SecretKey, saved: &Saved, heard: mpsc::Sender<Heard>) -> Result<Self> {
+        let builder = || {
+            let builder = if saved.introductions {
+                Endpoint::builder(presets::N0)
+            } else {
+                Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
+            };
+            builder.secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).transport_config(transport())
+        };
+        let same = |builder: Builder| -> Result<Builder> {
+            let optional = BindOpts::default().set_is_required(false);
+            let builder = builder.bind_addr((Ipv4Addr::UNSPECIFIED, saved.port))?;
+            Ok(builder.bind_addr_with_opts((Ipv6Addr::UNSPECIFIED, saved.port), optional)?)
+        };
+        let again = if saved.port == 0 { None } else { same(builder())?.bind().await.ok() };
+        let endpoint = match again {
+            Some(endpoint) => endpoint,
+            None => builder().bind().await?,
+        };
+
+        let mut tasks = JoinSet::new();
+        tasks.spawn(watch(endpoint.clone(), heard.clone()));
+        tasks.spawn(listen(endpoint.clone(), saved.name.clone(), heard.clone()));
+        match MdnsAddressLookup::builder().service_name("tincan").build(endpoint.id()) {
+            Ok(mdns) => {
+                endpoint.address_lookup()?.add(Shout { mdns: mdns.clone(), name: saved.name.clone() });
+                tasks.spawn(look_around(mdns, heard));
+            }
+            Err(error) => log::warn!("people nearby cannot be found: {error:#}"),
+        }
+        Ok(Self { endpoint, tasks })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.endpoint.bound_sockets().iter().find(|addr| addr.is_ipv4()).map_or(0, |addr| addr.port())
+    }
+
+    pub async fn close(mut self) {
+        self.tasks.abort_all();
+        self.endpoint.close().await;
+    }
+}
+
+fn transport() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .stream_receive_window(WINDOW.into())
+        .receive_window((WINDOW * 2).into())
+        .send_window(u64::from(WINDOW))
+        .max_idle_timeout(Some(SILENCE.try_into().expect("the silence is short")))
+        .build()
+}
+
+async fn watch(endpoint: Endpoint, heard: mpsc::Sender<Heard>) {
+    let mut addrs = endpoint.watch_addr().stream();
+    while let Some(addr) = addrs.next().await {
+        if heard.send(Heard::Addr(addr)).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn look_around(mdns: MdnsAddressLookup, heard: mpsc::Sender<Heard>) {
+    let mut events = mdns.subscribe().await;
+    while let Some(event) = events.next().await {
+        let news = match event {
+            DiscoveryEvent::Discovered { endpoint_info, .. } => {
+                let name = endpoint_info.user_data().map(|name| wire::tidy(name.as_ref())).unwrap_or_default();
+                Heard::Near(endpoint_info.endpoint_id, name, endpoint_info.into_endpoint_addr())
+            }
+            DiscoveryEvent::Expired { endpoint_id } => Heard::Far(endpoint_id),
+            _ => continue,
+        };
+        if heard.send(news).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn listen(endpoint: Endpoint, name: String, heard: mpsc::Sender<Heard>) {
+    let mut answering = JoinSet::new();
+    while let Some(incoming) = endpoint.accept().await {
+        while answering.try_join_next().is_some() {}
+        if answering.len() >= 32 {
+            incoming.refuse();
+            continue;
+        }
+        let hello = Message::Hello { name: name.clone(), addr: endpoint.addr() };
+        let heard = heard.clone();
+        answering.spawn(async move {
+            match timeout(PATIENCE, answer(incoming, hello)).await {
+                Ok(Ok(opened)) => drop(heard.send(Heard::Opened(Box::new(opened))).await),
+                Ok(Err(error)) => log::info!("someone did not get through: {error:#}"),
+                Err(_) => log::info!("someone did not get through in time"),
+            }
+        });
+    }
+}
+
+async fn answer(incoming: Incoming, hello: Message) -> Result<Opened> {
+    let conn = incoming.await?;
+    direct(&conn).await?;
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let (name, addr) = greeting(&conn, &mut recv).await?;
+    wire::write(&mut send, &hello).await?;
+    Ok(Opened { conn, send, recv, name, addr, mine: false })
+}
+
+pub async fn call(endpoint: Endpoint, addr: EndpointAddr, name: String) -> Result<Opened> {
+    let calling = async {
+        let conn = endpoint.connect(addr, ALPN).await?;
+        direct(&conn).await?;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        wire::write(&mut send, &Message::Hello { name, addr: endpoint.addr() }).await?;
+        let (name, addr) = greeting(&conn, &mut recv).await?;
+        Ok(Opened { conn, send, recv, name, addr, mine: true })
+    };
+    timeout(PATIENCE, calling).await.map_err(|_| anyhow!("There was no answer."))?
+}
+
+async fn greeting(conn: &Connection, recv: &mut RecvStream) -> Result<(String, EndpointAddr)> {
+    let Message::Hello { name, addr } = wire::read(recv).await? else { bail!("The other side did not say hello.") };
+    ensure!(addr.id == conn.remote_id(), "The other side is not who it says it is.");
+    Ok((wire::tidy(&name), addr))
+}
+
+async fn direct(conn: &Connection) -> Result<()> {
+    let mut paths = conn.paths_stream();
+    while let Some(paths) = paths.next().await {
+        if paths.iter().any(|path| path.is_selected() && path.is_ip()) {
+            return Ok(());
+        }
+    }
+    Err(conn.close_reason().context("The connection ended.")?.into())
+}
+
+pub async fn stay_direct(conn: Connection) {
+    let mut paths = conn.paths_stream();
+    while let Some(paths) = paths.next().await {
+        if paths.iter().any(|path| path.is_selected() && !path.is_ip()) {
+            conn.close(VarInt::from_u32(1), b"no longer direct");
+            return;
+        }
+    }
+}
