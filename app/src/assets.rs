@@ -1,0 +1,63 @@
+use gpui::{AssetSource, Result, SharedString};
+use std::borrow::Cow;
+
+pub struct Assets;
+
+macro_rules! icons {
+    ($($name:literal),* $(,)?) => {
+        const ICONS: &[(&str, &[u8])] = &[$(($name, include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*];
+    };
+}
+
+icons![
+    "arrow-left",
+    "arrow-up",
+    "check",
+    "copy",
+    "download",
+    "file",
+    "folder",
+    "folder-open",
+    "heart-handshake",
+    "house",
+    "link",
+    "log-out",
+    "mic",
+    "mic-off",
+    "minus",
+    "monitor-up",
+    "monitor-x",
+    "paperclip",
+    "pencil",
+    "phone",
+    "phone-off",
+    "plus",
+    "qr-code",
+    "settings",
+    "square",
+    "trash-2",
+    "unplug",
+    "user-plus",
+    "users",
+    "x",
+];
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICONS.iter().find(|(name, _)| *name == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(ICONS.iter().map(|(name, _)| SharedString::from(*name)).collect())
+    }
+}
+
+pub fn fonts() -> [&'static [u8]; 5] {
+    [
+        include_bytes!("../assets/fonts/Gabarito-SemiBold.ttf"),
+        include_bytes!("../assets/fonts/Gabarito-ExtraBold.ttf"),
+        include_bytes!("../assets/fonts/InstrumentSans-Regular.ttf"),
+        include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf"),
+        include_bytes!("../assets/fonts/InstrumentSans-SemiBold.ttf"),
+    ]
+}

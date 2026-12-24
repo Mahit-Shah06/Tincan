@@ -1,0 +1,151 @@
+use crate::theme::palette;
+use gpui::{prelude::*, *};
+use std::{sync::LazyLock, time::Duration};
+
+pub const TITLEBAR: Pixels = px(36.);
+pub const RADIUS: Pixels = px(12.);
+
+pub fn wants_own_frame() -> bool {
+    static ASKED: LazyLock<bool> = LazyLock::new(|| std::env::var("TINCAN_FRAME").is_ok_and(|frame| frame == "own"));
+    cfg!(target_os = "windows") || *ASKED
+}
+
+pub fn has_titlebar(window: &Window) -> bool {
+    let left_to_us = cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Client { .. });
+    (wants_own_frame() || left_to_us) && !window.is_fullscreen()
+}
+
+pub fn compact(window: &Window) -> bool {
+    window.viewport_size().width < px(820.)
+}
+
+pub fn lively() -> SpringConfig {
+    SpringConfig::new(320., 22., 1.)
+}
+
+pub fn gentle() -> SpringConfig {
+    SpringConfig::new(210., 26., 1.)
+}
+
+pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
+    svg().path(name).size(px(size)).flex_none().text_color(color)
+}
+
+pub fn pressable(el: Stateful<Div>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let ink = palette(cx).ink;
+    el.role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .cursor_pointer()
+        .border_2()
+        .border_color(transparent_black())
+        .focus_visible(move |s| s.border_color(ink))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tone {
+    Thread,
+    Quiet,
+}
+
+pub fn button(id: impl Into<ElementId>, label: &'static str, tone: Tone, cx: &App) -> Stateful<Div> {
+    let colors = palette(cx);
+    let (ground, ink) = match tone {
+        Tone::Thread => (colors.thread, colors.on_thread),
+        Tone::Quiet => (colors.ink.opacity(0.09), colors.ink),
+    };
+    pressable(div().id(id), label, cx)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(40.))
+        .px(px(16.))
+        .rounded(RADIUS)
+        .bg(ground)
+        .text_color(ink)
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(move |s| s.bg(ground.blend(colors.ink.opacity(0.1))))
+        .active(|s| s.opacity(0.75))
+        .child(label)
+}
+
+pub fn icon_button(id: impl Into<ElementId>, name: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+    let colors = palette(cx);
+    pressable(div().id(id), label, cx)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(40.))
+        .rounded(RADIUS)
+        .hover(move |s| s.bg(colors.ink.opacity(0.1)))
+        .active(|s| s.opacity(0.6))
+        .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+        .child(icon(name, 20., colors.ink))
+}
+
+pub struct Tip(pub &'static str);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(8.))
+            .bg(colors.ink)
+            .text_color(colors.ground)
+            .font_family("Instrument Sans")
+            .text_size(px(13.))
+            .child(self.0)
+    }
+}
+
+pub fn title(text: impl Into<SharedString>, size: f32) -> Div {
+    div()
+        .font_family("Gabarito")
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_size(px(size))
+        .line_height(px(size * 1.12))
+        .child(text.into())
+}
+
+pub fn well(child: impl IntoElement, cx: &App) -> Div {
+    let colors = palette(cx);
+    div()
+        .flex()
+        .items_center()
+        .h(px(44.))
+        .px(px(14.))
+        .rounded(RADIUS)
+        .bg(colors.sunk.opacity(if colors.dark { 0.9 } else { 0.55 }))
+        .child(child)
+}
+
+pub fn arriving<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, el: E) -> SpringAnimationElement<E> {
+    el.with_spring(id, SpringAnimation::new(lively()).to(1.).from(0.), |el, shown: f32| {
+        el.relative().top(px((1. - shown) * 22.)).opacity(shown.clamp(0., 1.))
+    })
+}
+
+pub fn size_text(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    let mut unit = 0;
+    while size >= 999.5 && unit < units.len() - 1 {
+        size /= 1000.;
+        unit += 1;
+    }
+    let places = if unit == 0 || size >= 99.95 { 0 } else { 1 };
+    format!("{size:.places$} {}", units[unit])
+}
+
+pub fn left_text(left: Duration) -> String {
+    match left.as_secs() {
+        0..=1 => "almost there".into(),
+        seconds @ 2..=89 => format!("{seconds} s left"),
+        seconds @ 90..=5399 => format!("{} min left", (seconds + 30) / 60),
+        seconds => format!("{} h left", (seconds + 1800) / 3600),
+    }
+}

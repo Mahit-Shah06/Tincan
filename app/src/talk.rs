@@ -1,0 +1,393 @@
+use crate::app::Root;
+use crate::can::{can, placed};
+use crate::people::{Entry, Face, Moving};
+use crate::theme::{paint, palette};
+use crate::ui::*;
+use gpui::{prelude::*, *};
+use std::time::Duration;
+use tincan_core::{Command, EndpointId, Flow, Place, Standing, TransferKey};
+
+const HEAD: f32 = 196.;
+const WIDEST: Pixels = px(560.);
+
+impl Root {
+    pub fn talk_page(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = palette(cx);
+        let faces = self.me.map_or(Vec::new(), |me| self.people.others(place, me));
+        let lines: Vec<_> = faces.iter().filter_map(|face| self.people.line(face)).collect();
+        if let Some(cords) = &self.talk_cords {
+            cords.update(cx, |cords, cx| cords.show(lines, cx));
+        }
+        let anyone = faces.iter().any(Face::is_open);
+        let talk = self.people.talk(place);
+        let (state, quiet) = (talk.list.clone(), talk.entries.is_empty());
+        let root = cx.entity();
+        let entries = list(state, move |ix, window, cx| root.update(cx, |root, cx| root.entry(place, ix, window, cx)))
+            .size_full()
+            .px(px(28.))
+            .pb(px(8.));
+        let hint = quiet.then(|| {
+            div().absolute().inset_0().flex().items_center().justify_center().p(px(30.)).child(
+                div().max_w(px(380.)).text_center().text_color(colors.soft).child(match anyone {
+                    true => "Write something, or drop files and folders anywhere here.",
+                    false => "Nobody is connected here right now. What you write needs someone on the other end.",
+                }),
+            )
+        });
+        let pick = |id: &'static str, name: &'static str, label: &'static str, folders: bool| {
+            icon_button(id, name, label, cx)
+                .on_click(cx.listener(move |root, _, _, cx| root.choose(place, folders, cx)))
+        };
+        let send = pressable(div().id("send"), "Send", cx)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(40.))
+            .rounded(px(20.))
+            .bg(colors.thread)
+            .hover(|s| s.opacity(0.88))
+            .active(|s| s.opacity(0.7))
+            .child(icon("arrow-up", 20., colors.on_thread))
+            .on_click(cx.listener(|root, _, window, cx| root.say_it(window, cx)));
+        let composer = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .mx(px(20.))
+            .mb(px(18.))
+            .mt(px(8.))
+            .p(px(8.))
+            .rounded(px(18.))
+            .bg(colors.paper)
+            .shadow_sm()
+            .when(!anyone, |el| el.opacity(0.55))
+            .child(pick("files", "paperclip", "Send files", false))
+            .child(pick("folders", "folder", "Send a folder", true))
+            .child(div().flex_1().min_w_0().px(px(8.)).child(self.composer.clone()))
+            .child(send);
+        div()
+            .id("talk")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(colors.thread.opacity(0.12)))
+            .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, _, _| {
+                root.handle.tell(Command::Send(place, paths.paths().to_vec()));
+            }))
+            .child(self.head(place, faces, window, cx))
+            .child(div().relative().flex_1().min_h_0().child(entries).children(hint))
+            .child(composer)
+    }
+
+    fn head(
+        &self,
+        place: Place,
+        faces: Vec<Face>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = palette(cx);
+        let narrow = compact(window);
+        let tall = match faces.len() {
+            0..=1 => 104.,
+            2..=3 => 84.,
+            _ => 60.,
+        };
+        let mine = self.me.map(|me| placed(can(me, &self.people.saved.name, 104., cx), me, &self.talk_places));
+        let single = matches!(place, Place::Peer(_));
+        let theirs = faces.iter().map(|face| {
+            let figure = placed(can(face.id, &face.name, tall, cx), face.id, &self.talk_places);
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(5.))
+                .child(figure.when(!face.is_open(), |el| el.opacity(0.45)))
+                .when(!single && !narrow, |el| {
+                    el.child(
+                        div()
+                            .max_w(px(90.))
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(15.))
+                            .child(face.name.clone()),
+                    )
+                })
+        });
+        let status = match (place, faces.first()) {
+            (Place::Peer(_), Some(face)) => face.status().to_owned(),
+            _ => {
+                let there = faces.iter().filter(|face| face.is_open()).count();
+                format!("{there} of {} connected", faces.len())
+            }
+        };
+        let connected = faces.iter().any(Face::is_open);
+        let theirs: Vec<_> = theirs.collect();
+        div()
+            .id("head")
+            .relative()
+            .flex_none()
+            .h(px(HEAD))
+            .bg(colors.paper)
+            .shadow_sm()
+            .child(
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(24.))
+                    .right(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(title(self.people.title(place), 24.).min_w_0().truncate())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if connected { colors.good } else { colors.soft })
+                            .child(status),
+                    )
+                    .children(self.actions(place, faces.first(), cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(if narrow { 24. } else { 44. }))
+                    .right(px(if narrow { 24. } else { 44. }))
+                    .bottom(px(16.))
+                    .h(px(108.))
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .children(mine)
+                    .child(div().flex().items_end().gap(px(if narrow { 6. } else { 16. })).children(theirs)),
+            )
+            .children(self.talk_cords.clone().map(|cords| div().absolute().inset_0().child(cords)))
+    }
+
+    fn actions(&self, place: Place, face: Option<&Face>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match (place, face) {
+            (Place::Peer(id), Some(face)) if face.is_open() => {
+                let befriend = icon_button("befriend", "heart-handshake", "Become friends", cx).on_click(cx.listener(
+                    move |root, _, _, cx| {
+                        let name = root.people.face(id).name;
+                        if !root.people.wants.contains(&id) {
+                            root.say(format!("{name} is asked to be friends"), cx);
+                        }
+                        root.handle.tell(Command::Befriend(id));
+                    },
+                ));
+                let leave = icon_button("hangup", "unplug", "Disconnect", cx)
+                    .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::HangUp(id))));
+                let befriend = (!face.friend).then(|| befriend.into_any_element());
+                befriend.into_iter().chain([leave.into_any_element()]).collect()
+            }
+            (Place::Peer(id), Some(face)) => {
+                let remove = icon_button("unfriend", "trash-2", "Remove from friends", cx).on_click(cx.listener(
+                    move |root, _, window, cx| {
+                        root.handle.tell(Command::Unfriend(id));
+                        root.go(None, window, cx);
+                    },
+                ));
+                let connect = button("connect", "Connect", Tone::Thread, cx)
+                    .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Meet(id))));
+                let calling = !matches!(face.standing, Standing::Away(_));
+                let remove = face.friend.then(|| remove.into_any_element());
+                remove.into_iter().chain((!calling).then(|| connect.into_any_element())).collect()
+            }
+            (Place::Group(id), _) if self.people.saved.group(id).is_some() => {
+                let add = icon_button("add", "user-plus", "Add someone", cx)
+                    .on_click(cx.listener(move |root, _, _, cx| root.open_add(id, cx)));
+                let leave = icon_button("leave", "log-out", "Leave the group", cx).on_click(cx.listener(
+                    move |root, _, window, cx| {
+                        root.handle.tell(Command::Leave(id));
+                        root.go(None, window, cx);
+                    },
+                ));
+                vec![add.into_any_element(), leave.into_any_element()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn entry(&mut self, place: Place, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = palette(cx);
+        let Some(talk) = self.people.talks.get(&place) else { return Empty.into_any_element() };
+        let author = |entry: &Entry| match entry {
+            Entry::Text { from, .. } => Some(*from),
+            Entry::File(key) => {
+                let mine = self.people.moving.get(key).is_some_and(|moving| moving.transfer.mine);
+                if mine { self.me } else { Some(key.peer) }
+            }
+            Entry::Note(_) => None,
+        };
+        let Some(entry) = talk.entries.get(ix) else { return Empty.into_any_element() };
+        let from = author(entry);
+        let goes_on = ix > 0 && from.is_some() && talk.entries.get(ix - 1).and_then(author) == from;
+        let mine = from == self.me;
+        let content = match entry {
+            Entry::Note(text) => {
+                return div()
+                    .py(px(12.))
+                    .flex()
+                    .justify_center()
+                    .text_color(colors.soft)
+                    .text_size(px(13.))
+                    .child(text.clone())
+                    .into_any_element();
+            }
+            Entry::Text { from, text } => {
+                let look = paint(*from);
+                let (ground, ink) = if mine { (look.fill, look.ink) } else { (colors.paper, colors.ink) };
+                div()
+                    .max_w(WIDEST)
+                    .px(px(15.))
+                    .py(px(9.))
+                    .rounded(px(18.))
+                    .when(mine, |el| el.rounded_br(px(5.)))
+                    .when(!mine, |el| el.rounded_bl(px(5.)))
+                    .bg(ground)
+                    .text_color(ink)
+                    .child(text.clone())
+                    .into_any_element()
+            }
+            Entry::File(key) => match self.people.moving.get(key) {
+                Some(moving) => self.file(*key, moving, matches!(place, Place::Group(_)), cx),
+                None => Empty.into_any_element(),
+            },
+        };
+        let small = |id: EndpointId| can(id, &self.people.face(id).name, 38., cx);
+        let beside = |id: Option<EndpointId>| div().flex_none().w(px(30.)).children(id.filter(|_| !goes_on).map(small));
+        let named = (matches!(place, Place::Group(_)) && !mine && !goes_on)
+            .then(|| from.map(|id| self.people.face(id).name))
+            .flatten();
+        let row = div()
+            .id(("entry", ix))
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .pt(px(if goes_on { 4. } else { 14. }))
+            .when(mine, |el| el.flex_row_reverse())
+            .child(beside(from))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .children(named.map(|name| div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(name)))
+                    .child(content),
+            );
+        match ix + 1 == talk.entries.len() {
+            true => arriving(("arriving", ix), row).into_any_element(),
+            false => row.into_any_element(),
+        }
+    }
+
+    fn file(&self, key: TransferKey, moving: &Moving, group: bool, cx: &mut Context<Self>) -> AnyElement {
+        let colors = palette(cx);
+        let transfer = &moving.transfer;
+        let look = paint(if transfer.mine { self.me.unwrap_or(key.peer) } else { key.peer });
+        let name = match transfer.names.as_slice() {
+            [one] => one.clone(),
+            [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+            [] => "Files".into(),
+        };
+        let size = match transfer.files {
+            1 => size_text(transfer.bytes),
+            files => format!("{files} files, {}", size_text(transfer.bytes)),
+        };
+        let person = self.people.face(key.peer).name;
+        let going = transfer.flow == Flow::Going;
+        let status = match &transfer.flow {
+            Flow::Offered if transfer.mine => format!("{size}. Waiting for {person}"),
+            Flow::Offered => size,
+            Flow::Going if moving.speed > 0. => {
+                let left = transfer.bytes.saturating_sub(moving.done) as f64 / moving.speed;
+                let speed = size_text(moving.speed as u64);
+                format!("{speed}/s, {}", left_text(Duration::from_secs_f64(left.min(1e7))))
+            }
+            Flow::Going => size,
+            Flow::Kept(_) if transfer.mine && group => format!("{size}. {person} has it"),
+            Flow::Kept(_) if transfer.mine => format!("{size}. Delivered"),
+            Flow::Kept(_) => format!("{size}. Saved"),
+            Flow::Declined if transfer.mine => format!("{person} did not take it"),
+            Flow::Declined => "You did not take it".into(),
+            Flow::Stopped(why) => why.clone(),
+        };
+        let bar = going.then(|| {
+            div().h(px(8.)).w_full().rounded(px(4.)).bg(colors.ink.opacity(0.12)).child(
+                div().h_full().rounded(px(4.)).bg(colors.thread).with_spring(
+                    "bar",
+                    SpringAnimation::new(gentle()).to(moving.part()),
+                    |el, part: f32| el.w(relative(part.clamp(0., 1.))),
+                ),
+            )
+        });
+        let answer =
+            |yes: bool| cx.listener(move |root, _: &ClickEvent, _, _| root.handle.tell(Command::Take(key, yes)));
+        let buttons = match &transfer.flow {
+            Flow::Offered if !transfer.mine => Some(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(button("take", "Save", Tone::Thread, cx).on_click(answer(true)))
+                    .child(button("refuse", "No thanks", Tone::Quiet, cx).on_click(answer(false))),
+            ),
+            Flow::Kept(paths) if !paths.is_empty() => {
+                let path = paths[0].clone();
+                let show = button("show", "Show in folder", Tone::Quiet, cx);
+                Some(div().flex().child(show.on_click(move |_, _, cx| cx.reveal_path(&path))))
+            }
+            _ => None,
+        };
+        let stoppable = going || (transfer.mine && transfer.flow == Flow::Offered);
+        let stop = stoppable.then(|| {
+            icon_button("stop", "x", "Stop", cx)
+                .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Stop(key))))
+        });
+        let kind = if transfer.files > 1 { "folder" } else { "file" };
+        div()
+            .w(px(380.))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(14.))
+            .rounded(px(18.))
+            .bg(colors.paper)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(42.))
+                            .rounded(px(11.))
+                            .bg(look.fill)
+                            .child(icon(kind, 21., look.ink)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                            .child(div().text_size(px(13.)).line_height(px(18.)).text_color(colors.soft).child(status)),
+                    )
+                    .children(stop),
+            )
+            .children(bar)
+            .children(buttons)
+            .into_any_element()
+    }
+}

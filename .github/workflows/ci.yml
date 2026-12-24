@@ -35,4 +35,53 @@ jobs:
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p tincan-core --all-targets -- -D warnings
-      - run: cargo test -p tincan-core --release -- --nocapture --test-threads 1
+      - run: cargo test -p tincan-core -- --nocapture --test-threads 1
+      - run: cargo build -p tincan-core --example peer
+      - uses: actions/upload-artifact@v7
+        with: { name: peer, path: target/debug/examples/peer, retention-days: 5 }
+
+  app:
+    name: App (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON((inputs.all || github.event_name == 'push')
+          && '[{"name":"linux-x64","os":"ubuntu-24.04"},{"name":"windows-x64","os":"windows-2025"},{"name":"macos-arm64","os":"macos-15"}]'
+          || '[{"name":"linux-x64","os":"ubuntu-24.04"}]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - if: runner.os == 'Linux'
+        run: cargo clippy --locked -p tincan --all-targets --release -- -D warnings
+      - run: cargo build --locked --release -p tincan
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tincan-${{ matrix.name }}
+          path: |
+            target/release/tincan
+            target/release/tincan.exe
+
+  look:
+    name: Screenshots
+    needs: [core, app]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libxkbcommon-x11-0 libvulkan1 libasound2t64 libpipewire-0.3-0t64 mesa-vulkan-drivers xvfb imagemagick xdotool
+      - uses: actions/download-artifact@v8
+        with: { name: tincan-linux-x64, path: bin }
+      - uses: actions/download-artifact@v8
+        with: { name: peer, path: bin }
+      - run: chmod +x bin/* && tests/screenshots.sh bin/tincan bin/peer screenshots
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with: { name: screenshots, path: screenshots }
