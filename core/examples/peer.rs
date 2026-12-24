@@ -19,6 +19,7 @@ fn main() -> anyhow::Result<()> {
     for event in block_on_stream(events.boxed()) {
         println!("{event:?}");
         match event {
+            Event::Link(link) => println!("link {link}"),
             Event::Nearby(nearby) if !called => {
                 if let Some(person) = nearby.iter().find(|person| call.as_ref() == Some(&person.name)) {
                     called = true;
@@ -26,7 +27,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             Event::Person { id, standing: Standing::Asking, .. } => handle.tell(Command::Admit(id, true)),
-            Event::Person { id, standing: Standing::Open, .. } if called => {
+            Event::Person { id, standing: Standing::Open, .. } => {
                 if let Some(text) = &say {
                     handle.tell(Command::Say(Place::Peer(id), text.clone()));
                 }

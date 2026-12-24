@@ -9,6 +9,10 @@ use tincan_core::{Command, EndpointId, Flow, Place, Standing, TransferKey};
 
 const HEAD: f32 = 196.;
 const WIDEST: Pixels = px(560.);
+const WRITE: &str = match cfg!(target_os = "android") {
+    true => "Write something, or send files with the paperclip.",
+    false => "Write something, or drop files and folders anywhere here.",
+};
 
 impl Root {
     pub fn talk_page(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -29,7 +33,7 @@ impl Root {
         let hint = quiet.then(|| {
             div().absolute().inset_0().flex().items_center().justify_center().p(px(30.)).child(
                 div().max_w(px(380.)).text_center().text_color(colors.soft).child(match anyone {
-                    true => "Write something, or drop files and folders anywhere here.",
+                    true => WRITE,
                     false => "Nobody is connected here right now. What you write needs someone on the other end.",
                 }),
             )
@@ -56,7 +60,7 @@ impl Root {
             .items_center()
             .gap(px(6.))
             .mx(px(20.))
-            .mb(px(18.))
+            .mb(px(18.) + edges(window).bottom)
             .mt(px(8.))
             .p(px(8.))
             .rounded(px(18.))
@@ -64,7 +68,7 @@ impl Root {
             .shadow_sm()
             .when(!anyone, |el| el.opacity(0.55))
             .child(pick("files", "paperclip", "Send files", false))
-            .child(pick("folders", "folder", "Send a folder", true))
+            .when(!cfg!(target_os = "android"), |el| el.child(pick("folders", "folder", "Send a folder", true)))
             .child(div().flex_1().min_w_0().px(px(8.)).child(self.composer.clone()))
             .child(send);
         div()
@@ -136,13 +140,13 @@ impl Root {
             .id("head")
             .relative()
             .flex_none()
-            .h(px(HEAD))
+            .h(px(HEAD) + edges(window).top)
             .bg(colors.paper)
             .shadow_sm()
             .child(
                 div()
                     .absolute()
-                    .top(px(12.))
+                    .top(px(12.) + edges(window).top)
                     .left(px(24.))
                     .right(px(16.))
                     .flex()
@@ -359,8 +363,13 @@ impl Root {
             ),
             Flow::Kept(paths) if !paths.is_empty() => {
                 let path = paths[0].clone();
-                let show = button("show", "Show in folder", Tone::Quiet, cx);
-                Some(div().flex().child(show.on_click(move |_, _, cx| cx.reveal_path(&path))))
+                let show = button(
+                    "show",
+                    if cfg!(target_os = "android") { "Open downloads" } else { "Show in folder" },
+                    Tone::Quiet,
+                    cx,
+                );
+                Some(div().flex().child(show.on_click(move |_, _, cx| reveal(&path, cx))))
             }
             _ => None,
         };
@@ -408,4 +417,14 @@ impl Root {
             .children(buttons)
             .into_any_element()
     }
+}
+
+#[cfg(not(target_os = "android"))]
+fn reveal(path: &std::path::Path, cx: &App) {
+    cx.reveal_path(path);
+}
+
+#[cfg(target_os = "android")]
+fn reveal(_: &std::path::Path, _: &App) {
+    crate::android::open_downloads();
 }

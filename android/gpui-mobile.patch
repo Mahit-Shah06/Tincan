@@ -1,0 +1,14 @@
+diff --git a/src/android/jni.rs b/src/android/jni.rs
+index e2bc9a6..5105bda 100644
+--- a/src/android/jni.rs
++++ b/src/android/jni.rs
+@@ -98,7 +98,8 @@ static BACK_DOWN_CONSUMED: AtomicBool = AtomicBool::new(false);
+ /// The Activity only acts when it sees both halves of the press, so the key-up
+ /// follows what happened to its key-down.
+ fn key_falls_through_to_activity(key_code: i32, is_down: bool, consumed_by_gpui: bool) -> bool {
+-    if key_code != super::keyboard::AKEYCODE_BACK {
++    use super::keyboard::{AKEYCODE_BACK, AKEYCODE_VOLUME_DOWN, AKEYCODE_VOLUME_MUTE, AKEYCODE_VOLUME_UP};
++    if ![AKEYCODE_BACK, AKEYCODE_VOLUME_DOWN, AKEYCODE_VOLUME_MUTE, AKEYCODE_VOLUME_UP].contains(&key_code) {
+         return false;
+     }
+     if is_down {

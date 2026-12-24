@@ -43,7 +43,7 @@ impl Root {
         cx.notify();
     }
 
-    pub fn sheet_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub fn sheet_layer(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let colors = palette(cx);
         let (heading, content) = match self.sheet.as_ref()? {
             Sheet::Settings { name } => ("Settings", self.settings(name.clone(), cx)),
@@ -72,12 +72,15 @@ impl Root {
                 icon_button("close", "x", "Close", cx).on_click(cx.listener(move |root, _, _, cx| close(root, cx))),
             ))
             .child(content);
+        let edges = edges(window);
         let scrim = div()
             .id("scrim")
             .occlude()
             .absolute()
             .inset_0()
             .p(px(20.))
+            .pt(px(20.) + edges.top)
+            .pb(px(20.) + edges.bottom)
             .flex()
             .items_center()
             .justify_center()
@@ -149,7 +152,7 @@ impl Root {
                     .items_center()
                     .gap(px(16.))
                     .child(part("Files are saved in", saved.downloads.display().to_string()))
-                    .child(folder),
+                    .when(!cfg!(target_os = "android"), |el| el.child(folder)),
             )
             .child(
                 div()

@@ -30,9 +30,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with: { submodules: true }
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "clippy, rustfmt" }
-      - run: cargo fmt --all --check
+      - run: cargo fmt -p tincan -p tincan-core --check
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p tincan-core --all-targets -- -D warnings
@@ -54,6 +55,7 @@ jobs:
           || '[{"name":"linux-x64","os":"ubuntu-24.04"}]') }}
     steps:
       - uses: actions/checkout@v7
+        with: { submodules: true }
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
       - if: runner.os == 'Linux'
@@ -96,6 +98,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with: { submodules: true }
       - run: >-
           sudo apt-get update && sudo apt-get install -y
           libxkbcommon-x11-0 libvulkan1 libasound2t64 libpipewire-0.3-0t64 mesa-vulkan-drivers xvfb imagemagick xdotool
@@ -108,3 +111,77 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with: { name: screenshots, path: screenshots }
+
+  android:
+    name: Android (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.event_name == 'push'
+          && '[{"name":"arm64","abi":"arm64-v8a","target":"aarch64-linux-android"}]'
+          || '[{"name":"arm64","abi":"arm64-v8a","target":"aarch64-linux-android"},{"name":"x86_64","abi":"x86_64","target":"x86_64-linux-android"}]') }}
+    env:
+      RUST_FONTCONFIG_DLOPEN: "on"
+    steps:
+      - uses: actions/checkout@v7
+        with: { submodules: true }
+      - run: git -C vendor/gpui-mobile apply ../../android/gpui-mobile.patch
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v6
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+      - if: matrix.abi == 'x86_64'
+        run: sudo apt-get update && sudo apt-get install -y nasm
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.name }}", cache-on-failure: true }
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-ndk }
+      - run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
+          tools=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64
+          libs=android/src/main/jniLibs/${{ matrix.abi }}
+          cargo ndk -t ${{ matrix.abi }} -P 30 -o android/src/main/jniLibs build --locked --release -p tincan --lib
+          find $libs -type f ! -name libtincan.so -delete
+          "$tools/bin/llvm-strip" -o $libs/libc++_shared.so "$tools/sysroot/usr/lib/${{ matrix.target }}/libc++_shared.so"
+          "$tools/bin/llvm-readelf" -d $libs/libtincan.so | grep NEEDED
+          ls -l $libs
+      - working-directory: android
+        run: ./gradlew --console=plain assembleRelease -Pabi=${{ matrix.abi }}
+      - run: mv android/build/outputs/apk/release/*.apk tincan-${{ matrix.name }}.apk && ls -l *.apk
+      - uses: actions/upload-artifact@v7
+        with: { name: "tincan-android-${{ matrix.name }}", path: "tincan-${{ matrix.name }}.apk" }
+
+  phone:
+    name: Android on an emulator
+    if: github.event_name != 'push'
+    needs: [core, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: tincan-android-x86_64 }
+      - uses: actions/download-artifact@v8
+        with: { name: peer }
+      - run: sudo apt-get update && sudo apt-get install -y libasound2t64 libpipewire-0.3-0t64 libxcb-randr0 pulseaudio
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: chmod +x peer
+      - uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: tests/android.sh tincan-x86_64.apk ./peer phone
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with: { name: phone, path: phone }

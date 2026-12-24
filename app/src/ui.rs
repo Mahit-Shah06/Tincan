@@ -15,6 +15,10 @@ pub fn has_titlebar(window: &Window) -> bool {
     (wants_own_frame() || left_to_us) && !window.is_fullscreen()
 }
 
+pub fn edges(window: &Window) -> Edges<Pixels> {
+    window.insets().effective()
+}
+
 pub fn compact(window: &Window) -> bool {
     window.viewport_size().width < px(820.)
 }

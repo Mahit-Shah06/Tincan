@@ -297,11 +297,13 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sent = text.ends_with('\n');
+        let text = &text.trim_end_matches('\n').replace('\n', " ");
         let end = self.splice(range, text) + text.len();
         self.selection = end..end;
         self.marked = None;
         window.notify_text_input_changed(&self.focus);
-        cx.emit(FieldEvent::Changed);
+        cx.emit(if sent { FieldEvent::Submitted } else { FieldEvent::Changed });
         cx.notify();
     }
 
