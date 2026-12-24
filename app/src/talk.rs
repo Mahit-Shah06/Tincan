@@ -1,17 +1,25 @@
-use crate::app::Root;
+use crate::app::{Draft, Root};
 use crate::clock;
 use crate::linen::{cloth, patch, placed, sewing};
 use crate::people::{Entry, Face, Moving, What};
 use crate::theme::{paint, palette};
 use crate::ui::*;
 use gpui::{prelude::*, *};
-use std::time::Duration;
-use tincan_core::{Command, EndpointId, Flow, Place, Standing, TransferKey};
+use std::{sync::Arc, time::Duration};
+use tincan_core::{Command, EndpointId, Flow, Place, Reaction, Said, Standing, TransferKey};
 
 const BAR: f32 = 64.;
 const WIDEST: Pixels = px(560.);
 const COLUMN: Pixels = px(880.);
 const A_WHILE: u64 = 5 * 60 * 1000;
+const REACTIONS: [(Reaction, &str, &str); 6] = [
+    (Reaction::Heart, "heart", "Love it"),
+    (Reaction::Yes, "thumbs-up", "Yes"),
+    (Reaction::Laugh, "laugh", "Funny"),
+    (Reaction::Party, "party-popper", "Hooray"),
+    (Reaction::Fire, "flame", "Great"),
+    (Reaction::Sad, "frown", "Sad"),
+];
 
 impl Root {
     pub fn talk_page(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -57,20 +65,26 @@ impl Root {
             .active(|s| s.opacity(0.7))
             .child(icon("arrow-up", 20., colors.on_thread))
             .on_click(cx.listener(|root, _, window, cx| root.say_it(window, cx)));
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(pick("files", "paperclip", "Send files", false))
+            .when(!cfg!(target_os = "android"), |el| el.child(pick("folders", "folder", "Send a folder", true)))
+            .child(div().flex_1().min_w_0().px(px(8.)).child(self.composer.clone()))
+            .child(send);
         let composer = felt(if panels { 12. } else { 18. }, cx)
             .flex()
+            .flex_col()
             .flex_none()
-            .items_center()
             .gap(px(6.))
             .mx(px(if panels { 8. } else { 12. }))
             .mb(if panels { px(8.) } else { px(12.) + edges(window).bottom })
             .mt(px(10.))
             .p(px(9.))
             .when(!can_write, |el| el.opacity(0.55))
-            .child(pick("files", "paperclip", "Send files", false))
-            .when(!cfg!(target_os = "android"), |el| el.child(pick("folders", "folder", "Send a folder", true)))
-            .child(div().flex_1().min_w_0().px(px(8.)).child(self.composer.clone()))
-            .child(send)
+            .children(self.drafting(place, cx))
+            .child(row)
             .when(!panels, |el| el.flex_1().max_w(COLUMN));
         let (inside, below) = if panels { (Some(composer), None) } else { (None, Some(composer)) };
         let entries = div().relative().flex_1().min_h_0().child(entries).children(hint);
@@ -200,6 +214,7 @@ impl Root {
         let there = faces.iter().filter(|face| face.is_here()).count();
         let ringing = self.people.calls.get(&place).is_none_or(Vec::is_empty);
         let status = match (place, faces) {
+            _ if self.people.typing(place).is_some() => self.people.typing(place).unwrap_or_default(),
             _ if self.people.on_call == Some(place) && ringing => "Calling".to_owned(),
             (Place::Peer(_), [face]) => match face.handle() {
                 Some(handle) if !narrow => format!("{}, {handle}", face.status()),
@@ -379,9 +394,10 @@ impl Root {
 
     fn entry(&mut self, place: Place, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = palette(cx);
+        let picture = self.picture(place, ix, cx);
         let Some(talk) = self.people.talks.get(&place) else { return Empty.into_any_element() };
         let author = |entry: &Entry| match &entry.what {
-            What::Text { from, .. } => Some(*from),
+            What::Text(said, _) => Some(said.from),
             What::File(key) => {
                 let mine = self.people.moving.get(key).is_some_and(|moving| moving.transfer.mine);
                 if mine { self.me } else { Some(key.peer) }
@@ -427,34 +443,33 @@ impl Root {
                     .child(note);
                 return column(div().children(day).child(note)).into_any_element();
             }
-            What::Text { mark, from, text, arrived } => {
-                let look = paint(*from);
+            What::Text(said, text) => {
+                let look = paint(said.from);
                 let (ground, ink) = if mine { (look.fill, look.ink) } else { (colors.paper, colors.ink) };
-                let (mark, picked) = (*mark, self.picked == Some(*mark));
-                if mine && !arrived {
+                let (mark, picked) = (said.mark, self.picked == Some(said.mark));
+                if mine && !said.arrived {
                     below.push(icon("clock", 13., colors.soft).into_any_element());
                     let waits = format!("Waits until {} is online", self.people.title(place));
                     below.push(div().child(waits).into_any_element());
                 } else if ends || picked {
                     below.push(div().child(clock::time(entry.at)).into_any_element());
                 }
-                if picked {
-                    let words = text.clone();
-                    let copy = pressable(div().id("copy-text"), "Copy", cx)
-                        .px(px(8.))
-                        .rounded(px(8.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.ink)
-                        .hover(move |s| s.bg(colors.ink.opacity(0.1)))
-                        .child("Copy")
-                        .on_click(cx.listener(move |root, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(words.to_string()));
-                            root.picked = None;
-                            root.say("Copied", cx);
-                        }));
-                    below.push(copy.into_any_element());
+                if said.edited {
+                    below.push(div().child("Changed").into_any_element());
                 }
-                div()
+                let quote = said.answers.map(|to| {
+                    let (who, words) = self.quoted(place, to);
+                    div()
+                        .mb(px(6.))
+                        .pl(px(10.))
+                        .border_l_2()
+                        .border_color(ink.opacity(0.5))
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).children(who))
+                        .child(div().opacity(0.8).truncate().child(words))
+                });
+                let bubble = div()
                     .id(("text", mark))
                     .relative()
                     .max_w(WIDEST)
@@ -466,12 +481,22 @@ impl Root {
                     .border_color(ink.opacity(0.18))
                     .text_color(ink)
                     .cursor_pointer()
+                    .children(quote)
                     .child(text.clone())
                     .on_click(cx.listener(move |root, _, _, cx| {
                         root.picked = (root.picked != Some(mark)).then_some(mark);
                         root.people.talk(place).list.remeasure();
                         cx.notify();
-                    }))
+                    }));
+                div()
+                    .flex()
+                    .flex_col()
+                    .max_w_full()
+                    .gap(px(4.))
+                    .map(|el| if mine { el.items_end() } else { el.items_start() })
+                    .child(bubble)
+                    .children(self.reactions(place, said, cx))
+                    .when(picked, |el| el.child(self.acts_on(place, said, text.clone(), mine, cx)))
                     .into_any_element()
             }
             What::File(key) => match self.people.moving.get(key) {
@@ -479,7 +504,7 @@ impl Root {
                     if ends {
                         below.push(div().child(clock::time(entry.at)).into_any_element());
                     }
-                    self.file(*key, moving, cx)
+                    self.file(*key, moving, picture, cx)
                 }
                 None => Empty.into_any_element(),
             },
@@ -526,7 +551,135 @@ impl Root {
         column(div().children(day).child(row)).into_any_element()
     }
 
-    fn file(&self, key: TransferKey, moving: &Moving, cx: &mut Context<Self>) -> AnyElement {
+    fn picture(&mut self, place: Place, ix: usize, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let What::File(key) = self.people.talks.get(&place)?.entries.get(ix)?.what else { return None };
+        let transfer = &self.people.moving.get(&key)?.transfer;
+        let Flow::Kept(paths) = &transfer.flow else { return None };
+        let path = paths.first().filter(|_| transfer.files == 1)?.clone();
+        self.preview(key, &path, cx)
+    }
+
+    fn quoted(&self, place: Place, mark: u64) -> (Option<String>, SharedString) {
+        match self.people.talks.get(&place).and_then(|talk| talk.said(mark)) {
+            Some((said, _)) if self.me == Some(said.from) => (Some("You".into()), said.text.clone().into()),
+            Some((said, text)) => (Some(self.people.face(said.from).name), text.clone()),
+            None => (None, "A message that is not here any more".into()),
+        }
+    }
+
+    fn drafting(&self, place: Place, cx: &mut Context<Self>) -> Option<Div> {
+        let (name, mark) = match self.draft {
+            Draft::New => return None,
+            Draft::Reply(mark) => ("reply", mark),
+            Draft::Edit(mark) => ("pencil", mark),
+        };
+        let colors = palette(cx);
+        let (who, words) = self.quoted(place, mark);
+        let heading = match who {
+            Some(who) if name == "reply" => format!("Reply to {who}"),
+            _ => "Change your message".into(),
+        };
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(heading))
+            .child(div().truncate().text_color(colors.soft).child(words));
+        let cancel = icon_button("drop-draft", "x", "Cancel", cx)
+            .on_click(cx.listener(|root, _, window, cx| root.drop_draft(window, cx)));
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .pl(px(12.))
+                .child(icon(name, 18., colors.soft))
+                .child(words)
+                .child(cancel),
+        )
+    }
+
+    fn reactions(&self, place: Place, said: &Said, cx: &mut Context<Self>) -> Option<Div> {
+        let chips = said.reactions.iter().filter_map(|(with, people)| {
+            let (_, name, label) = REACTIONS.into_iter().find(|(reaction, ..)| reaction == with)?;
+            let mine = self.me.is_some_and(|me| people.contains(&me));
+            Some(self.reaction(place, said.mark, (*with, name, label), mine, Some(people.len()), cx))
+        });
+        let chips: Vec<_> = chips.collect();
+        (!chips.is_empty()).then(|| div().flex().flex_wrap().gap(px(4.)).children(chips))
+    }
+
+    fn reaction(
+        &self,
+        place: Place,
+        mark: u64,
+        (with, name, label): (Reaction, &'static str, &'static str),
+        mine: bool,
+        count: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let colors = palette(cx);
+        let ink = if mine { colors.thread } else { colors.ink };
+        let id = format!("{name}-{mark}-{}", count.is_some());
+        pressable(div().id(ElementId::Name(id.into())), label, cx)
+            .aria_toggled(if mine { Toggled::True } else { Toggled::False })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.))
+            .h(px(30.))
+            .px(px(9.))
+            .rounded(px(15.))
+            .bg(ink.opacity(if mine { 0.16 } else { 0.09 }))
+            .hover(move |s| s.bg(ink.opacity(0.24)))
+            .active(|s| s.opacity(0.6))
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(icon(name, 16., ink))
+            .children(count.map(|count| div().text_color(ink).child(count.to_string())))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                root.handle.tell(Command::React(place, mark, with, !mine));
+                root.picked = None;
+                root.people.talk(place).list.remeasure();
+                cx.notify();
+            }))
+    }
+
+    fn acts_on(&self, place: Place, said: &Said, text: SharedString, mine: bool, cx: &mut Context<Self>) -> Div {
+        let mark = said.mark;
+        let reactions = REACTIONS.map(|reaction| {
+            let given = said.reactions.iter().find(|(with, _)| *with == reaction.0);
+            let given = given.is_some_and(|(_, people)| self.me.is_some_and(|me| people.contains(&me)));
+            self.reaction(place, mark, reaction, given, None, cx)
+        });
+        let reply = icon_button("reply", "reply", "Reply", cx)
+            .on_click(cx.listener(move |root, _, window, cx| root.start_draft(Draft::Reply(mark), window, cx)));
+        let copy = icon_button("copy-text", "copy", "Copy", cx).on_click(cx.listener(move |root, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            root.picked = None;
+            root.say("Copied", cx);
+        }));
+        let edit = icon_button("edit-text", "pencil", "Change", cx)
+            .on_click(cx.listener(move |root, _, window, cx| root.start_draft(Draft::Edit(mark), window, cx)));
+        let erase = icon_button("erase-text", "trash-2", "Delete for everyone", cx).on_click(cx.listener(
+            move |root, _, _, cx| {
+                root.picked = None;
+                root.handle.tell(Command::Erase(place, mark));
+                cx.notify();
+            },
+        ));
+        let acts = div().flex().child(reply).child(copy).when(mine, |el| el.child(edit).child(erase));
+        div().flex().flex_wrap().items_center().gap(px(6.)).children(reactions).child(acts)
+    }
+
+    fn file(
+        &self,
+        key: TransferKey,
+        moving: &Moving,
+        picture: Option<Arc<RenderImage>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = palette(cx);
         let transfer = &moving.transfer;
         let group = matches!(transfer.place, Place::Group(_));
@@ -626,6 +779,13 @@ impl Root {
             .flex_col()
             .gap(px(12.))
             .p(px(18.))
+            .children(picture.map(|image| {
+                let size = image.size(0);
+                let tall = 364. * size.height.0 as f32 / size.width.0.max(1) as f32;
+                let picture = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(px(8.));
+                let picture = picture.absolute().inset_0().size_full();
+                div().relative().w_full().h(px(tall.min(320.))).child(picture)
+            }))
             .child(
                 div()
                     .flex()

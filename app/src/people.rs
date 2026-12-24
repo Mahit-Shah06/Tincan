@@ -2,7 +2,7 @@ use crate::cord::{Bead, Line, Reach};
 use gpui::{ListAlignment, ListState, SharedString, px};
 use std::{
     collections::{HashMap, HashSet},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tincan_core::{
     EndpointId, Event, Flow, Group, Link, Nearby, Place, Profile, Reach as Online, Said, Saved, Shown, Standing,
@@ -10,13 +10,14 @@ use tincan_core::{
 };
 
 const MOMENT: u64 = 3000;
+pub const TYPES_FOR: Duration = Duration::from_secs(5);
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
 pub enum What {
-    Text { mark: u64, from: EndpointId, text: SharedString, arrived: bool },
+    Text(Said, SharedString),
     File(TransferKey),
     Note(String),
 }
@@ -42,6 +43,17 @@ impl Talk {
         self.entries.insert(ix, Entry { at, what });
         self.list.splice(ix..ix, 1);
         self.list.remeasure_items(ix.saturating_sub(1)..(ix + 2).min(self.entries.len()));
+    }
+
+    pub fn find(&self, mark: u64) -> Option<usize> {
+        self.entries.iter().rposition(|entry| matches!(&entry.what, What::Text(said, _) if said.mark == mark))
+    }
+
+    pub fn said(&self, mark: u64) -> Option<(&Said, &SharedString)> {
+        match &self.entries[self.find(mark)?].what {
+            What::Text(said, text) => Some((said, text)),
+            _ => None,
+        }
     }
 }
 
@@ -141,6 +153,7 @@ pub struct People {
     pub films: HashMap<EndpointId, f32>,
     pub online: Online,
     pub usernames: HashMap<EndpointId, (String, bool)>,
+    pub typing: HashMap<(Place, EndpointId), Instant>,
 }
 
 impl People {
@@ -258,7 +271,7 @@ impl People {
         }
         let talk = self.talks.get(&place).filter(|talk| talk.unread > 0)?;
         talk.entries.iter().rev().find_map(|entry| match &entry.what {
-            What::Text { from, text, .. } if self.me != Some(*from) => Some(text.to_string()),
+            What::Text(said, text) if self.me != Some(said.from) => Some(text.to_string()),
             What::File(key) if self.moving.get(key).is_some_and(|moving| !moving.transfer.mine) => {
                 Some("Sent you files".into())
             }
@@ -331,11 +344,22 @@ impl People {
             }
             Event::WantsFriend(id) if !self.wants.contains(id) => self.wants.push(*id),
             Event::Said(said) => {
+                self.typing.remove(&(said.place, said.from));
                 self.said(said);
                 let unseen = looking_at != Some(said.place) && self.me != Some(said.from);
                 self.talk(said.place).unread += usize::from(unseen);
             }
-            Event::Arrived { place, mark } => self.arrived(*place, *mark),
+            Event::Changed(said) => self.change(said.place, said.mark, |old| *old = said.clone()),
+            Event::Erased(place, mark) => {
+                let talk = self.talk(*place);
+                if let Some(ix) = talk.find(*mark) {
+                    talk.entries.remove(ix);
+                    talk.list.splice(ix..ix + 1, 0);
+                    talk.list.remeasure();
+                }
+            }
+            Event::Typing(place, id) => drop(self.typing.insert((*place, *id), Instant::now())),
+            Event::Arrived { place, mark } => self.change(*place, *mark, |said| said.arrived = true),
             Event::Cleared(place) => {
                 self.talks.remove(place);
                 self.moving.retain(|_, moving| moving.transfer.place != *place || moving.is_begun());
@@ -367,20 +391,28 @@ impl People {
     }
 
     fn said(&mut self, said: &Said) {
-        let Said { place, mark, from, text, at, arrived } = said.clone();
-        self.talk(place).add(at, What::Text { mark, from, text: text.into(), arrived });
+        self.talk(said.place).add(said.at, What::Text(said.clone(), said.text.clone().into()));
     }
 
-    fn arrived(&mut self, place: Place, wanted: u64) {
+    fn change(&mut self, place: Place, mark: u64, change: impl FnOnce(&mut Said)) {
         let talk = self.talk(place);
-        let entries = talk.entries.iter_mut().enumerate().rev();
-        for (ix, entry) in entries {
-            if let What::Text { mark, arrived, .. } = &mut entry.what
-                && *mark == wanted
-            {
-                *arrived = true;
-                return talk.list.remeasure_items(ix..ix + 1);
-            }
+        let Some(ix) = talk.find(mark) else { return };
+        if let What::Text(said, text) = &mut talk.entries[ix].what {
+            change(said);
+            *text = said.text.clone().into();
+        }
+        talk.list.remeasure_items(ix..ix + 1);
+    }
+
+    pub fn typing(&self, place: Place) -> Option<String> {
+        let is_now = |since: &Instant| since.elapsed() < TYPES_FOR;
+        let typing = self.typing.iter().filter(|((at, _), since)| *at == place && is_now(since));
+        let names: Vec<_> = typing.map(|((_, id), _)| self.face(*id).name).collect();
+        match (place, names.as_slice()) {
+            (_, []) => None,
+            (Place::Peer(_), _) => Some("Writing".into()),
+            (_, [one]) => Some(format!("{one} is writing")),
+            (_, several) => Some(format!("{} are writing", several.len())),
         }
     }
 

@@ -1,16 +1,26 @@
 use crate::cord::Cords;
 use crate::input::{FieldEvent, TextField};
 use crate::linen::{Places, patch, seam, show_photo};
-use crate::people::{Face, People};
-use crate::photo;
+use crate::people::{Face, People, TYPES_FOR};
+use crate::photo::{self, Previews};
 use crate::screen::Screens;
 use crate::sheet::{Close, Purpose, Sheet};
 use crate::theme::{follow_system, palette};
 use crate::ui::*;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{prelude::*, *};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use tincan_core::{Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Reach, Standing, What};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Draft {
+    New,
+    Reply(u64),
+    Edit(u64),
+}
 
 pub struct Root {
     pub handle: Handle,
@@ -34,6 +44,9 @@ pub struct Root {
     second: u64,
     pub list: Option<usize>,
     pub picked: Option<u64>,
+    pub draft: Draft,
+    pub previews: Previews,
+    typed: Option<Instant>,
     pub sure: Option<&'static str>,
     said: Option<SharedString>,
     silence: Task<()>,
@@ -59,10 +72,9 @@ impl Root {
         let composer = cx.new(|cx| TextField::new("Write something", cx));
         let find_field = cx.new(|cx| TextField::new("Username or link", cx));
         let watching = vec![
-            cx.subscribe_in(&composer, window, |root: &mut Self, _, event, window, cx| {
-                if matches!(event, FieldEvent::Submitted) {
-                    root.say_it(window, cx);
-                }
+            cx.subscribe_in(&composer, window, |root: &mut Self, _, event, window, cx| match event {
+                FieldEvent::Submitted => root.say_it(window, cx),
+                FieldEvent::Changed => root.tell_typing(cx),
             }),
             cx.subscribe_in(&find_field, window, |root: &mut Self, field, event, window, cx| {
                 let text = field.read(cx).text().to_owned();
@@ -110,6 +122,9 @@ impl Root {
             second: 0,
             list: None,
             picked: None,
+            draft: Draft::New,
+            previews: Previews::default(),
+            typed: None,
             sure: None,
             said: None,
             silence: Task::ready(()),
@@ -172,6 +187,16 @@ impl Root {
                 if let Some(cords) = &self.cords {
                     cords.update(cx, |cords, cx| ids.iter().for_each(|id| cords.pulse(*id, mine, cx)));
                 }
+            }
+            Event::Typing(..) => {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TYPES_FOR).await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+            }
+            Event::Erased(_, mark) if matches!(self.draft, Draft::Reply(of) | Draft::Edit(of) if of == *mark) => {
+                self.draft = Draft::New;
             }
             Event::Transfer(transfer) if !transfer.mine && transfer.flow == Flow::Offered => {
                 let name = self.people.face(transfer.key.peer).name;
@@ -263,6 +288,10 @@ impl Root {
     }
 
     pub fn go(&mut self, page: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.drop_draft(window, cx);
+            self.previews.clear(cx);
+        }
         self.page = page;
         self.picked = None;
         self.close_sheet(cx);
@@ -301,9 +330,44 @@ impl Root {
         let text = self.composer.read(cx).text().trim().to_owned();
         let Some(place) = self.page.filter(|_| !text.is_empty()) else { return };
         let is_kept = self.can_wait(place) || self.people.others(place).iter().any(|face| face.is_open());
-        self.handle.tell(Command::Say(place, text));
+        self.handle.tell(match self.draft {
+            Draft::New => Command::Say(place, text),
+            Draft::Reply(to) => Command::Reply(place, to, text),
+            Draft::Edit(of) => Command::Edit(place, of, text),
+        });
         if is_kept {
+            self.draft = Draft::New;
+            self.typed = None;
             self.composer.update(cx, |field, cx| field.set_text("", window, cx));
+        }
+    }
+
+    pub fn start_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_draft(window, cx);
+        if let (Draft::Edit(of), Some(place)) = (draft, self.page)
+            && let Some((_, text)) = self.people.talk(place).said(of)
+        {
+            let text = text.clone();
+            self.composer.update(cx, |field, cx| field.set_text(text, window, cx));
+        }
+        self.draft = draft;
+        self.picked = None;
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn drop_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(std::mem::replace(&mut self.draft, Draft::New), Draft::Edit(_)) {
+            self.composer.update(cx, |field, cx| field.set_text("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn tell_typing(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = self.page.filter(|_| !self.composer.read(cx).text().is_empty()) else { return };
+        if self.typed.is_none_or(|typed| typed.elapsed() > TYPES_FOR / 2) {
+            self.typed = Some(Instant::now());
+            self.handle.tell(Command::Typing(place));
         }
     }
 
@@ -691,6 +755,8 @@ impl Render for Root {
                     root.fill(false, window, cx);
                 } else if root.sheet.is_some() {
                     root.close_sheet(cx);
+                } else if root.draft != Draft::New {
+                    root.drop_draft(window, cx);
                 } else {
                     match root.page {
                         Some(_) => root.go(None, window, cx),

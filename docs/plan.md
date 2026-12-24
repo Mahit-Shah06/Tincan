@@ -45,6 +45,10 @@ Every message is signed by its writer and kept on the devices it reached. When t
 what it has, and the other sends what is missing, from the moment that member joined. Files in a group come from
 whoever has them, and are checked against the digest the sender signed.
 
+A reply, a reaction, a change and a deletion are messages too, so they reach whoever was away in the same way. Only the
+writer of a message can change or delete it. A deleted message leaves the disk of everyone who hears about it, and they
+remember only its number, so nobody hands it out again.
+
 ## Pausing
 
 The receiver counts the bytes it has passed on to the disk. Going on means asking for the stream from there, so a pause

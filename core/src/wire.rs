@@ -9,7 +9,7 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const ALPN: &[u8] = b"tincan/2";
+pub const ALPN: &[u8] = b"tincan/3";
 pub const LONGEST: usize = 256 * 1024;
 pub const LONGEST_NAME: usize = 40;
 pub const LONGEST_TEXT: usize = 32 * 1024;
@@ -45,6 +45,7 @@ pub enum Message {
     Call { room: Room, on: bool },
     Muted(bool),
     Seen,
+    Typing { room: Room },
 }
 
 pub fn turns_text(c: char) -> bool {

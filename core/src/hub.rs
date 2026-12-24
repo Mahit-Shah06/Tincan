@@ -8,7 +8,7 @@ use crate::{
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Profile, Saved},
     screen::{self, SCREEN, Share, Source, View, What},
-    talks::{Bundle, LONGEST_FILE_NAME, MOST_NAMES, Said, Shown, Talks, now},
+    talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Talks, now},
     voice::{self, Device, Kind, Mixer, Sending, Sound},
     wire::{self, FILES, Message, Room},
 };
@@ -133,6 +133,11 @@ pub enum Command {
     Unfriend(EndpointId),
     HangUp(EndpointId),
     Say(Place, String),
+    Reply(Place, u64, String),
+    Edit(Place, u64, String),
+    Erase(Place, u64),
+    React(Place, u64, Reaction, bool),
+    Typing(Place),
     Clear(Place),
     Send(Place, Vec<PathBuf>),
     Take(TransferKey, bool),
@@ -175,6 +180,9 @@ pub enum Event {
     Person { id: EndpointId, name: String, standing: Standing },
     WantsFriend(EndpointId),
     Said(Said),
+    Changed(Said),
+    Erased(Place, u64),
+    Typing(Place, EndpointId),
     Arrived { place: Place, mark: u64 },
     Cleared(Place),
     Transfer(Transfer),
@@ -1025,7 +1033,17 @@ impl Hub {
                 self.part(id);
                 self.lose(id, None);
             }
-            Command::Say(place, text) => self.speak(place, text),
+            Command::Say(place, text) => self.speak(place, Body::Text(text)),
+            Command::Reply(place, to, text) => self.speak(place, Body::Reply { to, text }),
+            Command::Edit(place, of, text) if self.wrote(place, of) => self.speak(place, Body::Edit { of, text }),
+            Command::Erase(place, of) if self.wrote(place, of) => self.speak(place, Body::Erase { of }),
+            Command::Edit(..) | Command::Erase(..) => {}
+            Command::React(place, of, with, on) => self.speak(place, Body::React { of, with, on }),
+            Command::Typing(place) => {
+                for id in self.present(place) {
+                    self.say(id, Message::Typing { room: room(place) });
+                }
+            }
             Command::Clear(place) => self.clear(place),
             Command::Send(place, paths) => {
                 let news = self.news.clone();
@@ -1506,7 +1524,8 @@ impl Hub {
             Message::Kept { id: transfer } => {
                 let key = TransferKey { peer: id, id: transfer };
                 if self.jobs.get(&key).is_some_and(|job| job.transfer.mine) {
-                    self.finish(key, Flow::Kept(Vec::new()));
+                    let tops = self.jobs[&key].items.first().map(Item::top);
+                    self.finish(key, Flow::Kept(tops.into_iter().collect()));
                 }
             }
             Message::Invite { group } => self.invited(id, group),
@@ -1520,6 +1539,11 @@ impl Hub {
                 }
             }
             Message::Left { group } => self.left(id, group),
+            Message::Typing { room } => {
+                if let Some(place) = self.place(id, room) {
+                    self.tell(Event::Typing(place, id));
+                }
+            }
             _ => {}
         }
     }

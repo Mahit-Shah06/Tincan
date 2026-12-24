@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use iroh::{EndpointId, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -27,6 +27,29 @@ pub fn now() -> u64 {
 pub enum Body {
     Text(String),
     Files(Bundle),
+    Reply { to: u64, text: String },
+    Edit { of: u64, text: String },
+    Erase { of: u64 },
+    React { of: u64, with: Reaction, on: bool },
+}
+
+impl Body {
+    pub fn about(&self) -> Option<u64> {
+        match self {
+            Self::Edit { of, .. } | Self::Erase { of } | Self::React { of, .. } => Some(*of),
+            Self::Text(_) | Self::Files(_) | Self::Reply { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reaction {
+    Heart,
+    Yes,
+    Laugh,
+    Party,
+    Fire,
+    Sad,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,14 +90,17 @@ impl Letter {
 
     pub fn is_sound(&self, room: Room, by: EndpointId) -> bool {
         let written = match &self.body {
-            Body::Text(text) => !text.is_empty() && text.len() <= LONGEST_TEXT,
+            Body::Text(text) | Body::Reply { text, .. } | Body::Edit { text, .. } => {
+                !text.is_empty() && text.len() <= LONGEST_TEXT
+            }
+            Body::Erase { .. } | Body::React { .. } => true,
             Body::Files(bundle) => {
                 (1..=MOST_NAMES).contains(&bundle.names.len())
                     && bundle.names.iter().all(|name| plain(name, LONGEST_FILE_NAME) == *name)
             }
         };
         let sealed = match (room, &self.seal) {
-            (Room::Direct, _) => self.from == by && matches!(self.body, Body::Text(_)),
+            (Room::Direct, _) => self.from == by && !matches!(self.body, Body::Files(_)),
             (Room::Group(_), Some(seal)) => self.from.verify(&self.sealed(room), seal).is_ok(),
             (Room::Group(_), None) => false,
         };
@@ -98,6 +124,9 @@ pub struct Said {
     pub text: String,
     pub at: u64,
     pub arrived: bool,
+    pub answers: Option<u64>,
+    pub edited: bool,
+    pub reactions: Vec<(Reaction, Vec<EndpointId>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -116,26 +145,22 @@ impl Shown {
 }
 
 impl Kept {
-    pub fn shown(&self, place: Place, mark: u64, me: EndpointId) -> Shown {
+    pub fn transfer(&self, place: Place, mark: u64, me: EndpointId) -> Option<Transfer> {
+        let Body::Files(bundle) = &self.letter.body else { return None };
         let from = self.letter.from;
-        match &self.letter.body {
-            Body::Text(text) => {
-                Shown::Said(Said { place, mark, from, text: text.clone(), at: self.at, arrived: self.arrived })
-            }
-            Body::Files(bundle) => Shown::Files(Transfer {
-                key: TransferKey { peer: from, id: mark },
-                place,
-                mine: from == me,
-                names: bundle.names.clone(),
-                files: bundle.files,
-                bytes: bundle.bytes,
-                at: self.at,
-                flow: match &self.items {
-                    Some(items) => Flow::Kept(items.first().map(Item::top).into_iter().collect()),
-                    None => Flow::Offered,
-                },
-            }),
-        }
+        Some(Transfer {
+            key: TransferKey { peer: from, id: mark },
+            place,
+            mine: from == me,
+            names: bundle.names.clone(),
+            files: bundle.files,
+            bytes: bundle.bytes,
+            at: self.at,
+            flow: match &self.items {
+                Some(items) => Flow::Kept(items.first().map(Item::top).into_iter().collect()),
+                None => Flow::Offered,
+            },
+        })
     }
 }
 
@@ -143,12 +168,15 @@ impl Kept {
 enum Line {
     Letter(Kept),
     File(Transfer),
+    Erased(u64),
 }
 
 #[derive(Default)]
 struct Talk {
     letters: HashMap<u64, Kept>,
     files: HashMap<TransferKey, Transfer>,
+    about: HashMap<u64, Vec<u64>>,
+    erased: HashSet<u64>,
 }
 
 impl Talk {
@@ -156,19 +184,77 @@ impl Talk {
         let lines: Vec<_> = text.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).collect();
         for line in &lines {
             match serde_json::from_slice(line) {
-                Ok(Line::Letter(kept)) => drop(self.letters.insert(kept.letter.mark(room), kept)),
+                Ok(Line::Letter(kept)) => self.insert(kept.letter.mark(room), kept),
                 Ok(Line::File(transfer)) => drop(self.files.insert(transfer.key, transfer)),
+                Ok(Line::Erased(mark)) => drop(self.erased.insert(mark)),
                 Err(error) => log::warn!("a line of a conversation is damaged: {error}"),
             }
         }
-        lines.len() == self.letters.len() + self.files.len() && text.last().is_none_or(|byte| *byte == b'\n')
+        let kept = self.letters.len() + self.files.len() + self.erased.len();
+        lines.len() == kept && text.last().is_none_or(|byte| *byte == b'\n')
+    }
+
+    fn insert(&mut self, mark: u64, kept: Kept) {
+        let about = kept.letter.body.about();
+        if self.letters.insert(mark, kept).is_none()
+            && let Some(of) = about
+        {
+            self.about.entry(of).or_default().push(mark);
+        }
+    }
+
+    fn letters_about(&self, mark: u64) -> impl Iterator<Item = &Letter> {
+        let mut letters: Vec<_> = self.about.get(&mark).into_iter().flatten().collect();
+        letters.sort_unstable();
+        let mut letters: Vec<_> = letters.into_iter().filter_map(|mark| self.letters.get(mark)).collect();
+        letters.sort_by_key(|kept| kept.letter.at);
+        letters.into_iter().map(|kept| &kept.letter)
+    }
+
+    fn erase(&mut self, mark: u64) {
+        self.letters.remove(&mark);
+        self.erased.insert(mark);
+        for about in self.about.remove(&mark).unwrap_or_default() {
+            if self.letters.get(&about).is_some_and(|kept| !matches!(kept.letter.body, Body::Erase { .. })) {
+                self.letters.remove(&about);
+                self.erased.insert(about);
+            }
+        }
+    }
+
+    fn said(&self, place: Place, mark: u64) -> Option<Said> {
+        let kept = self.letters.get(&mark)?;
+        let from = kept.letter.from;
+        let (mut text, answers) = match &kept.letter.body {
+            Body::Text(text) => (text, None),
+            Body::Reply { to, text } => (text, Some(*to)),
+            _ => return None,
+        };
+        let mut edited = false;
+        let mut reactions: BTreeMap<Reaction, Vec<EndpointId>> = BTreeMap::new();
+        for letter in self.letters_about(mark) {
+            match &letter.body {
+                Body::Edit { text: newer, .. } if letter.from == from => (text, edited) = (newer, true),
+                Body::React { with, on, .. } => {
+                    let people = reactions.entry(*with).or_default();
+                    people.retain(|id| *id != letter.from);
+                    if *on {
+                        people.push(letter.from);
+                    }
+                }
+                _ => {}
+            }
+        }
+        reactions.retain(|_, people| !people.is_empty());
+        let (at, arrived, text) = (kept.at, kept.arrived, text.clone());
+        Some(Said { place, mark, from, text, at, arrived, answers, edited, reactions: reactions.into_iter().collect() })
     }
 
     fn write(&self) -> Result<Vec<u8>> {
         let letters = self.letters.values().cloned().map(Line::Letter);
         let files = self.files.values().cloned().map(Line::File);
         let mut text = Vec::new();
-        for line in letters.chain(files) {
+        for line in letters.chain(files).chain(self.erased.iter().copied().map(Line::Erased)) {
             serde_json::to_writer(&mut text, &line)?;
             text.push(b'\n');
         }
@@ -239,8 +325,40 @@ impl Talks {
 
     pub fn keep(&mut self, place: Place, kept: Kept) -> Result<()> {
         let written = self.append(place, &Line::Letter(kept.clone()));
-        self.talks.entry(place).or_default().letters.insert(kept.letter.mark(room(place)), kept);
+        self.talks.entry(place).or_default().insert(kept.letter.mark(room(place)), kept);
         written
+    }
+
+    pub fn erase(&mut self, place: Place, mark: u64) -> Result<()> {
+        let talk = self.talks.entry(place).or_default();
+        talk.erase(mark);
+        saved::replace(&self.folder.join(file_name(place)), &talk.write()?)
+    }
+
+    pub fn is_erased(&self, place: Place, mark: u64, letter: &Letter) -> bool {
+        let Some(talk) = self.talks.get(&place) else { return false };
+        let taken_back = |other: &Letter| other.from == letter.from && matches!(other.body, Body::Erase { .. });
+        talk.erased.contains(&mark)
+            || (!matches!(letter.body, Body::Erase { .. })
+                && letter.body.about().is_some_and(|of| talk.erased.contains(&of)))
+            || talk.letters_about(mark).any(taken_back)
+    }
+
+    pub fn said(&self, place: Place, mark: u64) -> Option<Said> {
+        self.talks.get(&place)?.said(place, mark)
+    }
+
+    pub fn past(&self, me: EndpointId) -> Vec<Shown> {
+        let shown = |place: Place, talk: &Talk, mark: u64, kept: &Kept| {
+            let said = talk.said(place, mark).map(Shown::Said);
+            said.or_else(|| kept.transfer(place, mark, me).map(Shown::Files))
+        };
+        let letters = self.talks.iter().flat_map(|(place, talk)| {
+            talk.letters.iter().filter_map(move |(mark, kept)| shown(*place, talk, *mark, kept))
+        });
+        let mut past: Vec<_> = letters.chain(self.files().cloned().map(Shown::Files)).collect();
+        past.sort_by_key(Shown::at);
+        past
     }
 
     pub fn keep_file(&mut self, transfer: &Transfer) -> Result<()> {
@@ -291,7 +409,8 @@ impl Talks {
             have.drain(..have.len() - MOST_MARKS);
             since = since.max(have[0].0);
         }
-        (since, have.into_iter().map(|(_, mark)| mark).collect())
+        let erased = self.talks.get(&Place::Group(group)).into_iter().flat_map(|talk| &talk.erased);
+        (since, have.into_iter().map(|(_, mark)| mark).chain(erased.take(MOST_MARKS).copied()).collect())
     }
 
     pub fn missing(&self, group: u64, since: u64, have: &HashSet<u64>) -> Vec<Letter> {
@@ -328,6 +447,46 @@ mod tests {
         let direct = text(&ann, Room::Direct, 2);
         assert!(direct.is_sound(Room::Direct, ann.public()) && !direct.is_sound(Room::Direct, ben.public()));
         assert!(!direct.is_sound(GROUP, ann.public()));
+    }
+
+    #[test]
+    fn a_message_is_changed_and_taken_back_by_its_writer_only() {
+        let home = tempfile::tempdir().unwrap();
+        let (ann, ben) = (SecretKey::generate(), SecretKey::generate());
+        let place = Place::Group(7);
+        let mut talks = Talks::read(home.path()).unwrap();
+        let mut id = 1;
+        let mut post = |talks: &mut Talks, key: &SecretKey, body: Body| {
+            id += 1;
+            let letter = Letter { at: id, ..Letter::new(key, GROUP, id, body) };
+            let mark = letter.mark(GROUP);
+            talks.keep(place, Kept { letter, at: 5, arrived: true, items: None }).unwrap();
+            mark
+        };
+        let of = post(&mut talks, &ann, Body::Text("a tpyo".into()));
+        post(&mut talks, &ann, Body::Edit { of, text: "a typo".into() });
+        post(&mut talks, &ben, Body::Edit { of, text: "something else".into() });
+        post(&mut talks, &ben, Body::React { of, with: Reaction::Heart, on: true });
+        post(&mut talks, &ann, Body::React { of, with: Reaction::Fire, on: true });
+        post(&mut talks, &ann, Body::React { of, with: Reaction::Fire, on: false });
+        let said = talks.said(place, of).unwrap();
+        assert_eq!((said.text.as_str(), said.edited), ("a typo", true));
+        assert_eq!(said.reactions, vec![(Reaction::Heart, vec![ben.public()])]);
+
+        let original = talks.get(place, of).unwrap().letter.clone();
+        post(&mut talks, &ben, Body::Erase { of });
+        assert!(!talks.is_erased(place, of, &original));
+        post(&mut talks, &ann, Body::Erase { of });
+        assert!(talks.is_erased(place, of, &original));
+        talks.erase(place, of).unwrap();
+        let mut talks = Talks::read(home.path()).unwrap();
+        assert!(talks.said(place, of).is_none() && talks.past(ann.public()).is_empty());
+        assert!(talks.have(7, 0).1.contains(&of));
+        let kept = fs::read_to_string(home.path().join("talks").join(file_name(place))).unwrap();
+        assert!(!kept.contains("typo") && !kept.contains("tpyo"));
+        let late = Letter::new(&ben, GROUP, 99, Body::React { of, with: Reaction::Sad, on: true });
+        assert!(talks.is_erased(place, late.mark(GROUP), &late));
+        talks.clear(place).unwrap();
     }
 
     #[test]

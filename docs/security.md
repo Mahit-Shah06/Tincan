@@ -28,7 +28,8 @@ themselves only to hand over a message that waited, or to catch up a group.
 ## What is kept
 
 Messages, and where files were saved, are kept on each device in files only your account can read, not encrypted with a
-password. **Clear the chat** removes them on yours, not on theirs. A message for a friend who is away waits on your
+password. **Clear the chat** removes them on yours, not on theirs. **Delete for everyone** also removes your message from
+their devices when Tincan runs there next, but nobody can take back what was already read or copied. A message for a friend who is away waits on your
 device, never on the server.
 
 ## Your account

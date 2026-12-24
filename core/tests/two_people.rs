@@ -6,7 +6,8 @@ use std::{
 };
 use tempfile::TempDir;
 use tincan_core::{
-    Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Profile, Saved, Shown, Standing, TransferKey,
+    Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Profile, Reaction, Said, Saved, Shown, Standing,
+    TransferKey,
 };
 
 struct Person {
@@ -68,6 +69,14 @@ impl Person {
     async fn text(&mut self) -> (Place, EndpointId, String) {
         wait(&mut self.events, |event| match event {
             Event::Said(said) => Some((said.place, said.from, said.text)),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn changed(&mut self) -> Said {
+        wait(&mut self.events, |event| match event {
+            Event::Changed(said) => Some(said),
             _ => None,
         })
         .await
@@ -223,6 +232,38 @@ async fn friends_connect_when_they_want_and_messages_find_their_way() {
     ben.handle.tell(Command::Meet(ann.id));
     ben.standing(Standing::Open).await;
     ann.standing(Standing::Open).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_answered_changed_liked_and_taken_back() {
+    let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
+    connect(&mut ann, &mut ben).await;
+    let (of_ann, of_ben) = (Place::Peer(ann.id), Place::Peer(ben.id));
+    ann.handle.tell(Command::Typing(of_ben));
+    wait(&mut ben.events, |event| matches!(event, Event::Typing(place, _) if place == of_ann).then_some(())).await;
+    ann.handle.tell(Command::Say(of_ben, "at ate".into()));
+    let said = |event| match event {
+        Event::Said(said) => Some(said),
+        _ => None,
+    };
+    let mark = wait(&mut ben.events, said).await.mark;
+    ben.handle.tell(Command::Reply(of_ann, mark, "when?".into()));
+    wait(&mut ben.events, said).await;
+    ben.handle.tell(Command::React(of_ann, mark, Reaction::Heart, true));
+    ben.handle.tell(Command::Edit(of_ann, mark, "not mine to change".into()));
+    let answer = wait(&mut ann.events, |event| said(event).filter(|said| said.from == ben.id)).await;
+    assert_eq!(answer.answers, Some(mark));
+    assert_eq!(ann.changed().await.reactions, vec![(Reaction::Heart, vec![ben.id])]);
+    ben.changed().await;
+    ann.handle.tell(Command::Edit(of_ben, mark, "at eight".into()));
+    let changed = ben.changed().await;
+    assert_eq!((changed.text.as_str(), changed.edited, changed.reactions.len()), ("at eight", true, 1));
+    ann.handle.tell(Command::Erase(of_ben, mark));
+    let erased = |event| matches!(event, Event::Erased(place, gone) if place == of_ann && gone == mark).then_some(());
+    wait(&mut ben.events, erased).await;
+
+    let ben = Person::back(ben.leave().await, "Ben").await;
+    assert!(matches!(ben.past.as_slice(), [Shown::Said(said)] if said.text == "when?"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

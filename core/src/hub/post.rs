@@ -2,7 +2,7 @@ use super::{Event, Flow, Hub, Job, MOST_ASKING, MOST_OFFERS, Place, Transfer, Tr
 use crate::{
     files::{Item, Taken},
     saved::{Friend, Group, MOST_MEMBERS},
-    talks::{Body, Bundle, Kept, Letter, Shown, now},
+    talks::{Body, Bundle, Kept, Letter, Said, now},
     wire::{self, LONGEST_TEXT, Message, Room},
 };
 use iroh::EndpointId;
@@ -16,11 +16,7 @@ impl Hub {
         for (id, profile) in &self.faces {
             self.tell(Event::Profile(*id, profile.clone()));
         }
-        let me = self.me();
-        let letters = self.talks.all().map(|(place, mark, kept)| kept.shown(place, mark, me));
-        let mut past: Vec<_> = letters.chain(self.talks.files().cloned().map(Shown::Files)).collect();
-        past.sort_by_key(Shown::at);
-        self.tell(Event::Past(past));
+        self.tell(Event::Past(self.talks.past(self.me())));
     }
 
     pub(super) fn name(&self, id: EndpointId) -> String {
@@ -56,14 +52,34 @@ impl Hub {
 
     fn keep_letter(&mut self, place: Place, kept: Kept) {
         self.remember(place);
-        let shown = kept.shown(place, kept.letter.mark(room(place)), self.me());
-        if let Err(error) = self.talks.keep(place, kept) {
+        let mark = kept.letter.mark(room(place));
+        let (from, body) = (kept.letter.from, kept.letter.body.clone());
+        let transfer = kept.transfer(place, mark, self.me());
+        let mut written = self.talks.keep(place, kept);
+        match body {
+            Body::Text(_) | Body::Reply { .. } => self.tell_said(place, mark, Event::Said),
+            Body::Files(_) => transfer.into_iter().for_each(|transfer| self.tell(Event::Transfer(transfer))),
+            Body::Edit { of, .. } | Body::React { of, .. } => self.tell_said(place, of, Event::Changed),
+            Body::Erase { of } => {
+                if self.talks.get(place, of).is_some_and(|kept| kept.letter.from == from) {
+                    written = written.and(self.talks.erase(place, of));
+                    self.tell(Event::Erased(place, of));
+                }
+            }
+        }
+        if let Err(error) = written {
             self.problem(format!("This conversation could not be saved: {error:#}"));
         }
-        self.tell(match shown {
-            Shown::Said(said) => Event::Said(said),
-            Shown::Files(transfer) => Event::Transfer(transfer),
-        });
+    }
+
+    fn tell_said(&self, place: Place, mark: u64, event: fn(Said) -> Event) {
+        if let Some(said) = self.talks.said(place, mark) {
+            self.tell(event(said));
+        }
+    }
+
+    pub(super) fn wrote(&self, place: Place, mark: u64) -> bool {
+        self.talks.get(place, mark).is_some_and(|kept| kept.letter.from == self.me())
     }
 
     pub(super) fn clear(&mut self, place: Place) {
@@ -81,7 +97,7 @@ impl Hub {
         self.keep_and_tell();
     }
 
-    pub(super) fn speak(&mut self, place: Place, text: String) {
+    pub(super) fn speak(&mut self, place: Place, body: Body) {
         let can_wait = match place {
             Place::Peer(id) => self.saved.knows(id),
             Place::Group(id) => self.saved.group(id).is_some(),
@@ -89,12 +105,15 @@ impl Hub {
         if !can_wait && self.present(place).is_empty() {
             return self.problem("Nobody is there to read this. Connect first.");
         }
-        if text.len() > LONGEST_TEXT {
-            return self.problem("This message is too long. Send it as a file.");
+        if let Body::Text(text) | Body::Reply { text, .. } | Body::Edit { text, .. } = &body {
+            if text.len() > LONGEST_TEXT {
+                return self.problem("This message is too long. Send it as a file.");
+            }
+            if text.is_empty() {
+                return;
+            }
         }
-        if !text.is_empty() {
-            self.post(place, Body::Text(text), None);
-        }
+        self.post(place, body, None);
     }
 
     pub(super) fn post_files(&mut self, place: Place, bundle: Bundle, items: Vec<Item>) {
@@ -139,6 +158,12 @@ impl Hub {
             self.say(by, Message::Arrived { mark });
         }
         if self.talks.get(place, mark).is_some() || !self.is_for_me(place, &letter, late) {
+            return;
+        }
+        if self.talks.is_erased(place, mark, &letter) {
+            if let Err(error) = self.talks.erase(place, mark) {
+                self.problem(format!("This conversation could not be saved: {error:#}"));
+            }
             return;
         }
         let at = if late { letter.at.min(now()) } else { now() };
@@ -223,8 +248,8 @@ impl Hub {
 
     fn show_bundle(&self, group: u64, mark: u64, flow: Flow) {
         let place = Place::Group(group);
-        let shown = self.talks.get(place, mark).map(|kept| kept.shown(place, mark, self.me()));
-        if let Some(Shown::Files(transfer)) = shown {
+        let transfer = self.talks.get(place, mark).and_then(|kept| kept.transfer(place, mark, self.me()));
+        if let Some(transfer) = transfer {
             self.tell(Event::Transfer(Transfer { flow, ..transfer }));
         }
     }
@@ -266,8 +291,7 @@ impl Hub {
         let place = Place::Group(group);
         let Some(tried) = self.due.get(&(group, mark)) else { return };
         let Some(kept) = self.talks.get(place, mark).filter(|kept| kept.items.is_none()) else { return };
-        let (Body::Files(bundle), Shown::Files(transfer)) = (&kept.letter.body, kept.shown(place, mark, self.me()))
-        else {
+        let (Body::Files(bundle), Some(transfer)) = (&kept.letter.body, kept.transfer(place, mark, self.me())) else {
             return;
         };
         if self.jobs.values().any(|job| job.transfer.key == transfer.key) {
@@ -319,8 +343,9 @@ impl Hub {
         let joined = self.saved.group(group).filter(|group| group.has(to)).map(|group| group.joined(to));
         let kept = self.talks.get(place, mark).filter(|kept| joined.is_some_and(|joined| kept.letter.at >= joined));
         let busy = self.jobs.keys().filter(|key| key.peer == to).count() >= MOST_OFFERS || self.jobs.contains_key(&key);
-        let shown = kept.filter(|_| !busy).and_then(|kept| Some((kept.items.clone()?, kept.shown(place, mark, to))));
-        let Some((items, Shown::Files(transfer))) = shown else {
+        let shown =
+            kept.filter(|_| !busy).and_then(|kept| Some((kept.items.clone()?, kept.transfer(place, mark, to)?)));
+        let Some((items, transfer)) = shown else {
             return self.say(to, Message::Stop { id: mark });
         };
         self.jobs.insert(key, Job::new(Transfer { key, mine: true, at: now(), ..transfer }, Arc::new(items)));

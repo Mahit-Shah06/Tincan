@@ -31,6 +31,7 @@ their own, noise stays out of your voice, and you can hear yourself before you c
 
 - **Online is not connected.** You see who is there. The thread between you appears when you press **Connect**, and is
   cut when you press **Disconnect**.
+- **Reply, react, change or delete** a message, also in groups. Pictures are shown in the chat.
 - **Messages stay** on your device. One for a friend who is away waits there, and goes out when you are both online.
 - **Groups catch up.** Whoever was away gets the messages and files from anyone who was there, signed by who wrote them.
 - **All your devices** share one username, and find each other.
