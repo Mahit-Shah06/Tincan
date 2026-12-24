@@ -28,7 +28,7 @@ impl Root {
         if let Some(cords) = &self.shelf_cords {
             cords.update(cx, |cords, cx| {
                 cords.show(lines, cx);
-                if !dragging {
+                if !dragging && !cords.is_pulled() {
                     cords.loose(None, cx);
                 }
             });
@@ -46,7 +46,7 @@ impl Root {
                 .pb(px(20.))
                 .child(title("Nobody is here yet", 30.))
                 .child(div().text_color(colors.soft).text_size(px(16.)).line_height(px(24.)).child(
-                    "Open Tincan on another computer on this network and it appears here by itself. For someone further away, send them your link.",
+                    "Open Tincan on another device on this network and it appears here by itself. For someone further away, send them your link.",
                 ))
         });
         let shelves = div()
@@ -55,7 +55,7 @@ impl Root {
             .min_h_0()
             .overflow_y_scroll()
             .px(if compact(window) { px(20.) } else { px(44.) })
-            .pt(px(22.))
+            .pt(px(22.) + edges(window).top)
             .pb(px(30.))
             .flex()
             .flex_col()
@@ -170,19 +170,31 @@ impl Root {
             .gap(px(3.))
             .min_w_0()
             .child(title(name, 24.).truncate())
-            .child(div().text_color(colors.soft).child("Pull the string onto someone, or click them."));
+            .child(div().text_color(colors.soft).child("Pull the string onto someone, or press them."));
         let copy =
             button("copy", "Copy my link", Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.copy_link(cx)));
-        let link = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .when(!narrow, |el| el.w(px(270.)))
-            .child(copy)
-            .child(well(self.link_field.clone(), cx));
+        let paste =
+            icon_button("paste", "clipboard-paste", "Paste", cx).on_click(cx.listener(|root, _, window, cx| {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    root.follow(&text, window, cx);
+                }
+            }));
+        let link =
+            div().flex().flex_col().gap(px(10.)).when(!narrow, |el| el.w(px(270.))).child(copy).child(
+                well(self.link_field.clone(), cx).when(cfg!(target_os = "android"), |el| el.pr_1().child(paste)),
+            );
         if narrow {
             let row = div().flex().items_center().gap(px(18.)).children(mine).child(about);
-            return div().flex_none().flex().flex_col().gap(px(14.)).p(px(20.)).bg(colors.paper).child(row).child(link);
+            return div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .p(px(20.))
+                .pb(px(20.) + edges(window).bottom)
+                .bg(colors.paper)
+                .child(row)
+                .child(link);
         }
         let side = || div().flex_1().min_w_0();
         div()

@@ -68,12 +68,14 @@ pub fn palette(cx: &App) -> Palette {
     *cx.global::<Palette>()
 }
 
-pub fn follow_system(cx: &mut App) {
+pub fn follow_system(system: WindowAppearance, cx: &mut App) {
     let asked = std::env::var("TINCAN_LOOK").ok();
     let is_dark = match asked.as_deref() {
         Some(look) => look == "dark",
-        None => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        None => matches!(system, WindowAppearance::Dark | WindowAppearance::VibrantDark),
     };
+    #[cfg(target_os = "android")]
+    crate::android::system_bars(is_dark);
     cx.set_global(if is_dark { dark() } else { light() });
 }
 

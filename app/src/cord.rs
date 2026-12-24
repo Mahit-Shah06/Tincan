@@ -99,6 +99,10 @@ impl Strand {
     }
 }
 
+pub struct Pulled(pub EndpointId);
+
+impl EventEmitter<Pulled> for Cords {}
+
 pub struct Cords {
     me: EndpointId,
     places: Places,
@@ -106,6 +110,7 @@ pub struct Cords {
     lines: Vec<Line>,
     strands: HashMap<EndpointId, Strand>,
     loose: Option<Point<Pixels>>,
+    pulling: bool,
     began: Instant,
     stepped: Instant,
 }
@@ -113,7 +118,17 @@ pub struct Cords {
 impl Cords {
     pub fn new(me: EndpointId, hang: Hang, places: Places) -> Self {
         let now = Instant::now();
-        Self { me, places, hang, lines: Vec::new(), strands: HashMap::new(), loose: None, began: now, stepped: now }
+        Self {
+            me,
+            places,
+            hang,
+            lines: Vec::new(),
+            strands: HashMap::new(),
+            loose: None,
+            pulling: false,
+            began: now,
+            stepped: now,
+        }
     }
 
     pub fn show(&mut self, lines: Vec<Line>, cx: &mut Context<Self>) {
@@ -131,6 +146,33 @@ impl Cords {
         self.strands.retain(|id, _| lines.iter().any(|line| line.to == *id));
         self.lines = lines;
         cx.notify();
+    }
+
+    pub fn is_pulled(&self) -> bool {
+        self.pulling
+    }
+
+    fn pull(&mut self, touch: &TouchDragEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mine = self.places.borrow().get(&self.me).copied();
+        match touch.phase {
+            TouchPhase::Started if mine.is_some_and(|can| can.contains(&touch.start_position)) => {
+                window.prevent_default();
+                self.pulling = true;
+            }
+            TouchPhase::Moved if self.pulling => self.loose(Some(touch.position), cx),
+            TouchPhase::Ended | TouchPhase::Cancelled if self.pulling => {
+                let places = self.places.borrow();
+                let onto = places.iter().find(|(id, can)| **id != self.me && can.contains(&touch.position));
+                let onto = onto.map(|(id, _)| *id).filter(|_| touch.phase == TouchPhase::Ended);
+                drop(places);
+                self.pulling = false;
+                self.loose(None, cx);
+                if let Some(id) = onto {
+                    cx.emit(Pulled(id));
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn loose(&mut self, end: Option<Point<Pixels>>, cx: &mut Context<Self>) {
@@ -279,8 +321,17 @@ impl Render for Cords {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cords = cx.entity();
         canvas(
-            |_, _, _| (),
-            move |_, _, window, cx| {
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| {
+                if cords.read(cx).hang == Hang::Upright {
+                    let cords = cords.clone();
+                    window.on_mouse_event(move |touch: &TouchDragEvent, phase, window, cx| {
+                        let free = cords.read(cx).pulling || hitbox.is_hovered(window);
+                        if phase == DispatchPhase::Bubble && free {
+                            cords.update(cx, |cords, cx| cords.pull(touch, window, cx));
+                        }
+                    });
+                }
                 if cords.update(cx, |cords, cx| cords.draw(window, cx)) {
                     window.request_animation_frame();
                 }

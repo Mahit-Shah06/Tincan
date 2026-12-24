@@ -1,5 +1,5 @@
 use crate::can::{Places, can};
-use crate::cord::{Cords, Hang};
+use crate::cord::{Cords, Hang, Pulled};
 use crate::input::{FieldEvent, TextField};
 use crate::people::{Entry, People};
 use crate::screen::Screens;
@@ -51,6 +51,7 @@ impl Root {
             }
         })
         .detach();
+        follow_system(window.appearance(), cx);
         let composer = cx.new(|cx| TextField::new("Write something", cx));
         let link_field = cx.new(|cx| TextField::new("Paste a link from someone", cx));
         let watching = vec![
@@ -71,8 +72,8 @@ impl Root {
                     cx.notify();
                 }
             }),
-            cx.observe_window_appearance(window, |_, _, cx| {
-                follow_system(cx);
+            cx.observe_window_appearance(window, |_, window, cx| {
+                follow_system(window.appearance(), cx);
                 cx.notify();
             }),
             cx.on_app_quit(|root, _| {
@@ -112,7 +113,11 @@ impl Root {
         match &event {
             Event::Ready(me, _) => {
                 self.me = Some(*me);
-                self.shelf_cords = Some(cx.new(|_| Cords::new(*me, Hang::Upright, self.shelf_places.clone())));
+                let cords = cx.new(|_| Cords::new(*me, Hang::Upright, self.shelf_places.clone()));
+                self._watching.push(cx.subscribe_in(&cords, window, |root: &mut Self, _, Pulled(id), window, cx| {
+                    root.meet(*id, window, cx);
+                }));
+                self.shelf_cords = Some(cords);
                 self.talk_cords = Some(cx.new(|_| Cords::new(*me, Hang::Across, self.talk_places.clone())));
             }
             Event::Person { id, name, standing: Standing::Open } => {
@@ -193,12 +198,16 @@ impl Root {
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
         }
+        #[cfg(target_os = "android")]
+        crate::android::stay_with(&self.people, !self.screens.is_empty());
         cx.notify();
     }
 
     fn alert(&self, tag: String, title: String, body: &str, window: &Window, cx: &App) {
         if !window.is_window_active() {
             let body: String = body.chars().take(160).collect();
+            #[cfg(target_os = "android")]
+            crate::android::notify(&tag, &title, &body);
             cx.show_system_notification(SystemNotification {
                 tag: tag.into(),
                 title: title.into(),
@@ -228,7 +237,7 @@ impl Root {
         let focus = match page {
             Some(place) => {
                 self.people.talk(place).unread = 0;
-                self.composer.focus_handle(cx)
+                if cfg!(target_os = "android") { self.focus.clone() } else { self.composer.focus_handle(cx) }
             }
             None => self.focus.clone(),
         };
@@ -282,8 +291,26 @@ impl Root {
 
     pub fn call(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.muted = false;
-        self.handle.tell(Command::Call(place));
         self.go(Some(place), window, cx);
+        #[cfg(target_os = "android")]
+        if !crate::android::may_record() {
+            return self.call_once_asked(place, window, cx);
+        }
+        self.handle.tell(Command::Call(place));
+    }
+
+    #[cfg(target_os = "android")]
+    fn call_once_asked(&self, place: Place, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update_in(cx, |_, window, _| window.is_window_active()).unwrap_or(true) {
+                    break;
+                }
+            }
+            this.update(cx, |root, _| root.handle.tell(Command::Call(place))).ok();
+        })
+        .detach();
     }
 
     pub fn call_controls(&self, place: Place, cx: &mut Context<Self>) -> Div {
@@ -304,6 +331,7 @@ impl Root {
             .aria_toggled(if sharing { Toggled::True } else { Toggled::False })
             .when(sharing, |el| el.bg(colors.ink.opacity(0.14)))
             .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Share(!sharing))));
+        let share = (!cfg!(target_os = "android")).then_some(share);
         let end = pressable(div().id("end"), "End the call", cx)
             .flex()
             .flex_none()
@@ -317,10 +345,10 @@ impl Root {
             .tooltip(|_, cx| cx.new(|_| Tip("End the call")).into())
             .child(icon("phone-off", 20., colors.on_thread))
             .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::EndCall(place))));
-        div().flex().flex_none().gap(px(6.)).child(mute).child(share).child(end)
+        div().flex().flex_none().gap(px(6.)).child(mute).children(share).child(end)
     }
 
-    fn call_elsewhere(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn call_elsewhere(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let place = self.people.on_call.filter(|place| self.page != Some(*place))?;
         let colors = palette(cx);
         let faces = self.me.map_or(Vec::new(), |me| self.people.others(place, me));
@@ -347,7 +375,7 @@ impl Root {
             .shadow_lg()
             .child(back)
             .child(self.call_controls(place, cx));
-        let centred = div().absolute().top(px(46.)).left_0().right_0().flex().justify_center();
+        let centred = div().absolute().top(px(46.) + edges(window).top).left_0().right_0().flex().justify_center();
         Some(centred.child(arriving("elsewhere-in", pill)))
     }
 
@@ -358,7 +386,7 @@ impl Root {
         }
     }
 
-    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn rail(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = palette(cx);
         let mut places: Vec<_> =
             self.people.faces().iter().filter(|face| face.is_open()).map(|face| Place::Peer(face.id)).collect();
@@ -427,6 +455,7 @@ impl Root {
                 })
         });
         let entries: Vec<_> = entries.collect();
+        let edges = edges(window);
         div()
             .flex()
             .flex_col()
@@ -434,8 +463,8 @@ impl Root {
             .items_center()
             .w(RAIL)
             .h_full()
-            .pt(px(12.))
-            .pb(px(16.))
+            .pt(px(12.) + edges.top)
+            .pb(px(16.) + edges.bottom)
             .bg(colors.sunk.opacity(0.5))
             .child(
                 div()
@@ -526,7 +555,15 @@ impl Root {
             ));
         }
         let wide = (window.viewport_size().width - px(24.)).min(px(380.));
-        div().absolute().top(px(48.)).right(px(12.)).w(wide).flex().flex_col().gap(px(10.)).children(cards)
+        div()
+            .absolute()
+            .top(px(48.) + edges(window).top)
+            .right(px(12.))
+            .w(wide)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .children(cards)
     }
 
     fn ask(
@@ -647,7 +684,8 @@ impl Render for Root {
             None => self.shelf_page(window, cx).into_any_element(),
         };
         let away = self.people.on_call.is_some_and(|place| self.page != Some(place));
-        let below = px(if away { 112. } else { 50. });
+        let edges = edges(window);
+        let below = px(if away { 112. } else { 50. }) + edges.top;
         let said = self.said.clone().map(|text| {
             let toast = div()
                 .px(px(18.))
@@ -670,16 +708,21 @@ impl Render for Root {
                 .justify_center()
                 .child(arriving(key, toast))
         });
-        let sheet = self.sheet_layer(cx);
+        let sheet = self.sheet_layer(window, cx);
         div()
             .id("root")
             .key_context("Tincan")
             .track_focus(&self.focus)
             .on_action(cx.listener(|root, _: &Close, window, cx| {
-                if root.filling {
+                if cfg!(target_os = "android") && !root.focus.is_focused(window) {
+                    window.focus(&root.focus, cx);
+                } else if root.filling {
                     root.fill(false, window, cx);
-                } else if root.sheet.take().is_none() && root.page.is_some() {
-                    root.go(None, window, cx);
+                } else if root.sheet.take().is_none() {
+                    match root.page {
+                        Some(_) => root.go(None, window, cx),
+                        None => cx.propagate(),
+                    }
                 }
                 cx.notify();
             }))
@@ -687,6 +730,8 @@ impl Render for Root {
             .flex()
             .flex_col()
             .size_full()
+            .pl(edges.left)
+            .pr(edges.right)
             .bg(colors.ground)
             .text_color(colors.ink)
             .font_family("Instrument Sans")
@@ -698,13 +743,13 @@ impl Render for Root {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.rail(cx))
+                    .child(self.rail(window, cx))
                     .child(div().relative().flex_1().min_w_0().h_full().child(page)),
             )
             .children(said)
-            .children(self.call_elsewhere(cx))
+            .children(self.call_elsewhere(window, cx))
             .child(self.asks(window, cx))
             .children(sheet)
-            .children(self.filled(cx))
+            .children(self.filled(window, cx))
     }
 }

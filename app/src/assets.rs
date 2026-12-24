@@ -13,6 +13,7 @@ icons![
     "arrow-left",
     "arrow-up",
     "check",
+    "clipboard-paste",
     "copy",
     "download",
     "file",

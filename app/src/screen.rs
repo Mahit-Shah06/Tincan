@@ -79,7 +79,7 @@ impl Root {
         }
     }
 
-    pub fn filled(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub fn filled(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let place = self.people.on_call.filter(|_| self.filling && !self.screens.is_empty())?;
         let colors = palette(cx);
         let shrink = icon_button("shrink", "minimize", "Back to the window", cx)
@@ -93,7 +93,14 @@ impl Root {
             .shadow_lg()
             .child(self.call_controls(place, cx))
             .child(shrink);
-        let bottom = div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(controls);
+        let bottom = div()
+            .absolute()
+            .bottom(px(24.) + edges(window).bottom)
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(controls);
         Some(div().id("filled").occlude().absolute().inset_0().bg(colors.sunk).child(self.pictures()).child(bottom))
     }
 }

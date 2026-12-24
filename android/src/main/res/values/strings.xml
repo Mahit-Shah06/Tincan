@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tincan</string>
+    <string name="news">Messages, files and calls</string>
+    <string name="connection">While you are connected</string>
+    <string name="connected_to">Connected to %1$s</string>
+    <string name="on_a_call">On a call with %1$s</string>
+</resources>
