@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
-use tincan_core::{Command, EndpointId, Event, Flow, Handle, Link, Place, Saved, Standing, TransferKey};
+use tincan_core::{Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Saved, Standing, TransferKey};
 
 struct Person {
     home: TempDir,
@@ -215,4 +215,93 @@ async fn a_call_begins_and_ends_for_both() {
     ben.call(to_asha, &[asha.id], false).await;
     asha.handle.tell(Command::HangUp(ben.id));
     ben.call(to_asha, &[], false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_folder_goes_on_and_arrives_whole() {
+    let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
+    connect(&mut ann, &mut ben).await;
+    let folder = ann.home.path().join("trip");
+    let first = fill(&folder.join("a.bin"), 90_000_000);
+    let second = fill(&folder.join("b.bin"), 150_000_000);
+    ann.handle.tell(Command::Send(Place::Peer(ben.id), vec![folder]));
+    let (key, _) = ben.transfer(|flow| *flow == Flow::Offered).await;
+    let mirrored = TransferKey { peer: ben.id, id: key.id };
+    ben.handle.tell(Command::Take(key, true));
+
+    wait(&mut ben.events, |event| matches!(event, Event::Progress(_, done) if done > 0).then_some(())).await;
+    ben.handle.tell(Command::Pause(key));
+    ann.transfer(|flow| *flow == Flow::Paused).await;
+    ben.transfer(|flow| *flow == Flow::Paused).await;
+    ben.handle.tell(Command::Resume(key));
+    ann.transfer(|flow| *flow == Flow::Going).await;
+    ann.handle.tell(Command::Pause(mirrored));
+    ben.transfer(|flow| *flow == Flow::Paused).await;
+    ann.handle.tell(Command::Resume(mirrored));
+    ben.transfer(|flow| *flow == Flow::Going).await;
+    ben.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
+    ann.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
+    assert!(fs::read(ben.downloads().join("trip/a.bin")).unwrap() == first);
+    assert!(fs::read(ben.downloads().join("trip/b.bin")).unwrap() == second);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_on_when_the_connection_is_back() {
+    let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
+    connect(&mut ann, &mut ben).await;
+    let file = ann.home.path().join("film.bin");
+    let film = fill(&file, 200_000_000);
+    ann.handle.tell(Command::Send(Place::Peer(ben.id), vec![file]));
+    let (key, _) = ben.transfer(|flow| *flow == Flow::Offered).await;
+    ben.handle.tell(Command::Take(key, true));
+    wait(&mut ben.events, |event| matches!(event, Event::Progress(_, done) if done > 0).then_some(())).await;
+    ben.handle.tell(Command::HangUp(ann.id));
+    ben.transfer(|flow| *flow == Flow::Waiting).await;
+    ann.standing(Standing::Away(None)).await;
+    connect(&mut ann, &mut ben).await;
+    ben.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
+    assert!(fs::read(ben.downloads().join("film.bin")).unwrap() == film);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the server, see TINCAN_SERVER"]
+async fn a_username_is_enough_to_connect() {
+    let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
+    let unique =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000_000;
+    let (hers, theirs) = (format!("test_ann{unique}"), format!("test_ben{unique}"));
+    let named = |event| match event {
+        Event::Saved(saved) => saved.username,
+        _ => None,
+    };
+    let enter =
+        |account, name: &str, password: &str| Command::Enter { account, name: name.into(), password: password.into() };
+    let refused = |event| matches!(event, Event::Refused(_)).then_some(());
+    ann.handle.tell(enter(Account::New, &hers, "biscuits in a tin"));
+    assert_eq!(wait(&mut ann.events, named).await, hers);
+    ben.handle.tell(enter(Account::New, &hers, "thread and needle"));
+    wait(&mut ben.events, refused).await;
+    ben.handle.tell(enter(Account::Mine, &hers, "thread and needle"));
+    wait(&mut ben.events, refused).await;
+    ben.handle.tell(enter(Account::Mine, &hers, "biscuits in a tin"));
+    assert_eq!(wait(&mut ben.events, named).await, hers);
+    ann.handle.tell(Command::Password("a much better one".into()));
+    wait(&mut ann.events, |event| matches!(event, Event::Renewed).then_some(())).await;
+    let left = |event| matches!(event, Event::Saved(saved) if saved.username.is_none()).then_some(());
+    wait(&mut ben.events, left).await;
+    ben.handle.tell(enter(Account::New, &theirs, "thread and needle"));
+    assert_eq!(wait(&mut ben.events, named).await, theirs);
+
+    ann.handle.tell(Command::Find("test_nobody_at_all".into()));
+    wait(&mut ann.events, |event| matches!(event, Event::Sought { exists: false, .. }).then_some(())).await;
+    ann.handle.tell(Command::Find(theirs.clone()));
+    ben.standing(Standing::Asking).await;
+    ben.handle.tell(Command::Admit(ann.id, true));
+    ben.standing(Standing::Open).await;
+    let known = |event| match event {
+        Event::Known { id, username, changed } => Some((id, username, changed)),
+        _ => None,
+    };
+    assert_eq!(wait(&mut ann.events, known).await, (ben.id, theirs, false));
+    ann.standing(Standing::Open).await;
 }

@@ -1,23 +1,30 @@
 use crate::{
+    desk::Note,
     saved::Saved,
     wire::{self, ALPN, Message},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::StreamExt;
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, Watcher,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr, Watcher,
     address_lookup::{AddressLookup, EndpointData, Error as LookupError, Item as Found},
-    endpoint::{BindOpts, Builder, Connection, Incoming, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
+    endpoint::{
+        BindOpts, Builder, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream, SendStream, VarInt,
+        presets,
+    },
 };
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::boxed::BoxStream;
 use std::{
+    collections::HashSet,
     net::{Ipv4Addr, Ipv6Addr},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{sync::mpsc, task::JoinSet, time::timeout};
 
 const PATIENCE: Duration = Duration::from_secs(20);
+const PUNCH: Duration = Duration::from_secs(15);
 const SILENCE: Duration = Duration::from_secs(15);
 const WINDOW: u32 = 16 * 1024 * 1024;
 
@@ -30,7 +37,10 @@ pub struct Opened {
     pub mine: bool,
 }
 
+pub type Welcome = Arc<Mutex<HashSet<EndpointId>>>;
+
 pub enum Heard {
+    Desk(Note),
     Addr(EndpointAddr),
     Near(EndpointId, String, EndpointAddr),
     Far(EndpointId),
@@ -61,13 +71,10 @@ impl AddressLookup for Shout {
 }
 
 impl Net {
-    pub async fn open(key: SecretKey, saved: &Saved, heard: mpsc::Sender<Heard>) -> Result<Self> {
+    pub async fn open(key: SecretKey, saved: &Saved, welcome: Welcome, heard: mpsc::Sender<Heard>) -> Result<Self> {
+        let relays = if saved.online { RelayMode::Default } else { RelayMode::Disabled };
         let builder = || {
-            let builder = if saved.introductions {
-                Endpoint::builder(presets::N0)
-            } else {
-                Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
-            };
+            let builder = Endpoint::builder(presets::Minimal).relay_mode(relays.clone());
             builder.secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).transport_config(transport())
         };
         let same = |builder: Builder| -> Result<Builder> {
@@ -83,8 +90,8 @@ impl Net {
 
         let mut tasks = JoinSet::new();
         tasks.spawn(watch(endpoint.clone(), heard.clone()));
-        tasks.spawn(listen(endpoint.clone(), saved.name.clone(), heard.clone()));
-        match MdnsAddressLookup::builder().service_name("tincan").build(endpoint.id()) {
+        tasks.spawn(listen(endpoint.clone(), saved.name.clone(), welcome, heard.clone()));
+        match MdnsAddressLookup::builder().advertise(!saved.hidden).service_name("tincan").build(endpoint.id()) {
             Ok(mdns) => {
                 endpoint.address_lookup()?.add(Shout { mdns: mdns.clone(), name: saved.name.clone() });
                 tasks.spawn(look_around(mdns, heard));
@@ -139,10 +146,16 @@ async fn look_around(mdns: MdnsAddressLookup, heard: mpsc::Sender<Heard>) {
     }
 }
 
-async fn listen(endpoint: Endpoint, name: String, heard: mpsc::Sender<Heard>) {
+async fn listen(endpoint: Endpoint, name: String, welcome: Welcome, heard: mpsc::Sender<Heard>) {
     let mut answering = JoinSet::new();
     while let Some(incoming) = endpoint.accept().await {
         while answering.try_join_next().is_some() {}
+        if let IncomingAddr::Relay { endpoint_id, .. } = incoming.remote_addr()
+            && !welcome.lock().unwrap().contains(&endpoint_id)
+        {
+            incoming.ignore();
+            continue;
+        }
         if answering.len() >= 32 {
             incoming.refuse();
             continue;
@@ -168,7 +181,9 @@ async fn answer(incoming: Incoming, hello: Message) -> Result<Opened> {
     Ok(Opened { conn, send, recv, name, addr, mine: false })
 }
 
-pub async fn call(endpoint: Endpoint, addr: EndpointAddr, name: String) -> Result<Opened> {
+pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String) -> Result<Opened> {
+    let relays = RelayMode::Default.relay_map();
+    addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(url) if !relays.contains(url)));
     let calling = async {
         let conn = endpoint.connect(addr, ALPN).await?;
         direct(&conn).await?;
@@ -187,6 +202,10 @@ async fn greeting(conn: &Connection, recv: &mut RecvStream) -> Result<(String, E
 }
 
 async fn direct(conn: &Connection) -> Result<()> {
+    timeout(PUNCH, find_direct(conn)).await.context("The two networks do not allow a direct connection.")?
+}
+
+async fn find_direct(conn: &Connection) -> Result<()> {
     let mut paths = conn.paths_stream();
     while let Some(paths) = paths.next().await {
         if paths.iter().any(|path| path.is_selected() && path.is_ip()) {

@@ -84,15 +84,7 @@ impl Root {
         let colors = palette(cx);
         let shrink = icon_button("shrink", "minimize", "Back to the window", cx)
             .on_click(cx.listener(|root, _, window, cx| root.fill(false, window, cx)));
-        let controls = div()
-            .flex()
-            .gap(px(6.))
-            .p(px(8.))
-            .rounded(px(18.))
-            .bg(colors.paper)
-            .shadow_lg()
-            .child(self.call_controls(place, cx))
-            .child(shrink);
+        let controls = felt(18., cx).flex().gap(px(6.)).p(px(10.)).child(self.call_controls(place, cx)).child(shrink);
         let bottom = div()
             .absolute()
             .bottom(px(24.) + edges(window).bottom)

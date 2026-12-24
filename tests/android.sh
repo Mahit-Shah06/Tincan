@@ -52,17 +52,33 @@ head -c 20000000 /dev/urandom >"$work/Village film.mkv"
 adb install "$apk"
 adb shell pm grant "$app" android.permission.POST_NOTIFICATIONS
 adb shell settings put secure immersive_mode_confirmations confirmed
+adb shell settings put global hide_error_dialogs 1
 adb shell cmd uimode night no
 sleep 20
 adb logcat -c
 adb shell am start -W -n "$app/dev.gpui.mobile.GpuiActivity"
 sleep 15
 shoot 01-home
+press "Username"
+sleep 2
+shoot 01-keyboard
+adb shell input keyevent BACK
+sleep 2
+press "Only use this network"
+shoot 01-home-alone
 link=$(grep "^link " "$out/peer.log" | tail -1 | cut -d' ' -f2)
-press "Paste a link from someone"
+press "Username or link"
+sleep 2
 shoot 02-keyboard
 grep -oE '(text|content-desc)="[^"]+"' "$out/view.xml"
-adb shell input text "$link"
+fold -w 8 <<<"$link" | while read -r part; do
+    adb shell input text "$part" </dev/null
+    sleep 1
+done
+sleep 2
+adb shell uiautomator dump /sdcard/view.xml >/dev/null 2>&1
+echo "Typed $link"
+adb shell cat /sdcard/view.xml | grep -o 'text="tincan:[^"]*"'
 sleep 6
 shoot 03-connected
 press "Save"

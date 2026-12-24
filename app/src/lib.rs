@@ -2,13 +2,14 @@
 mod android;
 mod app;
 mod assets;
-mod can;
 mod cord;
 mod input;
+mod linen;
 mod people;
 mod screen;
 mod sheet;
 mod shelf;
+mod stitch;
 mod talk;
 mod theme;
 mod ui;

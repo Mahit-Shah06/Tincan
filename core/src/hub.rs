@@ -1,9 +1,10 @@
 use crate::{
-    files::{self, Item},
+    desk::{self, Ask, Note, Whom, is_password, is_username},
+    files::{self, End, Intake, Item},
     link::Link,
-    node::{self, Heard, Net, Opened},
+    node::{self, Heard, Net, Opened, Welcome},
     saved::{self, Friend, Group, MOST_MEMBERS, Saved},
-    screen::{self, SCREEN, Share, View},
+    screen::{self, SCREEN, Share, Source, View, What},
     voice::{Mixer, Sound},
     wire::{self, FILES, LONGEST_TEXT, Message, Room},
 };
@@ -11,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use futures::channel::mpsc as outward;
 use iroh::{
-    EndpointAddr, EndpointId, SecretKey,
+    EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
     endpoint::{Connection, RecvStream, SendStream, VarInt},
 };
 use std::{
@@ -21,12 +22,12 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{mpsc, oneshot},
     task::AbortHandle,
-    time::{MissedTickBehavior, interval},
+    time::{MissedTickBehavior, interval, timeout},
 };
 
 const MOST_NAMES: usize = 100;
@@ -34,6 +35,8 @@ const MOST_OFFERS: usize = 32;
 const MOST_ASKING: usize = 8;
 const AGAIN: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(100);
+const RINGS_FOR: Duration = Duration::from_secs(120);
+const RELAY_WITHIN: Duration = Duration::from_secs(8);
 const BEAT: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +64,8 @@ pub struct TransferKey {
 pub enum Flow {
     Offered,
     Going,
+    Paused,
+    Waiting,
     Kept(Vec<PathBuf>),
     Declined,
     Stopped(String),
@@ -83,10 +88,28 @@ pub struct Nearby {
     pub name: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Reach {
+    #[default]
+    Off,
+    Trying,
+    Online,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Account {
+    New,
+    Mine,
+}
+
 pub enum Command {
     Rename(String),
-    Introductions(bool),
+    Online(bool),
+    Hide(bool),
+    Enter { account: Account, name: String, password: String },
+    Password(String),
+    LogOut,
+    Find(String),
     Downloads(PathBuf),
     Follow(Link),
     Meet(EndpointId),
@@ -98,6 +121,8 @@ pub enum Command {
     Send(Place, Vec<PathBuf>),
     Take(TransferKey, bool),
     Stop(TransferKey),
+    Pause(TransferKey),
+    Resume(TransferKey),
     Gather(String, Vec<EndpointId>),
     Add(u64, EndpointId),
     Join(u64, bool),
@@ -105,7 +130,8 @@ pub enum Command {
     Call(Place),
     EndCall(Place),
     Mute(bool),
-    Share(bool),
+    Sources,
+    Share(Option<What>),
     Quit(oneshot::Sender<()>),
 }
 
@@ -114,6 +140,11 @@ pub enum Event {
     Ready(EndpointId, Saved),
     Saved(Saved),
     Link(Link),
+    Reach(Reach),
+    Refused(String),
+    Renewed,
+    Sought { name: String, exists: bool },
+    Known { id: EndpointId, username: String, changed: bool },
     Nearby(Vec<Nearby>),
     Person { id: EndpointId, name: String, standing: Standing },
     WantsFriend(EndpointId),
@@ -123,7 +154,8 @@ pub enum Event {
     Invited { group: Group, by: EndpointId },
     Call { place: Place, people: Vec<EndpointId>, mine: bool },
     Levels(Vec<(EndpointId, f32)>),
-    Sharing(bool),
+    Sources(Vec<Source>),
+    Sharing(Option<What>),
     Screen(EndpointId, Option<View>),
     Drawn(EndpointId),
     Problem(String),
@@ -180,13 +212,30 @@ struct Job {
     done: Arc<AtomicU64>,
     told: u64,
     items: Arc<Vec<Item>>,
+    intake: Option<Intake>,
     task: Option<AbortHandle>,
+    run: u32,
+}
+
+impl Job {
+    fn halt(&mut self, flow: Flow) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.run += 1;
+        self.transfer.flow = flow;
+    }
 }
 
 struct Call {
     place: Place,
     sound: Sound,
-    share: Option<Share>,
+    share: Option<(Share, What)>,
+}
+
+struct Desk {
+    asks: mpsc::UnboundedSender<Ask>,
+    task: AbortHandle,
 }
 
 enum News {
@@ -195,8 +244,11 @@ enum News {
     Stream(EndpointId, u8, u64, RecvStream),
     Closed(EndpointId, usize, String),
     Gathered(Place, Result<Vec<Item>>),
-    Sent(TransferKey, Result<()>),
+    Sent(TransferKey, u32, Result<End>),
+    Taken(TransferKey, u32, End),
     Received(TransferKey, Result<Vec<PathBuf>>),
+    Answering(EndpointId, Option<RelayUrl>),
+    Proven(Result<Ask>),
     Trouble(String),
     ShareEnded(Result<()>),
 }
@@ -210,7 +262,15 @@ struct Hub {
     heard: mpsc::Sender<Heard>,
     news: mpsc::Sender<News>,
     peers: HashMap<EndpointId, Peer>,
-    calling: HashSet<EndpointId>,
+    calling: HashMap<EndpointId, AbortHandle>,
+    desk: Option<Desk>,
+    reach: Reach,
+    welcome: Welcome,
+    knocks: HashMap<EndpointId, String>,
+    let_in: HashSet<EndpointId>,
+    sought: HashMap<Whom, (Instant, bool)>,
+    entering: Option<Ask>,
+    usernames: HashMap<EndpointId, String>,
     refused: HashSet<EndpointId>,
     nearby: HashMap<EndpointId, (String, EndpointAddr)>,
     invites: HashMap<u64, Group>,
@@ -230,7 +290,8 @@ async fn run(
 ) -> Result<()> {
     let (heard, mut hears) = mpsc::channel(256);
     let (news, mut arrives) = mpsc::channel(256);
-    let net = Net::open(key.clone(), &saved, heard.clone()).await?;
+    let welcome = Welcome::default();
+    let net = Net::open(key.clone(), &saved, welcome.clone(), heard.clone()).await?;
     let mut hub = Hub {
         folder,
         key,
@@ -240,7 +301,15 @@ async fn run(
         heard,
         news,
         peers: HashMap::new(),
-        calling: HashSet::new(),
+        calling: HashMap::new(),
+        desk: None,
+        reach: Reach::Off,
+        welcome,
+        knocks: HashMap::new(),
+        let_in: HashSet::new(),
+        sought: HashMap::new(),
+        entering: None,
+        usernames: HashMap::new(),
         refused: HashSet::new(),
         nearby: HashMap::new(),
         invites: HashMap::new(),
@@ -253,6 +322,7 @@ async fn run(
     hub.keep_port();
     hub.keep();
     hub.tell(Event::Ready(hub.me(), hub.saved.clone()));
+    hub.visit_desk();
     let mut tick = interval(TICK);
     let mut again = interval(AGAIN);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -300,6 +370,8 @@ impl Hub {
     }
 
     fn keep(&self) {
+        let known = self.saved.known().map(Friend::id).chain(self.let_in.iter().copied());
+        *self.welcome.lock().unwrap() = known.collect();
         if let Err(error) = self.saved.write(&self.folder) {
             self.problem(format!("Your friends and settings could not be saved: {error:#}"));
         }
@@ -321,11 +393,173 @@ impl Hub {
         self.nearby.clear();
         self.tell(Event::Nearby(Vec::new()));
         self.net.endpoint.close().await;
-        self.net = Net::open(self.key.clone(), &self.saved, self.heard.clone()).await?;
+        self.net = Net::open(self.key.clone(), &self.saved, self.welcome.clone(), self.heard.clone()).await?;
         self.keep_port();
         self.keep_and_tell();
+        self.visit_desk();
         self.call_known();
         Ok(())
+    }
+
+    fn visit_desk(&mut self) {
+        if let Some(desk) = self.desk.take() {
+            desk.task.abort();
+        }
+        if !self.saved.online {
+            return self.reached(Reach::Off);
+        }
+        let (asks, asked) = mpsc::unbounded_channel();
+        let task = tokio::spawn(desk::stay(self.key.clone(), asked, self.heard.clone())).abort_handle();
+        self.desk = Some(Desk { asks, task });
+        self.reached(Reach::Trying);
+    }
+
+    fn reached(&mut self, reach: Reach) {
+        self.reach = reach;
+        self.tell(Event::Reach(reach));
+    }
+
+    fn ask(&self, ask: Ask) {
+        if let Some(desk) = self.desk.as_ref().filter(|_| self.reach == Reach::Online) {
+            desk.asks.send(ask).ok();
+        }
+    }
+
+    fn knock(&mut self, to: Whom, loud: bool) {
+        self.sought.retain(|_, (since, _)| since.elapsed() < RINGS_FOR);
+        if self.reach == Reach::Online {
+            self.sought.insert(to.clone(), (Instant::now(), loud));
+            self.ask(Ask::Knock { to });
+        }
+    }
+
+    fn knock_on_friends(&mut self) {
+        let me = self.me();
+        let away = |id: &EndpointId| *id != me && !self.peers.contains_key(id);
+        let away: HashSet<_> = self.saved.known().map(Friend::id).filter(away).collect();
+        away.into_iter().for_each(|id| self.knock(Whom::Key(id), false));
+    }
+
+    fn noted(&mut self, note: Note) {
+        match note {
+            Note::In { name } => {
+                self.reached(Reach::Online);
+                if name != self.saved.username {
+                    self.saved.username = name;
+                    self.keep_and_tell();
+                }
+                if let Some(ask) = self.entering.take() {
+                    self.ask(ask);
+                }
+                self.knock_on_friends();
+            }
+            Note::Welcome { name } => {
+                self.saved.username = Some(name);
+                self.saved.greeted = true;
+                self.keep_and_tell();
+            }
+            Note::Taken { name } => {
+                self.refuse(format!("@{name} is taken. Try another one, or log in if it is yours."))
+            }
+            Note::Wrong => self.refuse("That username and password do not go together."),
+            Note::Locked => self.refuse("That was tried too often. Wait an hour and try again."),
+            Note::Renewed => self.tell(Event::Renewed),
+            Note::Knocked { to: Whom::Name(name) } => self.tell(Event::Sought { name, exists: true }),
+            Note::Nobody { to } => {
+                self.sought.remove(&to);
+                if let Whom::Name(name) = to {
+                    self.tell(Event::Sought { name, exists: false });
+                }
+            }
+            Note::Knock { key, name } => self.knocked(key, name),
+            Note::Answered { key, name, relay } => self.answered(key, name, relay),
+            Note::Slower => self.problem("That was a lot at once. Wait a minute and try again."),
+            Note::Shut => {
+                self.reached(Reach::Trying);
+                if self.entering.take().is_some() {
+                    self.refuse("The server cannot be reached. Check your internet and try again.");
+                }
+            }
+            Note::Knocked { .. } | Note::Now { .. } => {}
+        }
+    }
+
+    fn refuse(&self, why: impl Into<String>) {
+        self.tell(Event::Refused(why.into()));
+    }
+
+    fn prove(&self, name: String, password: String, ask: impl FnOnce(String, String) -> Ask + Send + 'static) {
+        let news = self.news.clone();
+        tokio::task::spawn_blocking(move || {
+            let proven = desk::proof(&name, &password).map(|proof| ask(name, proof));
+            news.blocking_send(News::Proven(proven)).ok();
+        });
+    }
+
+    fn knocked(&mut self, id: EndpointId, username: Option<String>) {
+        if id == self.me() || self.refused.contains(&id) {
+            return;
+        }
+        let username = username.filter(|name| is_username(name));
+        if self.saved.knows(id) {
+            self.learn_username(id, username);
+            return self.let_in(id);
+        }
+        if self.let_in.contains(&id) {
+            return self.let_in(id);
+        }
+        let Some(username) = username else { return };
+        if self.peers.contains_key(&id) || self.knocks.contains_key(&id) || self.knocks.len() >= MOST_ASKING {
+            return;
+        }
+        self.knocks.insert(id, username.clone());
+        self.learn_username(id, Some(username.clone()));
+        self.tell(Event::Person { id, name: username, standing: Standing::Asking });
+    }
+
+    fn let_in(&mut self, id: EndpointId) {
+        self.let_in.insert(id);
+        self.keep();
+        let (endpoint, news) = (self.net.endpoint.clone(), self.news.clone());
+        tokio::spawn(async move {
+            timeout(RELAY_WITHIN, endpoint.online()).await.ok();
+            let relay = endpoint.addr().relay_urls().next().cloned();
+            news.send(News::Answering(id, relay)).await.ok();
+        });
+    }
+
+    fn answered(&mut self, id: EndpointId, username: Option<String>, relay: RelayUrl) {
+        let username = username.filter(|name| is_username(name));
+        let by_name = username.clone().and_then(|name| self.sought.remove(&Whom::Name(name)));
+        let by_key = self.sought.remove(&Whom::Key(id));
+        let asked = by_name.or(by_key).filter(|(since, _)| since.elapsed() < RINGS_FOR);
+        let Some((_, loud)) = asked else { return };
+        if id == self.me() || !RelayMode::Default.relay_map().contains(&relay) {
+            return;
+        }
+        self.learn_username(id, username.clone());
+        self.refused.remove(&id);
+        if let Some(earlier) = self.calling.remove(&id) {
+            earlier.abort();
+        }
+        let known = self.whereabouts(id);
+        let name = known.as_ref().map(|(name, _)| name.clone()).or(username).unwrap_or_default();
+        let addr = known.map_or(EndpointAddr::new(id), |(_, addr)| addr);
+        self.call(addr.with_relay_url(relay), name, loud);
+    }
+
+    fn learn_username(&mut self, id: EndpointId, username: Option<String>) {
+        let Some(username) = username else { return };
+        self.usernames.insert(id, username.clone());
+        let noted = self.saved.usernames.get(&id) == Some(&username);
+        let mut others = self.saved.usernames.iter().filter(|(other, name)| **other != id && **name == username);
+        let changed = !noted && others.any(|(other, _)| self.saved.knows(*other));
+        if !changed && !noted && self.saved.knows(id) {
+            self.saved.usernames.retain(|_, name| *name != username);
+            self.saved.usernames.insert(id, username.clone());
+            self.keep_and_tell();
+        }
+        self.tell(Event::Known { id, username, changed });
     }
 
     async fn obey(&mut self, command: Command) -> Result<()> {
@@ -334,10 +568,48 @@ impl Hub {
                 self.saved.name = wire::tidy(&name);
                 return self.reopen().await;
             }
-            Command::Introductions(on) => {
-                self.saved.introductions = on;
+            Command::Online(on) => {
+                self.saved.greeted = true;
+                if on != self.saved.online {
+                    self.saved.online = on;
+                    return self.reopen().await;
+                }
+                self.keep_and_tell();
+            }
+            Command::Hide(hidden) => {
+                self.saved.hidden = hidden;
                 return self.reopen().await;
             }
+            Command::Enter { name, .. } if !is_username(&name) => {
+                self.refuse("A username has 3 to 20 letters, digits or _, and starts with a letter.");
+            }
+            Command::Enter { password, .. } | Command::Password(password) if !is_password(&password) => {
+                self.refuse("A password has at least 10 characters.");
+            }
+            Command::Enter { account, name, password } => {
+                self.prove(name, password, move |name, proof| match account {
+                    Account::New => Ask::Join { name, proof },
+                    Account::Mine => Ask::Enter { name, proof },
+                });
+                if !self.saved.online {
+                    self.saved.online = true;
+                    return self.reopen().await;
+                }
+            }
+            Command::Password(password) => match self.saved.username.clone().filter(|_| self.reach == Reach::Online) {
+                Some(name) => self.prove(name, password, |_, proof| Ask::Renew { proof }),
+                None => self.refuse("Get online first, then change your password."),
+            },
+            Command::LogOut if self.reach == Reach::Online => self.ask(Ask::Leave),
+            Command::LogOut => self.problem("Get online first, then log out."),
+            Command::Find(name) if self.reach != Reach::Online || !is_username(&name) => {
+                self.problem(match self.reach {
+                    Reach::Off => "Finding a username needs the internet. Switch it on in the settings.",
+                    Reach::Trying => "Tincan is still trying to get online. Try again in a moment.",
+                    Reach::Online => "Usernames have 3 to 20 small letters, digits or _.",
+                });
+            }
+            Command::Find(name) => self.knock(Whom::Name(name), true),
             Command::Downloads(folder) => {
                 self.saved.downloads = folder;
                 self.keep_and_tell();
@@ -345,18 +617,30 @@ impl Hub {
             Command::Follow(link) if link.addr.id == self.me() => self.problem("This is your own link."),
             Command::Follow(link) => {
                 self.refused.remove(&link.addr.id);
+                self.knock(Whom::Key(link.addr.id), true);
                 self.call(link.addr, link.name, true);
             }
             Command::Meet(id) => {
                 self.refused.remove(&id);
+                self.knock(Whom::Key(id), true);
                 match self.whereabouts(id) {
                     Some((name, addr)) => self.call(addr, name, true),
                     None => self.problem("They are not here any more."),
                 }
             }
-            Command::Admit(id, true) => self.admit(id),
+            Command::Admit(id, true) => {
+                if let Some(name) = self.knocks.remove(&id) {
+                    self.tell(Event::Person { id, name, standing: Standing::Calling });
+                    self.let_in(id);
+                }
+                self.admit(id);
+            }
             Command::Admit(id, false) => {
                 self.refused.insert(id);
+                self.let_in.remove(&id);
+                if let Some(name) = self.knocks.remove(&id) {
+                    self.tell(Event::Person { id, name, standing: Standing::Away(None) });
+                }
                 self.say(id, Message::Decline);
                 self.lose(id, None);
             }
@@ -370,6 +654,10 @@ impl Hub {
             Command::Unfriend(id) => {
                 self.saved.friends.retain(|friend| friend.id() != id);
                 self.refused.insert(id);
+                self.let_in.remove(&id);
+                if !self.saved.knows(id) {
+                    self.saved.usernames.remove(&id);
+                }
                 self.lose(id, None);
                 self.keep_and_tell();
             }
@@ -386,6 +674,15 @@ impl Hub {
                 self.say(key.peer, Message::Stop { id: key.id });
                 self.finish(key, Flow::Stopped("You stopped it.".into()));
             }
+            Command::Pause(key) => {
+                if self.halt(key, Flow::Paused) {
+                    self.say(key.peer, Message::Pause { id: key.id });
+                }
+            }
+            Command::Resume(key) if self.present(Place::Peer(key.peer)).is_empty() => {
+                self.problem("They are not connected. It goes on by itself when they are back.");
+            }
+            Command::Resume(key) => self.resume(key),
             Command::Gather(name, ids) => self.gather(name, ids),
             Command::Add(id, person) => self.add(id, person),
             Command::Join(id, yes) => {
@@ -409,7 +706,11 @@ impl Hub {
                     call.sound.mute(muted);
                 }
             }
-            Command::Share(on) => self.share(on),
+            Command::Sources => {
+                let events = self.events.clone();
+                tokio::task::spawn_blocking(move || events.unbounded_send(Event::Sources(screen::sources())).ok());
+            }
+            Command::Share(what) => self.share(what),
             Command::Quit(_) => {}
         }
         Ok(())
@@ -445,17 +746,18 @@ impl Hub {
         if loud {
             self.tell(Event::Person { id, name, standing: Standing::Calling });
         }
-        if !self.calling.insert(id) {
+        if self.calling.contains_key(&id) {
             return;
         }
         let calling = node::call(self.net.endpoint.clone(), addr, self.saved.name.clone());
         let (heard, news) = (self.heard.clone(), self.news.clone());
-        tokio::spawn(async move {
+        let calling = tokio::spawn(async move {
             match calling.await {
                 Ok(opened) => drop(heard.send(Heard::Opened(Box::new(opened))).await),
                 Err(error) => drop(news.send(News::Failed(id, loud, format!("{error:#}"))).await),
             }
         });
+        self.calling.insert(id, calling.abort_handle());
     }
 
     fn hear(&mut self, heard: Heard) {
@@ -475,6 +777,7 @@ impl Hub {
                 self.tell_nearby();
             }
             Heard::Opened(opened) => self.opened(*opened),
+            Heard::Desk(note) => self.noted(note),
         }
     }
 
@@ -488,13 +791,13 @@ impl Hub {
     fn opened(&mut self, opened: Opened) {
         let Opened { conn, send, recv, name, addr, mine } = opened;
         let id = conn.remote_id();
-        let called = self.calling.contains(&id);
+        let called = self.calling.contains_key(&id);
         if mine {
             self.calling.remove(&id);
         }
         let asking = self.peers.values().filter(|peer| !peer.open && !peer.mine).count();
         let met = self.peers.get(&id).is_some_and(|old| old.mine || old.open);
-        let expected = self.saved.knows(id) || called || met;
+        let expected = self.saved.knows(id) || self.let_in.contains(&id) || called || met;
         let invited = self.invites.values().any(|group| group.has(id)) && !self.peers.contains_key(&id);
         if !mine && !expected && (self.refused.contains(&id) || asking >= MOST_ASKING || invited) {
             return conn.close(VarInt::from_u32(2), b"not now");
@@ -542,7 +845,12 @@ impl Hub {
             self.saved.refresh(&name, &addr);
             self.keep_and_tell();
         }
+        self.knocks.remove(&id);
         self.tell(Event::Person { id, name, standing: Standing::Open });
+        let waiting = self.jobs.iter().filter(|(key, job)| key.peer == id && job.transfer.flow == Flow::Waiting);
+        for key in waiting.map(|(key, _)| *key).collect::<Vec<_>>() {
+            self.resume(key);
+        }
         if let Some(place) =
             self.call.as_ref().map(|call| call.place).filter(|place| self.present(*place).contains(&id))
         {
@@ -559,7 +867,11 @@ impl Hub {
         });
         let keys: Vec<_> = self.jobs.keys().filter(|key| key.peer == id).copied().collect();
         for key in keys {
-            self.finish(key, Flow::Stopped(format!("{} is no longer connected.", peer.name)));
+            match self.jobs[&key].transfer.flow {
+                Flow::Going | Flow::Waiting => drop(self.halt(key, Flow::Waiting)),
+                Flow::Paused => {}
+                _ => self.finish(key, Flow::Stopped(format!("{} is no longer connected.", peer.name))),
+            }
         }
         self.tell(Event::Person { id, name: peer.name, standing: Standing::Away(why) });
         for place in self.calls.keys().copied().collect::<Vec<_>>() {
@@ -632,13 +944,30 @@ impl Hub {
                 Ok(items) => self.offer(place, items),
                 Err(error) => self.problem(format!("Nothing was sent. {error:#}")),
             },
-            News::Sent(key, Err(error)) => self.finish(key, Flow::Stopped(format!("{error:#}"))),
-            News::Sent(_, Ok(())) => {}
+            News::Sent(key, run, _) | News::Taken(key, run, _) if !self.is_run(key, run) => {}
+            News::Sent(key, _, Err(error)) => {
+                self.say(key.peer, Message::Stop { id: key.id });
+                self.finish(key, Flow::Stopped(format!("{error:#}")));
+            }
+            News::Sent(key, _, Ok(End::Cut)) | News::Taken(key, _, End::Cut) => {
+                self.halt(key, Flow::Waiting);
+            }
+            News::Sent(_, _, Ok(End::Whole)) => {}
+            News::Taken(key, _, End::Whole) => {
+                if let Some(job) = self.jobs.get_mut(&key) {
+                    job.intake = None;
+                }
+            }
+            News::Answering(id, Some(relay)) => self.ask(Ask::Answer { to: id, relay }),
+            News::Answering(_, None) => log::warn!("no meeting point is reached"),
+            News::Proven(Ok(ask)) if self.reach == Reach::Online => self.ask(ask),
+            News::Proven(Ok(ask)) => self.entering = Some(ask),
+            News::Proven(Err(error)) => self.refuse(format!("Your password could not be used: {error:#}")),
             News::Trouble(text) => self.problem(text),
             News::ShareEnded(ended) => {
                 if let Err(error) = ended {
                     self.problem(format!("Your screen is not shared. {error:#}"));
-                    self.share(false);
+                    self.share(None);
                 }
             }
             News::Received(key, Ok(paths)) => {
@@ -681,7 +1010,7 @@ impl Hub {
                 let Some(place) = place else {
                     return self.say(id, Message::Answer { id: transfer, yes: false });
                 };
-                let names = names.iter().take(MOST_NAMES).map(|name| name.chars().take(200).collect()).collect();
+                let names = names.iter().take(MOST_NAMES).map(|name| wire::plain(name, 200)).collect();
                 self.begin(
                     Transfer { key, place, mine: false, names, files, bytes, flow: Flow::Offered },
                     Arc::default(),
@@ -689,10 +1018,30 @@ impl Hub {
             }
             Message::Answer { id: transfer, yes } => {
                 let key = TransferKey { peer: id, id: transfer };
-                if yes { self.start_sending(key) } else { self.finish(key, Flow::Declined) }
+                match self.jobs.get(&key) {
+                    Some(job) if !job.transfer.mine || job.transfer.flow != Flow::Offered => {}
+                    _ if yes => self.start_sending(key, 0),
+                    _ => self.finish(key, Flow::Declined),
+                }
             }
             Message::Stop { id: transfer } => {
                 self.finish(TransferKey { peer: id, id: transfer }, Flow::Stopped("The other side stopped it.".into()));
+            }
+            Message::Pause { id: transfer } => {
+                let key = TransferKey { peer: id, id: transfer };
+                self.halt(key, Flow::Paused);
+            }
+            Message::Resume { id: transfer, from } => {
+                let key = TransferKey { peer: id, id: transfer };
+                let Some(job) = self.jobs.get(&key) else { return self.say(id, Message::Stop { id: transfer }) };
+                let halted = matches!(job.transfer.flow, Flow::Paused | Flow::Waiting);
+                match from {
+                    Some(from) if job.transfer.mine && (halted || job.transfer.flow == Flow::Going) => {
+                        self.start_sending(key, from);
+                    }
+                    None if !job.transfer.mine && halted => self.resume(key),
+                    _ => {}
+                }
             }
             Message::Kept { id: transfer } => {
                 let key = TransferKey { peer: id, id: transfer };
@@ -707,7 +1056,7 @@ impl Hub {
             }
             Message::Seen => {
                 if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
-                    share.seen_by(id);
+                    share.0.seen_by(id);
                 }
             }
             Message::Left { group } => {
@@ -736,6 +1085,9 @@ impl Hub {
         let friend = Friend { name: peer.name.clone(), addr: peer.addr.clone() };
         if self.saved.friend(id).is_none() {
             self.saved.friends.push(friend);
+            if let Some(username) = self.usernames.get(&id) {
+                self.saved.usernames.insert(id, username.clone());
+            }
             self.keep_and_tell();
         }
         true
@@ -866,28 +1218,31 @@ impl Hub {
         let with = with.iter().filter_map(|id| Some((*id, self.peers.get(id)?.conn.clone())));
         let with: Vec<_> = with.collect();
         if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
-            share.show_to(&with);
+            share.0.show_to(&with);
         }
         *self.listeners.lock().unwrap() = with.into_iter().map(|(_, conn)| conn).collect();
         self.tell(Event::Call { place, people, mine: ours == Some(place) });
     }
 
-    fn share(&mut self, on: bool) {
+    fn share(&mut self, what: Option<What>) {
         let Some(call) = &mut self.call else { return };
-        if on == call.share.is_some() {
-            return;
-        }
         let place = call.place;
-        if on {
-            let news = self.news.clone();
-            match Share::start(move |ended| drop(news.blocking_send(News::ShareEnded(ended)))) {
-                Ok(share) => call.share = Some(share),
-                Err(error) => return self.problem(format!("Your screen is not shared. {error:#}")),
+        match (what, &mut call.share) {
+            (None, None) => return,
+            (None, share) => *share = None,
+            (Some(what), Some((share, now))) => {
+                share.change(what);
+                *now = what;
             }
-        } else {
-            call.share = None;
+            (Some(what), share) => {
+                let news = self.news.clone();
+                match Share::start(what, move |ended| drop(news.blocking_send(News::ShareEnded(ended)))) {
+                    Ok(started) => *share = Some((started, what)),
+                    Err(error) => return self.problem(format!("Your screen is not shared. {error:#}")),
+                }
+            }
         }
-        self.tell(Event::Sharing(on));
+        self.tell(Event::Sharing(what));
         self.call_changed(place);
     }
 
@@ -944,7 +1299,10 @@ impl Hub {
 
     fn begin(&mut self, transfer: Transfer, items: Arc<Vec<Item>>) {
         self.tell(Event::Transfer(transfer.clone()));
-        self.jobs.insert(transfer.key, Job { transfer, done: Arc::default(), told: 0, items, task: None });
+        self.jobs.insert(
+            transfer.key,
+            Job { transfer, done: Arc::default(), told: 0, items, intake: None, task: None, run: 0 },
+        );
     }
 
     fn take(&mut self, key: TransferKey, yes: bool) {
@@ -953,8 +1311,14 @@ impl Hub {
             return;
         };
         if yes {
+            let (intake, writing) = files::intake(self.saved.downloads.clone(), job.transfer.files, job.transfer.bytes);
+            job.intake = Some(intake);
             job.transfer.flow = Flow::Going;
-            let transfer = job.transfer.clone();
+            let (transfer, news) = (job.transfer.clone(), self.news.clone());
+            tokio::spawn(async move {
+                let kept = writing.await.unwrap_or_else(|error| Err(error.into()));
+                news.send(News::Received(key, kept)).await.ok();
+            });
             self.tell(Event::Transfer(transfer));
         } else {
             self.finish(key, Flow::Declined);
@@ -962,36 +1326,62 @@ impl Hub {
         self.say(key.peer, Message::Answer { id: key.id, yes });
     }
 
-    fn start_sending(&mut self, key: TransferKey) {
+    fn start_sending(&mut self, key: TransferKey, from: u64) {
         let conn = self.peers.get(&key.peer).map(|peer| peer.conn.clone());
-        let job = self.jobs.get_mut(&key).filter(|job| job.transfer.mine && job.transfer.flow == Flow::Offered);
+        let job = self.jobs.get_mut(&key).filter(|job| job.transfer.mine);
         let (Some(conn), Some(job)) = (conn, job) else { return };
-        let (items, done, news) = (job.items.clone(), job.done.clone(), self.news.clone());
+        job.halt(Flow::Going);
+        job.done.store(from, Ordering::Relaxed);
+        let (items, done, news, run) = (job.items.clone(), job.done.clone(), self.news.clone(), job.run);
         let task = tokio::spawn(async move {
-            let sent = async { files::send(conn.open_uni().await?, key.id, items, done).await };
-            news.send(News::Sent(key, sent.await)).await.ok();
+            let sent = files::send(conn, key.id, items, from, done).await;
+            news.send(News::Sent(key, run, sent)).await.ok();
         });
         job.task = Some(task.abort_handle());
-        job.transfer.flow = Flow::Going;
         let transfer = job.transfer.clone();
         self.tell(Event::Transfer(transfer));
     }
 
     fn start_receiving(&mut self, key: TransferKey, mut stream: RecvStream) {
-        let job = self
-            .jobs
-            .get_mut(&key)
-            .filter(|job| !job.transfer.mine && job.transfer.flow == Flow::Going && job.task.is_none());
-        let Some(job) = job else {
+        let job = self.jobs.get_mut(&key).filter(|job| job.transfer.flow == Flow::Going && job.task.is_none());
+        let Some((job, intake)) = job.and_then(|job| job.intake.clone().map(|intake| (job, intake))) else {
             stream.stop(VarInt::from_u32(0)).ok();
             return;
         };
-        let receiving = files::receive(stream, self.saved.downloads.clone(), job.transfer.bytes, job.done.clone());
-        let news = self.news.clone();
+        let (done, news, run) = (job.done.clone(), self.news.clone(), job.run);
         let task = tokio::spawn(async move {
-            news.send(News::Received(key, receiving.await)).await.ok();
+            let end = files::receive(stream, intake, done).await;
+            news.send(News::Taken(key, run, end)).await.ok();
         });
         job.task = Some(task.abort_handle());
+    }
+
+    fn is_run(&self, key: TransferKey, run: u32) -> bool {
+        self.jobs.get(&key).is_some_and(|job| job.run == run)
+    }
+
+    fn halt(&mut self, key: TransferKey, flow: Flow) -> bool {
+        let moving = |job: &&mut Job| {
+            let begun = matches!(job.transfer.flow, Flow::Going | Flow::Waiting | Flow::Paused);
+            begun && job.transfer.flow != flow && (job.transfer.mine || job.intake.is_some())
+        };
+        let Some(job) = self.jobs.get_mut(&key).filter(moving) else { return false };
+        job.halt(flow.clone());
+        let transfer = job.transfer.clone();
+        self.tell(Event::Transfer(transfer));
+        true
+    }
+
+    fn resume(&mut self, key: TransferKey) {
+        let halted = |job: &&mut Job| matches!(job.transfer.flow, Flow::Paused | Flow::Waiting);
+        let Some(job) = self.jobs.get_mut(&key).filter(halted) else { return };
+        let Some(intake) = &job.intake else { return self.say(key.peer, Message::Resume { id: key.id, from: None }) };
+        let from = intake.taken.load(Ordering::Relaxed);
+        job.done.store(from, Ordering::Relaxed);
+        job.halt(Flow::Going);
+        let transfer = job.transfer.clone();
+        self.say(key.peer, Message::Resume { id: key.id, from: Some(from) });
+        self.tell(Event::Transfer(transfer));
     }
 
     fn finish(&mut self, key: TransferKey, flow: Flow) {

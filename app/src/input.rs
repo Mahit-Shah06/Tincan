@@ -8,6 +8,8 @@ use gpui::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+const DOT: &str = "•";
+
 actions!(
     text_field,
     [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit]
@@ -53,6 +55,7 @@ pub struct TextField {
     line: Option<ShapedLine>,
     bounds: Option<Bounds<Pixels>>,
     selecting: bool,
+    secret: bool,
 }
 
 impl EventEmitter<FieldEvent> for TextField {}
@@ -69,7 +72,27 @@ impl TextField {
             line: None,
             bounds: None,
             selecting: false,
+            secret: false,
         }
+    }
+
+    pub fn secret(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        Self { secret: true, ..Self::new(placeholder, cx) }
+    }
+
+    fn visible(&self) -> SharedString {
+        if self.secret { DOT.repeat(self.content.chars().count()).into() } else { self.content.clone() }
+    }
+
+    fn masked(&self, ix: usize) -> usize {
+        if self.secret { self.content[..ix].chars().count() * DOT.len() } else { ix }
+    }
+
+    fn unmasked(&self, ix: usize) -> usize {
+        if !self.secret {
+            return ix;
+        }
+        self.content.char_indices().nth(ix / DOT.len()).map_or(self.content.len(), |(ix, _)| ix)
     }
 
     pub fn text(&self) -> &str {
@@ -129,7 +152,7 @@ impl TextField {
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
         let (Some(bounds), Some(line)) = (&self.bounds, &self.line) else { return 0 };
-        if self.content.is_empty() { 0 } else { line.closest_index_for_x(position.x - bounds.left()) }
+        if self.content.is_empty() { 0 } else { self.unmasked(line.closest_index_for_x(position.x - bounds.left())) }
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
@@ -183,7 +206,7 @@ impl TextField {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() {
+        if !self.selection.is_empty() && !self.secret {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selection.clone()].to_string()));
         }
     }
@@ -337,8 +360,9 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.line.as_ref().filter(|line| line.text == self.content)?;
+        let line = self.line.as_ref().filter(|line| line.text == self.visible())?;
         let range = self.range_from_utf16(&range);
+        let range = self.masked(range.start)..self.masked(range.end);
         Some(Bounds::from_corners(
             point(bounds.left() + line.x_for_index(range.start), bounds.top()),
             point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
@@ -362,8 +386,8 @@ impl EntityInputHandler for TextField {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let at = self.bounds?.localize(&point)?;
-        let line = self.line.as_ref().filter(|line| line.text == self.content)?;
-        Some(self.offset_to_utf16(line.closest_index_for_x(at.x)))
+        let line = self.line.as_ref().filter(|line| line.text == self.visible())?;
+        Some(self.offset_to_utf16(self.unmasked(line.closest_index_for_x(at.x))))
     }
 }
 
@@ -415,7 +439,7 @@ impl Element for Line {
         let (text, color) = if field.content.is_empty() {
             (field.placeholder.clone(), colors.soft)
         } else {
-            (field.content.clone(), colors.ink)
+            (field.visible(), colors.ink)
         };
         let run = |len, underline| TextRun {
             len,
@@ -428,7 +452,8 @@ impl Element for Line {
         let composing = UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false };
         let mut runs = match &field.marked {
             Some(marked) => {
-                vec![run(marked.start, None), run(marked.len(), Some(composing)), run(text.len() - marked.end, None)]
+                let (start, end) = (field.masked(marked.start), field.masked(marked.end));
+                vec![run(start, None), run(end - start, Some(composing)), run(text.len() - end, None)]
             }
             None => vec![run(text.len(), None)],
         };
@@ -436,7 +461,7 @@ impl Element for Line {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(text, font_size, &runs, None);
 
-        let x = |ix| bounds.left() + line.x_for_index(ix);
+        let x = |ix| bounds.left() + line.x_for_index(field.masked(ix));
         let selection = (!field.selection.is_empty()).then(|| {
             let corners =
                 (point(x(field.selection.start), bounds.top()), point(x(field.selection.end), bounds.bottom()));
@@ -485,7 +510,7 @@ impl Render for TextField {
             .id("field")
             .role(Role::TextInput)
             .aria_label(self.placeholder.clone())
-            .aria_value(self.content.clone())
+            .aria_value(self.visible())
             .key_context("TextField")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)

@@ -1,30 +1,36 @@
 # Tincan
 
-Two cans and a string: files, chat, calls and screens go straight from one computer to another, with no server in the
-middle.
+The tin that should have biscuits in it, and has a needle and thread. Files, chat, calls and screens go straight from
+one device to another, on Windows, Linux, macOS and Android.
 
-![Everyone on a shelf, with strings to those who are connected](docs/home.png)
+![Everyone as a patch sewn on cloth](docs/home.png)
 
-- **Files and folders** of any size. Drop them on someone, or into a conversation.
+- **Files and folders** of any size. Pause them, go on later, and they go on by themselves after a lost connection.
 - **Messages**, while you are connected.
-- **Calls and screens**, between two people or a whole group.
+- **Calls**, between two people or a whole group, with a screen or a single window to show. Change it while you share.
 - **Friends and groups.** Friends are let in without asking.
+- **An account** with a username that stays yours, so people find you from anywhere, on all your devices.
 
 ## Get it
 
 Every build of `main` is kept for a while on the [Actions page](https://github.com/SpreadSheets600/Tincan/actions):
-open the newest one and take `tincan-windows-x64` or `tincan-linux-x64`. Windows warns about it, because it is not
-signed. For `tincan-macos-arm64`, run the CI workflow by hand with the box for macOS ticked.
+open the newest one and take `tincan-windows-x64`, `tincan-linux-x64` or `tincan-android-arm64`. Windows and Android warn
+about it, because it is not signed by a known company. On Android, uninstall the old one first. For
+`tincan-macos-arm64`, run the CI workflow by hand with the box for macOS ticked.
 
 ## Get to someone
 
-People on the same network appear on the shelf by themselves. Pull the string onto them, or click them.
+Type their username. They are asked, and when they let you in the two devices connect directly.
 
-For anyone else, copy your link, send it to them, and have them paste it. That works when one of you can be reached from
-outside. If neither of you can, both switch introductions on in the settings: public servers then help you find each
-other, but nothing you send goes through them. [`docs/plan.md`](docs/plan.md) says more.
+People on the same network appear by themselves. Press them to connect. A link, from the settings,
+connects without a username or a server.
 
 ## Good to know
 
-- Links hold your IP address and your key. Send yours only to people you trust.
-- On Windows and X11, the pointer is not in the shared screen. The first screen is the one that is shared.
+- The username server only introduces people. What you send never passes through it.
+  [`docs/security.md`](docs/security.md) says who sees what.
+- A few networks allow no direct connection at all, mostly mobile ones on both sides. Tincan then says so instead of
+  sending your things through someone else.
+- A paused file goes on as long as both have Tincan open. Closing it starts the file over.
+- On Windows and X11, the pointer is not in what you share. On Wayland, the system chooses what can be shared.
+- Android shows screens but does not share its own.

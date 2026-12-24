@@ -1,6 +1,5 @@
-use crate::can::Places;
+use crate::linen::Places;
 use crate::theme::{paint, palette};
-use crate::ui::compact;
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, time::Instant};
 use tincan_core::EndpointId;
@@ -13,12 +12,6 @@ const PULSE: f32 = 0.75;
 pub enum Reach {
     Whole,
     Thrown,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Hang {
-    Upright,
-    Across,
 }
 
 #[derive(Clone, PartialEq)]
@@ -99,36 +92,19 @@ impl Strand {
     }
 }
 
-pub struct Pulled(pub EndpointId);
-
-impl EventEmitter<Pulled> for Cords {}
-
 pub struct Cords {
     me: EndpointId,
     places: Places,
-    hang: Hang,
     lines: Vec<Line>,
     strands: HashMap<EndpointId, Strand>,
-    loose: Option<Point<Pixels>>,
-    pulling: bool,
     began: Instant,
     stepped: Instant,
 }
 
 impl Cords {
-    pub fn new(me: EndpointId, hang: Hang, places: Places) -> Self {
+    pub fn new(me: EndpointId, places: Places) -> Self {
         let now = Instant::now();
-        Self {
-            me,
-            places,
-            hang,
-            lines: Vec::new(),
-            strands: HashMap::new(),
-            loose: None,
-            pulling: false,
-            began: now,
-            stepped: now,
-        }
+        Self { me, places, lines: Vec::new(), strands: HashMap::new(), began: now, stepped: now }
     }
 
     pub fn show(&mut self, lines: Vec<Line>, cx: &mut Context<Self>) {
@@ -146,40 +122,6 @@ impl Cords {
         self.strands.retain(|id, _| lines.iter().any(|line| line.to == *id));
         self.lines = lines;
         cx.notify();
-    }
-
-    pub fn is_pulled(&self) -> bool {
-        self.pulling
-    }
-
-    fn pull(&mut self, touch: &TouchDragEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let mine = self.places.borrow().get(&self.me).copied();
-        match touch.phase {
-            TouchPhase::Started if mine.is_some_and(|can| can.contains(&touch.start_position)) => {
-                window.prevent_default();
-                self.pulling = true;
-            }
-            TouchPhase::Moved if self.pulling => self.loose(Some(touch.position), cx),
-            TouchPhase::Ended | TouchPhase::Cancelled if self.pulling => {
-                let places = self.places.borrow();
-                let onto = places.iter().find(|(id, can)| **id != self.me && can.contains(&touch.position));
-                let onto = onto.map(|(id, _)| *id).filter(|_| touch.phase == TouchPhase::Ended);
-                drop(places);
-                self.pulling = false;
-                self.loose(None, cx);
-                if let Some(id) = onto {
-                    cx.emit(Pulled(id));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub fn loose(&mut self, end: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        if self.loose != end {
-            self.loose = end;
-            cx.notify();
-        }
     }
 
     pub fn pulse(&mut self, id: EndpointId, mine: bool, cx: &mut Context<Self>) {
@@ -203,10 +145,7 @@ impl Cords {
     fn ends(&self, to: EndpointId) -> Option<(Point<Pixels>, Point<Pixels>)> {
         let places = self.places.borrow();
         let (mine, theirs) = (places.get(&self.me)?, places.get(&to)?);
-        Some(match self.hang {
-            Hang::Upright => (point(mine.center().x, mine.top() + mine.size.height * 0.07), knot(theirs, 0.5, 0.97)),
-            Hang::Across => (knot(mine, 0.98, 0.52), knot(theirs, 0.02, 0.52)),
-        })
+        Some((knot(mine, 0.98, 0.52), knot(theirs, 0.02, 0.52)))
     }
 
     fn draw(&mut self, window: &mut Window, cx: &mut App) -> bool {
@@ -221,7 +160,7 @@ impl Cords {
             let Some(strand) = self.strands.get_mut(&line.to) else { continue };
             moving |= strand.step(&line, passed, now) && !calm;
             let length = (to - from).magnitude() as f32;
-            let mut slack = (length * 0.17).clamp(8., if self.hang == Hang::Across { 38. } else { 54. });
+            let mut slack = (length * 0.17).clamp(8., 38.);
             if line.reach == Reach::Thrown {
                 let reach = if calm { 0.7 } else { 0.62 + 0.24 * (now * 3.1).sin() };
                 to = from + (to - from) * reach + point(px((now * 4.7).sin() * 12.), px(26.));
@@ -237,38 +176,17 @@ impl Cords {
                 .collect();
             twine(&shape, 3.5, colors.thread, colors.fibre, window);
             dot(from, 5., colors.thread, window);
-            dot(to, if line.reach == Reach::Whole { 5. } else { 7. }, colors.thread, window);
-            let tint = paint(line.to).fill;
+            match line.reach {
+                Reach::Whole => dot(to, 5., colors.thread, window),
+                Reach::Thrown => needle(shape[STEPS - 3], to, window),
+            }
+            let tint = paint(line.to).trim;
             for (at, bead) in strand.beads.iter().zip(&line.beads) {
                 let at = if bead.mine { *at } else { 1. - *at };
                 let step = (at.clamp(0., 1.) * STEPS as f32) as usize;
                 let passed = if bead.mine { &shape[..=step] } else { &shape[step..] };
                 stroke(passed, 7., colors.thread, window);
-                dot(shape[step], 13., colors.paper, window);
-                dot(shape[step], 9., if bead.mine { paint(self.me).fill } else { tint }, window);
-            }
-        }
-        let mine = self.places.borrow().get(&self.me).copied();
-        if let Some(mine) = mine.filter(|_| self.hang == Hang::Upright) {
-            let from = point(mine.center().x, mine.top() + mine.size.height * 0.07);
-            if let Some(end) = self.loose {
-                let shape: Vec<_> =
-                    (0..=STEPS).map(|step| along(from, end, step as f32 / STEPS as f32, 34., 0.)).collect();
-                twine(&shape, 3.5, colors.thread, colors.fibre, window);
-                dot(from, 5., colors.thread, window);
-                dot(end, 9., colors.thread, window);
-            } else {
-                let far = if compact(window) { 26. } else { 74. };
-                let shape: Vec<_> = (0..=STEPS)
-                    .map(|step| {
-                        let x = step as f32 / STEPS as f32;
-                        let rise = -30. * (x * 2.6).sin() + 78. * x.powi(3);
-                        from + point(px(far * x), px(rise))
-                    })
-                    .collect();
-                twine(&shape, 3.5, colors.thread, colors.fibre, window);
-                dot(from, 5., colors.thread, window);
-                dot(shape[STEPS], 7., colors.thread, window);
+                button(shape[step], if bead.mine { paint(self.me).trim } else { tint }, window);
             }
         }
         moving
@@ -312,6 +230,36 @@ fn twine(points: &[Point<Pixels>], thick: f32, color: Hsla, fibre: Hsla, window:
     }
 }
 
+fn needle(before: Point<Pixels>, eye: Point<Pixels>, window: &mut Window) {
+    const LONG: f32 = 46.;
+    let span = eye - before;
+    let ahead = span * (1. / (span.magnitude() as f32).max(0.1));
+    let beside = point(ahead.y * -1., ahead.x);
+    let at = |along: f32, across: f32| eye + ahead * along + beside * across;
+    let mut shape = |outline: &[(f32, f32)], color: Hsla| {
+        let points: Vec<_> = outline.iter().map(|(along, across)| at(*along, *across)).collect();
+        let mut path = PathBuilder::fill();
+        path.add_polygon(&points, true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+    };
+    let steel = [(-7., 0.), (-5., 2.2), (0., 3.), (7., 2.4), (LONG, 0.), (7., -2.4), (0., -3.), (-5., -2.2)];
+    shape(&steel, rgb(0x8C97AE).into());
+    shape(&[(-7., 0.), (-5., 2.2), (0., 3.), (7., 2.4), (LONG, 0.)], rgb(0xEEF2F8).into());
+    shape(&[(-4., 0.), (-2., 1.1), (3., 1.1), (5., 0.), (3., -1.1), (-2., -1.1)], rgb(0x2A3350).into());
+}
+
+fn button(at: Point<Pixels>, color: Hsla, window: &mut Window) {
+    dot(at + point(px(0.), px(1.5)), 13., black().opacity(0.3), window);
+    dot(at, 13., color, window);
+    dot(at, 10., color.blend(black().opacity(0.16)), window);
+    dot(at, 9., color, window);
+    for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+        dot(at + point(px(x * 3.), px(y * 3.)), 1.7, black().opacity(0.65), window);
+    }
+}
+
 fn dot(at: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
     let bounds = Bounds::centered_at(at, size(px(radius * 2.), px(radius * 2.)));
     window.paint_quad(fill(bounds, color).corner_radii(px(radius)));
@@ -320,23 +268,11 @@ fn dot(at: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
 impl Render for Cords {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cords = cx.entity();
-        canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, cx| {
-                if cords.read(cx).hang == Hang::Upright {
-                    let cords = cords.clone();
-                    window.on_mouse_event(move |touch: &TouchDragEvent, phase, window, cx| {
-                        let free = cords.read(cx).pulling || hitbox.is_hovered(window);
-                        if phase == DispatchPhase::Bubble && free {
-                            cords.update(cx, |cords, cx| cords.pull(touch, window, cx));
-                        }
-                    });
-                }
-                if cords.update(cx, |cords, cx| cords.draw(window, cx)) {
-                    window.request_animation_frame();
-                }
-            },
-        )
-        .size_full()
+        let draw = move |_, _: (), window: &mut Window, cx: &mut App| {
+            if cords.update(cx, |cords, cx| cords.draw(window, cx)) {
+                window.request_animation_frame();
+            }
+        };
+        canvas(|_, _, _| (), draw).size_full()
     }
 }

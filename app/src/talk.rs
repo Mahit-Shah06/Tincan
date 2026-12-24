@@ -1,5 +1,5 @@
 use crate::app::Root;
-use crate::can::{can, placed};
+use crate::linen::{cloth, patch, placed, seam, sewing};
 use crate::people::{Entry, Face, Moving};
 use crate::theme::{paint, palette};
 use crate::ui::*;
@@ -7,7 +7,7 @@ use gpui::{prelude::*, *};
 use std::time::Duration;
 use tincan_core::{Command, EndpointId, Flow, Place, Standing, TransferKey};
 
-const HEAD: f32 = 196.;
+const HEAD: f32 = 204.;
 const WIDEST: Pixels = px(560.);
 const WRITE: &str = match cfg!(target_os = "android") {
     true => "Write something, or send files with the paperclip.",
@@ -19,7 +19,7 @@ impl Root {
         let colors = palette(cx);
         let faces = self.me.map_or(Vec::new(), |me| self.people.others(place, me));
         let lines: Vec<_> = faces.iter().filter_map(|face| self.people.line(face)).collect();
-        if let Some(cords) = &self.talk_cords {
+        if let Some(cords) = &self.cords {
             cords.update(cx, |cords, cx| cords.show(lines, cx));
         }
         let anyone = faces.iter().any(Face::is_open);
@@ -48,24 +48,21 @@ impl Root {
             .items_center()
             .justify_center()
             .size(px(40.))
-            .rounded(px(20.))
+            .rounded(RADIUS)
             .bg(colors.thread)
             .hover(|s| s.opacity(0.88))
             .active(|s| s.opacity(0.7))
             .child(icon("arrow-up", 20., colors.on_thread))
             .on_click(cx.listener(|root, _, window, cx| root.say_it(window, cx)));
-        let composer = div()
+        let composer = felt(18., cx)
             .flex()
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .mx(px(20.))
-            .mb(px(18.) + edges(window).bottom)
-            .mt(px(8.))
-            .p(px(8.))
-            .rounded(px(18.))
-            .bg(colors.paper)
-            .shadow_sm()
+            .mx(px(12.))
+            .mb(px(14.) + edges(window).bottom)
+            .mt(px(10.))
+            .p(px(9.))
             .when(!anyone, |el| el.opacity(0.55))
             .child(pick("files", "paperclip", "Send files", false))
             .when(!cfg!(target_os = "android"), |el| el.child(pick("folders", "folder", "Send a folder", true)))
@@ -81,8 +78,17 @@ impl Root {
             .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, _, _| {
                 root.handle.tell(Command::Send(place, paths.paths().to_vec()));
             }))
-            .child(self.head(place, faces, window, cx))
-            .child(self.beside_screens(place, div().relative().child(entries).children(hint), window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(cloth(cx))
+                    .child(self.head(place, faces, window, cx))
+                    .child(self.beside_screens(place, div().relative().child(entries).children(hint), window, cx)),
+            )
             .child(composer)
     }
 
@@ -100,10 +106,10 @@ impl Root {
             2..=3 => 84.,
             _ => 60.,
         };
-        let mine = self.me.map(|me| placed(can(me, &self.people.saved.name, 104., cx), me, &self.talk_places));
+        let mine = self.me.map(|me| placed(patch(me, 104.), me, &self.places));
         let single = matches!(place, Place::Peer(_));
         let theirs = faces.iter().map(|face| {
-            let figure = placed(can(face.id, &face.name, tall, cx), face.id, &self.talk_places);
+            let figure = placed(patch(face.id, tall), face.id, &self.places);
             div()
                 .flex()
                 .flex_col()
@@ -128,7 +134,10 @@ impl Root {
                 1 if single => "On a call".into(),
                 others => format!("{} on the call", others + 1),
             },
-            (Place::Peer(_), Some(face)) => face.status().to_owned(),
+            (Place::Peer(_), Some(face)) => match face.handle() {
+                Some(handle) if !narrow => format!("{handle}, {}", face.status().to_lowercase()),
+                _ => face.status().to_owned(),
+            },
             _ => {
                 let there = faces.iter().filter(|face| face.is_open()).count();
                 format!("{there} of {} connected", faces.len())
@@ -136,33 +145,53 @@ impl Root {
         };
         let connected = faces.iter().any(Face::is_open);
         let theirs: Vec<_> = theirs.collect();
+        let elsewhere = self.people.unread_elsewhere(place);
+        let back = div()
+            .relative()
+            .flex_none()
+            .child(
+                icon_button("back", "arrow-left", "Everyone", cx)
+                    .on_click(cx.listener(|root, _, window, cx| root.go(None, window, cx))),
+            )
+            .when(elsewhere > 0, |el| el.child(badge(elsewhere, cx).absolute().top(px(-6.)).right(px(-6.))));
+        let names = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .map(|el| if narrow { el.flex_col() } else { el.items_center().gap(px(12.)) })
+            .child(title(self.people.title(place), if narrow { 20. } else { 24. }).min_w_0().truncate())
+            .child(
+                div().min_w_0().truncate().text_color(if connected { colors.good } else { colors.soft }).child(status),
+            );
+        let calling = self.people.on_call == Some(place);
         div()
             .id("head")
             .relative()
             .flex_none()
             .h(px(HEAD) + edges(window).top)
-            .bg(colors.paper)
-            .shadow_sm()
             .child(
                 div()
                     .absolute()
-                    .top(px(12.) + edges(window).top)
-                    .left(px(24.))
+                    .left(px(20.))
+                    .right(px(20.))
+                    .bottom_0()
+                    .border_b_2()
+                    .border_dashed()
+                    .border_color(colors.ink.opacity(0.3)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(16.) + edges(window).top)
+                    .left(px(16.))
                     .right(px(16.))
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .child(title(self.people.title(place), 24.).min_w_0().truncate())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(if connected { colors.good } else { colors.soft })
-                            .child(status),
-                    )
+                    .gap(px(if narrow { 4. } else { 12. }))
+                    .child(back)
+                    .child(names)
                     .children(self.call_action(place, connected, cx))
-                    .children(self.actions(place, faces.first(), cx)),
+                    .when(!(narrow && calling), |el| el.children(self.actions(place, faces.first(), cx))),
             )
             .child(
                 div()
@@ -172,12 +201,12 @@ impl Root {
                     .bottom(px(16.))
                     .h(px(108.))
                     .flex()
-                    .items_end()
+                    .items_center()
                     .justify_between()
                     .children(mine)
-                    .child(div().flex().items_end().gap(px(if narrow { 6. } else { 16. })).children(theirs)),
+                    .child(div().flex().items_center().gap(px(if narrow { 6. } else { 16. })).children(theirs)),
             )
-            .children(self.talk_cords.clone().map(|cords| div().absolute().inset_0().child(cords)))
+            .children(self.cords.clone().map(|cords| div().absolute().inset_0().child(cords)))
     }
 
     fn call_action(&self, place: Place, anyone: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -204,8 +233,10 @@ impl Root {
                 ));
                 let leave = icon_button("hangup", "unplug", "Disconnect", cx)
                     .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::HangUp(id))));
+                let check = icon_button("check", "shield-check", "Check that it is really them", cx)
+                    .on_click(cx.listener(move |root, _, _, cx| root.open_check(id, cx)));
                 let befriend = (!face.friend).then(|| befriend.into_any_element());
-                befriend.into_iter().chain([leave.into_any_element()]).collect()
+                befriend.into_iter().chain([check.into_any_element(), leave.into_any_element()]).collect()
             }
             (Place::Peer(id), Some(face)) => {
                 let remove = icon_button("unfriend", "trash-2", "Remove from friends", cx).on_click(cx.listener(
@@ -259,21 +290,22 @@ impl Root {
                     .justify_center()
                     .text_color(colors.soft)
                     .text_size(px(13.))
-                    .child(text.clone())
+                    .child(div().max_w_full().text_center().child(text.clone()))
                     .into_any_element();
             }
             Entry::Text { from, text } => {
                 let look = paint(*from);
                 let (ground, ink) = if mine { (look.fill, look.ink) } else { (colors.paper, colors.ink) };
                 div()
+                    .relative()
                     .max_w(WIDEST)
-                    .px(px(15.))
-                    .py(px(9.))
-                    .rounded(px(18.))
-                    .when(mine, |el| el.rounded_br(px(5.)))
-                    .when(!mine, |el| el.rounded_bl(px(5.)))
+                    .px(px(18.))
+                    .py(px(12.))
+                    .rounded(px(12.))
                     .bg(ground)
                     .text_color(ink)
+                    .shadow_sm()
+                    .child(seam(8., ink.opacity(0.32)))
                     .child(text.clone())
                     .into_any_element()
             }
@@ -282,8 +314,8 @@ impl Root {
                 None => Empty.into_any_element(),
             },
         };
-        let small = |id: EndpointId| can(id, &self.people.face(id).name, 38., cx);
-        let beside = |id: Option<EndpointId>| div().flex_none().w(px(30.)).children(id.filter(|_| !goes_on).map(small));
+        let small = |id: EndpointId| patch(id, 40.);
+        let beside = |id: Option<EndpointId>| div().flex_none().w(px(40.)).children(id.filter(|_| !goes_on).map(small));
         let named = (matches!(place, Place::Group(_)) && !mine && !goes_on)
             .then(|| from.map(|id| self.people.face(id).name))
             .flatten();
@@ -335,6 +367,8 @@ impl Root {
                 format!("{speed}/s, {}", left_text(Duration::from_secs_f64(left.min(1e7))))
             }
             Flow::Going => size,
+            Flow::Paused => format!("Paused at {:.0}%", moving.part() * 100.),
+            Flow::Waiting => format!("Goes on when {person} is back"),
             Flow::Kept(_) if transfer.mine && group => format!("{size}. {person} has it"),
             Flow::Kept(_) if transfer.mine => format!("{size}. Delivered"),
             Flow::Kept(_) => format!("{size}. Saved"),
@@ -342,14 +376,13 @@ impl Root {
             Flow::Declined => "You did not take it".into(),
             Flow::Stopped(why) => why.clone(),
         };
-        let bar = going.then(|| {
-            div().h(px(8.)).w_full().rounded(px(4.)).bg(colors.ink.opacity(0.12)).child(
-                div().h_full().rounded(px(4.)).bg(colors.thread).with_spring(
-                    "bar",
-                    SpringAnimation::new(gentle()).to(moving.part()),
-                    |el, part: f32| el.w(relative(part.clamp(0., 1.))),
-                ),
-            )
+        let halted = matches!(transfer.flow, Flow::Paused | Flow::Waiting);
+        let bar = moving.is_begun().then(|| {
+            let thread = if halted { colors.soft } else { colors.thread };
+            let holes = colors.ink.opacity(0.35);
+            div().w_full().with_spring("bar", SpringAnimation::new(gentle()).to(moving.part()), move |el, part: f32| {
+                el.child(sewing(part, thread, holes))
+            })
         });
         let answer =
             |yes: bool| cx.listener(move |root, _: &ClickEvent, _, _| root.handle.tell(Command::Take(key, yes)));
@@ -373,21 +406,28 @@ impl Root {
             }
             _ => None,
         };
-        let stoppable = going || (transfer.mine && transfer.flow == Flow::Offered);
+        let stoppable = going || halted || (transfer.mine && transfer.flow == Flow::Offered);
         let stop = stoppable.then(|| {
             icon_button("stop", "x", "Stop", cx)
                 .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Stop(key))))
         });
+        let hold = match transfer.flow {
+            Flow::Going => Some(("pause", "Pause", Command::Pause as fn(TransferKey) -> Command)),
+            Flow::Paused => Some(("play", "Go on", Command::Resume as fn(TransferKey) -> Command)),
+            _ => None,
+        };
+        let hold = hold.map(|(name, label, command)| {
+            icon_button("hold", name, label, cx)
+                .on_click(cx.listener(move |root, _, _, _| root.handle.tell(command(key))))
+        });
         let kind = if transfer.files > 1 { "folder" } else { "file" };
-        div()
-            .w(px(380.))
+        felt(14., cx)
+            .w(px(400.))
             .max_w_full()
             .flex()
             .flex_col()
             .gap(px(12.))
-            .p(px(14.))
-            .rounded(px(18.))
-            .bg(colors.paper)
+            .p(px(18.))
             .child(
                 div()
                     .flex()
@@ -411,6 +451,7 @@ impl Root {
                             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                             .child(div().text_size(px(13.)).line_height(px(18.)).text_color(colors.soft).child(status)),
                     )
+                    .children(hold)
                     .children(stop),
             )
             .children(bar)

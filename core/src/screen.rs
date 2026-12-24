@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use iroh::{
     EndpointId,
@@ -20,12 +20,13 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
-use xcap::{FrameReceiver, Monitor, VideoRecorder};
+use xcap::{FrameReceiver, Monitor, VideoRecorder, Window, image::RgbaImage};
 
 pub const SCREEN: u8 = 2;
 
 const RATE: u32 = 30;
 const WIDEST: usize = 2560;
+const SMALL: usize = 480;
 const LARGEST: usize = 8 * 1024 * 1024;
 const MOST_WAITING: usize = 8;
 const QUIET: Duration = Duration::from_millis(250);
@@ -37,6 +38,58 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+}
+
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Picture {}x{}", self.width, self.height)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    Screen(u32),
+    Window(u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub what: What,
+    pub name: String,
+    pub picture: Option<Arc<Picture>>,
+}
+
+pub fn sources() -> Vec<Source> {
+    let screens = Monitor::all().unwrap_or_default();
+    let only = screens.len() == 1;
+    let screens = screens.into_iter().enumerate().filter_map(|(n, monitor)| {
+        let name = if only { "The whole screen".into() } else { format!("Screen {}", n + 1) };
+        let picture = if is_wayland() { None } else { monitor.capture_image().ok().and_then(small) };
+        Some(Source { what: What::Screen(monitor.id().ok()?), name, picture })
+    });
+    let windows = if is_wayland() { Vec::new() } else { Window::all().unwrap_or_default() };
+    let windows = windows.into_iter().filter_map(|window| {
+        let title = window.title().ok()?;
+        let size = window.width().ok()?.min(window.height().ok()?);
+        if window.pid().ok()? == std::process::id() || title.trim().is_empty() || size < 80 {
+            return None;
+        }
+        let picture =
+            if window.is_minimized().ok()? { return None } else { window.capture_image().ok().and_then(small)? };
+        Some(Source { what: What::Window(window.id().ok()?), name: title, picture: Some(picture) })
+    });
+    screens.chain(windows).collect()
+}
+
+fn is_wayland() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
+}
+
+fn small(image: RgbaImage) -> Option<Arc<Picture>> {
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    let (mut bgra, (width, height)) = fit(image.into_raw(), width, height, SMALL).ok()?;
+    bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
+    Some(Arc::new(Picture { width: width as u32, height: height as u32, bgra }))
 }
 
 #[derive(Clone, Default)]
@@ -91,15 +144,22 @@ impl Viewers {
 
 pub struct Share {
     viewers: Arc<Viewers>,
+    wanted: Arc<Mutex<Option<What>>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Share {
-    pub fn start(ended: impl FnOnce(Result<()>) + Send + 'static) -> Result<Self> {
-        let share = Self { viewers: Arc::default(), stop: Arc::default() };
-        let (viewers, stop) = (share.viewers.clone(), share.stop.clone());
-        std::thread::Builder::new().name("tincan-screen".into()).spawn(move || ended(record(&viewers, &stop)))?;
+    pub fn start(what: What, ended: impl FnOnce(Result<()>) + Send + 'static) -> Result<Self> {
+        let share = Self { viewers: Arc::default(), wanted: Arc::default(), stop: Arc::default() };
+        let (viewers, wanted, stop) = (share.viewers.clone(), share.wanted.clone(), share.stop.clone());
+        std::thread::Builder::new()
+            .name("tincan-screen".into())
+            .spawn(move || ended(record(what, &viewers, &wanted, &stop)))?;
         Ok(share)
+    }
+
+    pub fn change(&self, what: What) {
+        *self.wanted.lock().unwrap() = Some(what);
     }
 
     pub fn show_to(&self, people: &[(EndpointId, Connection)]) {
@@ -197,11 +257,65 @@ fn recorder(monitor: &Monitor) -> Result<(VideoRecorder, FrameReceiver)> {
     Ok(monitor.video_recorder()?)
 }
 
-fn record(viewers: &Viewers, stop: &AtomicBool) -> Result<()> {
-    let monitors = Monitor::all().context("The screen cannot be seen.")?;
-    let first = monitors.iter().find(|monitor| monitor.is_primary().unwrap_or(false)).or(monitors.first());
-    let (recorder, frames) = recorder(first.context("There is no screen.")?)?;
-    recorder.start()?;
+enum Feed {
+    Screen(VideoRecorder, FrameReceiver),
+    Window(Window, Vec<u8>),
+}
+
+impl Feed {
+    fn open(what: What) -> Result<Self> {
+        match what {
+            What::Screen(id) => {
+                let monitors = Monitor::all().context("The screen cannot be seen.")?;
+                let chosen = monitors.iter().find(|monitor| monitor.id().is_ok_and(|other| other == id));
+                let (recorder, frames) = recorder(chosen.context("That screen is not there any more.")?)?;
+                recorder.start()?;
+                Ok(Self::Screen(recorder, frames))
+            }
+            What::Window(id) => {
+                let chosen = Window::all()?.into_iter().find(|window| window.id().is_ok_and(|other| other == id));
+                Ok(Self::Window(chosen.context("That window is closed.")?, Vec::new()))
+            }
+        }
+    }
+
+    fn next(&mut self) -> Result<Option<(Vec<u8>, usize, usize)>> {
+        match self {
+            Self::Screen(_, frames) => match frames.recv_timeout(QUIET) {
+                Ok(frame) => Ok(Some((frame.raw, frame.width as usize, frame.height as usize))),
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(RecvTimeoutError::Disconnected) => bail!("The system stopped it."),
+            },
+            Self::Window(window, last) => {
+                let seen = if window.is_minimized().unwrap_or(false) { None } else { window.capture_image().ok() };
+                let Some(image) = seen.filter(|image| image.width() >= 16 && image.height() >= 16) else {
+                    let id = window.id()?;
+                    let there = Window::all()?.iter().any(|window| window.id().is_ok_and(|other| other == id));
+                    ensure!(there, "That window is closed.");
+                    std::thread::sleep(QUIET);
+                    return Ok(None);
+                };
+                let (width, height) = (image.width() as usize, image.height() as usize);
+                if image.as_raw() == last {
+                    return Ok(None);
+                }
+                last.clone_from(image.as_raw());
+                Ok(Some((image.into_raw(), width, height)))
+            }
+        }
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        if let Self::Screen(recorder, _) = self {
+            recorder.stop().ok();
+        }
+    }
+}
+
+fn record(what: What, viewers: &Viewers, wanted: &Mutex<Option<What>>, stop: &AtomicBool) -> Result<()> {
+    let mut feed = Feed::open(what)?;
     let mut film = Film::new(BITRATES.1 / 2)?;
     let mut fresh = true;
     let mut last: Option<YUVBuffer> = None;
@@ -209,9 +323,13 @@ fn record(viewers: &Viewers, stop: &AtomicBool) -> Result<()> {
     while !stop.load(Relaxed) {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         due = Instant::now() + Duration::from_secs(1) / RATE;
-        match frames.recv_timeout(QUIET) {
-            Ok(frame) => {
-                let (pixels, size) = fit(frame.raw, frame.width as usize, frame.height as usize)?;
+        let change = wanted.lock().unwrap().take();
+        if let Some(what) = change {
+            feed = Feed::open(what)?;
+        }
+        match feed.next()? {
+            Some((pixels, width, height)) => {
+                let (pixels, size) = fit(pixels, width, height, WIDEST)?;
                 let pixels = RgbaSliceU8::new(&pixels, size);
                 match last.as_mut().filter(|last| last.dimensions() == size) {
                     Some(last) => last.read_rgba8(pixels),
@@ -221,9 +339,8 @@ fn record(viewers: &Viewers, stop: &AtomicBool) -> Result<()> {
                     }
                 }
             }
-            Err(RecvTimeoutError::Timeout) if viewers.need_whole() => {}
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+            None if viewers.need_whole() => {}
+            None => continue,
         }
         let Some(picture) = &last else { continue };
         let whole = viewers.need_whole() || fresh;
@@ -234,14 +351,12 @@ fn record(viewers: &Viewers, stop: &AtomicBool) -> Result<()> {
         let fell_behind = viewers.show(&encoded, whole);
         fresh = film.adapt(fell_behind)?;
     }
-    recorder.stop()?;
-    ensure!(stop.load(Relaxed), "The system stopped it.");
     Ok(())
 }
 
-fn fit(mut pixels: Vec<u8>, width: usize, height: usize) -> Result<(Vec<u8>, (usize, usize))> {
+fn fit(mut pixels: Vec<u8>, width: usize, height: usize, widest: usize) -> Result<(Vec<u8>, (usize, usize))> {
     ensure!(width >= 16 && height >= 16 && pixels.len() == width * height * 4, "The screen sent a broken picture.");
-    let step = width.max(height).div_ceil(WIDEST);
+    let step = width.max(height).div_ceil(widest);
     let (across, down) = ((width / step) & !1, (height / step) & !1);
     if step == 1 && across == width {
         pixels.truncate(across * down * 4);
@@ -301,7 +416,7 @@ mod tests {
 
     #[test]
     fn a_picture_keeps_its_colours() {
-        let (pixels, size) = fit(stripes(1281, 721), 1281, 721).unwrap();
+        let (pixels, size) = fit(stripes(1281, 721), 1281, 721, WIDEST).unwrap();
         assert_eq!(size, (1280, 720));
         let picture = YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&pixels, size));
         let mut film = Film::new(4_000_000).unwrap();
@@ -322,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_large_screen_is_made_smaller() {
-        let (pixels, size) = fit(stripes(3840, 2160), 3840, 2160).unwrap();
+        let (pixels, size) = fit(stripes(3840, 2160), 3840, 2160, WIDEST).unwrap();
         assert_eq!((size, pixels.len()), ((1920, 1080), 1920 * 1080 * 4));
         assert_eq!(pixels[..4], [220, 40, 30, 255]);
     }
@@ -331,7 +446,11 @@ mod tests {
     fn a_slow_viewer_skips_ahead() {
         let (frames, mut sent) = mpsc::unbounded_channel();
         let viewer = Viewer { id: iroh::SecretKey::generate().public(), frames, waiting: 0, behind: true };
-        let share = Share { viewers: Arc::new(Viewers(Mutex::new(vec![viewer]))), stop: Arc::default() };
+        let share = Share {
+            viewers: Arc::new(Viewers(Mutex::new(vec![viewer]))),
+            wanted: Arc::default(),
+            stop: Arc::default(),
+        };
         let id = share.viewers.0.lock().unwrap()[0].id;
         let mut show = |whole| {
             let fell_behind = share.viewers.show(&Bytes::from_static(b"picture"), whole);

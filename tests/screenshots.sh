@@ -95,7 +95,26 @@ person Dilnoza d
 mkdir -p "$work/Harvest photos"
 for photo in 1 2 3 4 5 6; do head -c 900000 /dev/urandom >"$work/Harvest photos/$photo.jpg"; done
 truncate -s 6G "$work/Village film.mkv"
-printf '{"name":"Asha","downloads":"%s"}' "$work/Asha/downloads" >"$work/Asha/tincan.json"
+open 1200x800 light
+shoot 00-account
+if [ -n "${TINCAN_SERVER:-}" ]; then
+    act type --delay 15 "asha_$(date +%s)"
+    act key Return
+    act type --delay 15 "biscuits in a tin"
+    shoot 00-account-typed
+    act key Return
+    sleep 10
+    shoot 00-logged-in
+    click 205 749
+    shoot 00-settings
+    grep -q '"username": "asha_' "$work/Asha/tincan.json" || {
+        echo "::error::The account was not made"
+        failed=1
+    }
+fi
+close
+unset TINCAN_SERVER
+printf '{"name":"Asha","greeted":true,"downloads":"%s"}' "$work/Asha/downloads" >"$work/Asha/tincan.json"
 
 peer Ben
 peer Chidi
@@ -107,46 +126,55 @@ DISPLAY=:78 ffplay -v error -f lavfi -i testsrc2=size=1920x1080:rate=30 -noborde
 DISPLAY=:78 PEER_SHARES=1 peer Dilnoza Asha "The film is ready, and the photos from Sunday." "$work/Village film.mkv" "$work/Harvest photos"
 sleep 6
 shoot 02-someone-asks
-click 915 117
+click 957 121
 sleep 1
 shoot 03-talk
 act type --delay 15 "Send it over!"
 act key Return
 shoot 04-said
 act mousemove 600 500
-click 200 623
+click 145 610
 sleep 1
 shoot 05-saving
+click 402 585
+shoot 05-paused
+click 402 585
 sleep 25
 shoot 06-saved
-click 1062 68
+click 1100 72
+shoot 06-check
+act key Escape
+click 996 72
 sleep 5
 shoot 06-call
 audible
-click 820 678
+click 808 678
 sleep 2
 shoot 06-screen-filled
 act key Escape
 sleep 1
-click 1016 68
+click 950 72
+sleep 3
+shoot 06-share-choices
+click 480 430
 sleep 5
 shoot 06-screens-both-ways
-click 1016 68
+click 950 72
 sleep 1
 watched "$out/peer-Dilnoza.log"
-click 40 76
+click 48 72
 shoot 06-call-elsewhere
-click 40 138
-click 1062 68
+click 471 200
+click 996 72
 shoot 06-call-ended
-click 40 66
+click 48 72
 shoot 07-home-connected
-click 200 200
+click 135 200
 sleep 0.2
 shoot 08-calling
-click 40 66
+click 48 72
 shoot 09-home-two
-click 40 712
+click 95 749
 act type "Harvest"
 click 445 430
 click 547 430
@@ -154,7 +182,7 @@ shoot 10-new-group
 click 600 523
 sleep 1
 shoot 10-group-made
-click 40 752
+click 205 749
 shoot 11-settings
 close
 
@@ -162,7 +190,7 @@ peer Ben
 peer Dilnoza Asha "Hello again"
 open 390x844 dark
 shoot 12-phone-home
-click 115 117
+click 161 121
 sleep 1
 shoot 13-phone-talk
 close

@@ -1,3 +1,4 @@
+use crate::linen::{seam, sewn};
 use crate::theme::palette;
 use gpui::{prelude::*, *};
 use std::{sync::LazyLock, time::Duration};
@@ -63,19 +64,21 @@ pub fn button(id: impl Into<ElementId>, label: &'static str, tone: Tone, cx: &Ap
         .flex_none()
         .items_center()
         .justify_center()
-        .h(px(40.))
-        .px(px(16.))
+        .relative()
+        .h(px(44.))
+        .px(px(20.))
         .rounded(RADIUS)
         .bg(ground)
         .text_color(ink)
         .font_weight(FontWeight::SEMIBOLD)
         .hover(move |s| s.bg(ground.blend(colors.ink.opacity(0.1))))
         .active(|s| s.opacity(0.75))
+        .child(seam(7., ink.opacity(0.5)))
         .child(label)
 }
 
 pub fn icon_button(id: impl Into<ElementId>, name: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
-    let colors = palette(cx);
+    let ink = palette(cx).ink;
     pressable(div().id(id), label, cx)
         .flex()
         .flex_none()
@@ -83,10 +86,27 @@ pub fn icon_button(id: impl Into<ElementId>, name: &'static str, label: &'static
         .justify_center()
         .size(px(40.))
         .rounded(RADIUS)
-        .hover(move |s| s.bg(colors.ink.opacity(0.1)))
+        .hover(move |s| s.bg(ink.opacity(0.14)))
         .active(|s| s.opacity(0.6))
         .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
-        .child(icon(name, 20., colors.ink))
+        .child(icon(name, 20., ink))
+}
+
+pub fn badge(count: usize, cx: &App) -> Div {
+    let colors = palette(cx);
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(22.))
+        .h(px(22.))
+        .px(px(6.))
+        .rounded(px(11.))
+        .bg(colors.thread)
+        .text_color(colors.on_thread)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(count.min(99).to_string())
 }
 
 pub struct Tip(pub &'static str);
@@ -115,16 +135,24 @@ pub fn title(text: impl Into<SharedString>, size: f32) -> Div {
         .child(text.into())
 }
 
-pub fn well(child: impl IntoElement, cx: &App) -> Div {
+pub fn felt(radius: f32, cx: &App) -> Div {
     let colors = palette(cx);
     div()
-        .flex()
-        .items_center()
-        .h(px(44.))
-        .px(px(14.))
-        .rounded(RADIUS)
-        .bg(colors.sunk.opacity(if colors.dark { 0.9 } else { 0.55 }))
-        .child(child)
+        .relative()
+        .rounded(px(radius))
+        .bg(colors.paper)
+        .shadow_md()
+        .child(seam(radius - 4., colors.ink.opacity(if colors.dark { 0.35 } else { 0.28 })))
+}
+
+pub fn heading(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let colors = palette(cx);
+    sewn(text, 3.5, if colors.dark { colors.ink } else { colors.tin })
+}
+
+pub fn well(child: impl IntoElement, cx: &App) -> Div {
+    let colors = palette(cx);
+    div().flex().items_center().h(px(44.)).px(px(14.)).rounded(RADIUS).bg(colors.sunk).child(child)
 }
 
 pub fn arriving<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, el: E) -> SpringAnimationElement<E> {

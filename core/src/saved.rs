@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -38,11 +39,15 @@ impl Group {
 #[serde(default)]
 pub struct Saved {
     pub name: String,
-    pub introductions: bool,
+    pub username: Option<String>,
+    pub online: bool,
+    pub greeted: bool,
+    pub hidden: bool,
     pub port: u16,
     pub downloads: PathBuf,
     pub friends: Vec<Friend>,
     pub groups: Vec<Group>,
+    pub usernames: HashMap<EndpointId, String>,
 }
 
 impl Saved {

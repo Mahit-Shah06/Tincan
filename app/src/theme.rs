@@ -1,3 +1,4 @@
+use crate::stitch::{self, felt};
 use gpui::{App, Global, Hsla, WindowAppearance, rgb};
 use tincan_core::EndpointId;
 
@@ -12,6 +13,8 @@ pub struct Palette {
     pub fibre: Hsla,
     pub on_thread: Hsla,
     pub good: Hsla,
+    pub tin: Hsla,
+    pub on_tin: Hsla,
     pub dark: bool,
 }
 
@@ -24,42 +27,40 @@ pub struct Paint {
     pub ink: Hsla,
 }
 
-pub struct Tin {
-    pub body: Hsla,
-    pub rim: Hsla,
-    pub inside: Hsla,
-}
-
 fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
 fn light() -> Palette {
     Palette {
-        ground: color(0xD3DCE2),
-        paper: color(0xF2F6F8),
-        sunk: color(0xBAC7D0),
-        ink: color(0x13232F),
-        soft: color(0x4B5F6D),
-        thread: color(0xD9301F),
-        fibre: color(0xFF8A75),
+        ground: color(0xFAE086),
+        paper: color(0xFCFBFF),
+        sunk: color(0xE4E2F2),
+        ink: color(0x14204A),
+        soft: color(0x5A5474),
+        thread: color(0xD42A2E),
+        fibre: color(0xFF9A86),
         on_thread: color(0xFFFFFF),
-        good: color(0x2C7A45),
+        good: color(0x1A683E),
+        tin: color(0x1D3F94),
+        on_tin: color(0xFFF1BE),
         dark: false,
     }
 }
 
 fn dark() -> Palette {
     Palette {
-        ground: color(0x1B2A36),
-        paper: color(0x283B4A),
-        sunk: color(0x111C25),
-        ink: color(0xEAF1F5),
-        soft: color(0x9DB1BF),
-        thread: color(0xE8402E),
-        fibre: color(0xFF9C8A),
+        ground: color(0x202B5B),
+        paper: color(0x2F3D78),
+        sunk: color(0x18214A),
+        ink: color(0xFFEFBC),
+        soft: color(0xB9C0E6),
+        thread: color(0xF2483F),
+        fibre: color(0xFFA899),
         on_thread: color(0xFFFFFF),
-        good: color(0x6CC58A),
+        good: color(0x93DE97),
+        tin: color(0x0E1535),
+        on_tin: color(0xFFEFBC),
         dark: true,
     }
 }
@@ -80,23 +81,9 @@ pub fn follow_system(system: WindowAppearance, cx: &mut App) {
 }
 
 pub fn paint(id: EndpointId) -> Paint {
-    const PAINTS: [(u32, u32, u32); 8] = [
-        (0xC8321F, 0xFFD9A0, 0xFFFFFF),
-        (0xE9A91B, 0x7A3E12, 0x2B1A08),
-        (0x3E7F3A, 0xF3E27A, 0xFFFFFF),
-        (0x1F62AC, 0xA9DCF5, 0xFFFFFF),
-        (0x8D2A5C, 0xF6B7CF, 0xFFFFFF),
-        (0xE8743B, 0x5A1F2E, 0x2A0F08),
-        (0x5F4030, 0xE9C79B, 0xFFFFFF),
-        (0x147A74, 0xFFC857, 0xFFFFFF),
-    ];
-    let (fill, trim, ink) = PAINTS[id.as_bytes()[0] as usize % PAINTS.len()];
+    let (fill, trim) = felt(id.as_bytes());
+    let [r, g, b] = stitch::rgb(fill).map(|part| part.powf(2.2));
+    let light = r * 0.21 + g * 0.72 + b * 0.07;
+    let ink = if light > 0.25 { 0x1B1730 } else { 0xFFFFFF };
     Paint { fill: color(fill), trim: color(trim), ink: color(ink) }
-}
-
-pub fn tin(colors: Palette) -> Tin {
-    match colors.dark {
-        false => Tin { body: color(0xAEBBC4), rim: color(0xE9EFF2), inside: color(0x72828D) },
-        true => Tin { body: color(0x8596A2), rim: color(0xC3CED5), inside: color(0x3A4A56) },
-    }
 }

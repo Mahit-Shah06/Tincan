@@ -1,19 +1,20 @@
 use crate::wire::{self, LONGEST};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
-use iroh::endpoint::{RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::SystemTime,
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::JoinHandle};
 
 const PIECE: usize = 1024 * 1024;
 const AHEAD: usize = 4;
@@ -23,6 +24,7 @@ pub struct Item {
     pub path: PathBuf,
     pub name: String,
     pub size: u64,
+    changed: Option<SystemTime>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,7 +46,7 @@ pub fn gather(paths: &[PathBuf]) -> Result<Vec<Item>> {
 fn collect(path: &Path, name: String, items: &mut Vec<Item>) -> Result<()> {
     let about = fs::symlink_metadata(path)?;
     if about.is_file() {
-        items.push(Item { path: path.into(), name, size: about.len() });
+        items.push(Item { path: path.into(), name, size: about.len(), changed: about.modified().ok() });
     } else if about.is_dir() {
         let mut inside = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
         inside.sort_by_key(fs::DirEntry::file_name);
@@ -55,37 +57,73 @@ fn collect(path: &Path, name: String, items: &mut Vec<Item>) -> Result<()> {
     Ok(())
 }
 
-pub async fn send(mut stream: SendStream, id: u64, items: Arc<Vec<Item>>, done: Arc<AtomicU64>) -> Result<()> {
+pub enum End {
+    Whole,
+    Cut,
+}
+
+struct Outgoing {
+    stream: SendStream,
+    whole: bool,
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        if !self.whole {
+            self.stream.reset(VarInt::from_u32(0)).ok();
+        }
+    }
+}
+
+pub async fn send(conn: Connection, id: u64, items: Arc<Vec<Item>>, from: u64, done: Arc<AtomicU64>) -> Result<End> {
+    let Ok(stream) = conn.open_uni().await else { return Ok(End::Cut) };
+    let mut outgoing = Outgoing { stream, whole: false };
+    let mut head = vec![wire::FILES];
+    head.extend(id.to_be_bytes());
+    head.extend(from.to_be_bytes());
+    if outgoing.stream.write_all(&head).await.is_err() {
+        return Ok(End::Cut);
+    }
     let (tx, mut rx) = mpsc::channel::<Bytes>(AHEAD);
     let reading = tokio::task::spawn_blocking(move || {
-        let mut outlet = Outlet { piece: Vec::with_capacity(PIECE), tx };
-        outlet.write_all(&[wire::FILES])?;
-        outlet.write_all(&id.to_be_bytes())?;
+        let mut outlet = Outlet { piece: Vec::with_capacity(PIECE), skip: from, tx };
         for item in items.iter() {
             outlet.write_all(&wire::frame(&Header { name: item.name.clone(), size: item.size })?)?;
-            let mut file = File::open(&item.path).with_context(|| format!("{} could not be opened", item.name))?;
-            outlet.fill(&mut file, item.size).with_context(|| format!("{} changed while it was sent", item.name))?;
+            outlet.file(item)?;
         }
         outlet.pass_on()
     });
     while let Some(piece) = rx.recv().await {
         let length = piece.len() as u64;
-        stream.write_chunk(piece).await?;
+        if outgoing.stream.write_chunk(piece).await.is_err() {
+            return Ok(End::Cut);
+        }
         done.fetch_add(length, Ordering::Relaxed);
     }
     reading.await??;
-    stream.finish()?;
-    stream.stopped().await?;
-    Ok(())
+    outgoing.stream.finish()?;
+    outgoing.whole = true;
+    match outgoing.stream.stopped().await {
+        Ok(None) => Ok(End::Whole),
+        _ => Ok(End::Cut),
+    }
 }
 
 struct Outlet {
     piece: Vec<u8>,
+    skip: u64,
     tx: mpsc::Sender<Bytes>,
 }
 
 impl Outlet {
-    fn write_all(&mut self, mut bytes: &[u8]) -> Result<()> {
+    fn skipped(&mut self, length: u64) -> u64 {
+        let skipped = self.skip.min(length);
+        self.skip -= skipped;
+        skipped
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        let mut bytes = &bytes[self.skipped(bytes.len() as u64) as usize..];
         while !bytes.is_empty() {
             let length = bytes.len().min(PIECE - self.piece.len());
             self.piece.extend_from_slice(&bytes[..length]);
@@ -95,11 +133,21 @@ impl Outlet {
         Ok(())
     }
 
-    fn fill(&mut self, file: &mut File, mut left: u64) -> Result<()> {
+    fn file(&mut self, item: &Item) -> Result<()> {
+        let skipped = self.skipped(item.size);
+        let mut left = item.size - skipped;
+        if left == 0 {
+            return Ok(());
+        }
+        let mut file = File::open(&item.path).with_context(|| format!("{} could not be opened", item.name))?;
+        let about = file.metadata()?;
+        let same = about.len() == item.size && about.modified().ok() == item.changed;
+        ensure!(same, "{} changed while it was sent", item.name);
+        file.seek(SeekFrom::Start(skipped))?;
         while left > 0 {
             let room = (PIECE - self.piece.len()) as u64;
-            let read = file.take(room.min(left)).read_to_end(&mut self.piece)? as u64;
-            ensure!(read > 0, "it is shorter than it was");
+            let read = Read::by_ref(&mut file).take(room.min(left)).read_to_end(&mut self.piece)? as u64;
+            ensure!(read > 0, "{} changed while it was sent", item.name);
             left -= read;
             self.pass_on_if_full()?;
         }
@@ -116,28 +164,41 @@ impl Outlet {
     }
 }
 
-pub async fn receive(mut stream: RecvStream, into: PathBuf, most: u64, done: Arc<AtomicU64>) -> Result<Vec<PathBuf>> {
-    let (tx, rx) = mpsc::channel::<Vec<u8>>(AHEAD);
-    let writing = tokio::task::spawn_blocking(move || keep(Inlet { rx, piece: Vec::new(), at: 0 }, &into, most));
+#[derive(Clone)]
+pub struct Intake {
+    tx: mpsc::Sender<Vec<u8>>,
+    pub taken: Arc<AtomicU64>,
+}
+
+pub fn intake(into: PathBuf, files: u64, bytes: u64) -> (Intake, JoinHandle<Result<Vec<PathBuf>>>) {
+    let (tx, rx) = mpsc::channel(AHEAD);
+    let writing =
+        tokio::task::spawn_blocking(move || keep(Inlet { rx, piece: Vec::new(), at: 0 }, &into, files, bytes));
+    (Intake { tx, taken: Arc::default() }, writing)
+}
+
+pub async fn receive(mut stream: RecvStream, intake: Intake, done: Arc<AtomicU64>) -> End {
+    let mut from = [0; 8];
+    if stream.read_exact(&mut from).await.is_err() || u64::from_be_bytes(from) != intake.taken.load(Ordering::Relaxed) {
+        return End::Cut;
+    }
     let mut piece = vec![0; PIECE];
     let mut length = 0;
     loop {
-        let read = stream.read(&mut piece[length..]).await?;
+        let Ok(read) = stream.read(&mut piece[length..]).await else { return End::Cut };
         length += read.unwrap_or(0);
         done.fetch_add(read.unwrap_or(0) as u64, Ordering::Relaxed);
         if length == PIECE || read.is_none() {
+            let Ok(room) = intake.tx.reserve().await else { return End::Whole };
             piece.truncate(length);
-            if tx.send(std::mem::replace(&mut piece, vec![0; PIECE])).await.is_err() {
-                break;
-            }
+            room.send(std::mem::replace(&mut piece, vec![0; PIECE]));
+            intake.taken.fetch_add(length as u64, Ordering::Relaxed);
             length = 0;
         }
         if read.is_none() {
-            break;
+            return End::Whole;
         }
     }
-    drop(tx);
-    writing.await?
 }
 
 struct Inlet {
@@ -179,13 +240,14 @@ impl Inlet {
     }
 }
 
-fn keep(mut inlet: Inlet, into: &Path, most: u64) -> Result<Vec<PathBuf>> {
+fn keep(mut inlet: Inlet, into: &Path, mut files: u64, bytes: u64) -> Result<Vec<PathBuf>> {
     fs::create_dir_all(into).with_context(|| format!("{} could not be made", into.display()))?;
     let mut places = HashMap::new();
     let mut kept = Vec::new();
-    let mut left = most;
+    let mut left = bytes;
     while inlet.more() {
         let header = inlet.header()?;
+        files = files.checked_sub(1).context("More arrived than was offered.")?;
         left = left.checked_sub(header.size).context("More arrived than was offered.")?;
         let mut parts = safe_parts(&header.name)?.into_iter();
         let first = parts.next().context("A file had no name.")?;
@@ -203,9 +265,20 @@ fn keep(mut inlet: Inlet, into: &Path, most: u64) -> Result<Vec<PathBuf>> {
             return Err(error);
         }
         fs::rename(&part, &path)?;
+        #[cfg(windows)]
+        mark_as_foreign(&path);
     }
     ensure!(left == 0, "The connection ended before everything had arrived.");
     Ok(kept)
+}
+
+#[cfg(windows)]
+fn mark_as_foreign(path: &Path) {
+    let mut mark = path.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    if let Err(error) = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+        log::info!("a file is not marked as someone else's: {error}");
+    }
 }
 
 fn write_to(path: &Path, inlet: &mut Inlet, mut left: u64) -> Result<()> {
@@ -224,8 +297,10 @@ pub fn safe_parts(name: &str) -> Result<Vec<String>> {
     for part in Path::new(name).components() {
         let Component::Normal(part) = part else { bail!("A file wanted to be outside the folder.") };
         let part = part.to_str().context("A file name could not be read.")?;
-        let part: String =
-            part.chars().map(|c| if c.is_control() || r#"<>:"|?*"#.contains(c) { '_' } else { c }).collect();
+        let part: String = part
+            .chars()
+            .map(|c| if c.is_control() || wire::turns_text(c) || r#"<>:"|?*"#.contains(c) { '_' } else { c })
+            .collect();
         let part = part.trim_end_matches([' ', '.']);
         ensure!(!part.is_empty(), "A file had a name that is not allowed.");
         let stem = part.split('.').next().unwrap_or(part).trim_end().to_ascii_uppercase();
@@ -260,6 +335,7 @@ mod tests {
         }
         assert_eq!(safe_parts("a/b c.txt").unwrap(), ["a", "b c.txt"]);
         assert_eq!(safe_parts("a.txt:hidden").unwrap(), ["a.txt_hidden"]);
+        assert_eq!(safe_parts("photo\u{202E}gpj.exe").unwrap(), ["photo_gpj.exe"]);
         assert_eq!(safe_parts("con.txt/COM1/com10").unwrap(), ["_con.txt", "_COM1", "com10"]);
     }
 }

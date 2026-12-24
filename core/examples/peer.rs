@@ -1,6 +1,6 @@
 use futures::{StreamExt, executor::block_on_stream};
 use std::{collections::HashMap, env, path::PathBuf, time::Instant};
-use tincan_core::{Command, Event, Flow, Handle, Place, Saved, Standing};
+use tincan_core::{Account, Command, Event, Flow, Handle, Place, Saved, Standing};
 
 fn main() -> anyhow::Result<()> {
     let mut words = env::args().skip(1);
@@ -16,6 +16,9 @@ fn main() -> anyhow::Result<()> {
     let mut views = HashMap::new();
     let shares = env::var_os("PEER_SHARES").is_some();
     let mut called = false;
+    if let Ok(username) = env::var("PEER_USERNAME") {
+        handle.tell(Command::Enter { account: Account::New, name: username, password: "biscuits in a tin".into() });
+    }
     for event in block_on_stream(events.boxed()) {
         println!("{event:?}");
         match event {
@@ -35,7 +38,8 @@ fn main() -> anyhow::Result<()> {
                     handle.tell(Command::Send(Place::Peer(id), files.clone()));
                 }
             }
-            Event::Call { people, mine: true, .. } if shares && !people.is_empty() => handle.tell(Command::Share(true)),
+            Event::Call { people, mine: true, .. } if shares && !people.is_empty() => handle.tell(Command::Sources),
+            Event::Sources(sources) => handle.tell(Command::Share(sources.first().map(|source| source.what))),
             Event::WantsFriend(id) => handle.tell(Command::Befriend(id)),
             Event::Call { place, people, mine: false } if !people.is_empty() => handle.tell(Command::Call(place)),
             Event::Invited { group, .. } => handle.tell(Command::Join(group.id, true)),

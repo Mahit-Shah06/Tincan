@@ -6,7 +6,7 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const ALPN: &[u8] = b"tincan/0";
+pub const ALPN: &[u8] = b"tincan/1";
 pub const LONGEST: usize = 256 * 1024;
 pub const LONGEST_NAME: usize = 40;
 pub const LONGEST_TEXT: usize = 32 * 1024;
@@ -29,6 +29,8 @@ pub enum Message {
     Offer { id: u64, room: Room, names: Vec<String>, files: u64, bytes: u64 },
     Answer { id: u64, yes: bool },
     Stop { id: u64 },
+    Pause { id: u64 },
+    Resume { id: u64, from: Option<u64> },
     Kept { id: u64 },
     Invite { group: Group },
     Left { group: u64 },
@@ -36,9 +38,16 @@ pub enum Message {
     Seen,
 }
 
+pub fn turns_text(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+pub fn plain(text: &str, most: usize) -> String {
+    text.chars().filter(|c| !c.is_control() && !turns_text(*c)).take(most).collect()
+}
+
 pub fn tidy(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME).collect();
-    match name.trim() {
+    match plain(name, LONGEST_NAME).trim() {
         "" => "Someone".into(),
         name => name.into(),
     }

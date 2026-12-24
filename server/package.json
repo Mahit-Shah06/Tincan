@@ -1,0 +1,16 @@
+{
+  "name": "tincan-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "wrangler types && tsc --noEmit",
+    "dev": "wrangler d1 migrations apply tincan --local && wrangler dev",
+    "test": "bun test",
+    "deploy": "wrangler d1 migrations apply tincan --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "latest",
+    "wrangler": "latest"
+  }
+}
