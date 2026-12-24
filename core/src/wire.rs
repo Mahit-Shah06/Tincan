@@ -33,6 +33,7 @@ pub enum Message {
     Invite { group: Group },
     Left { group: u64 },
     Call { room: Room, on: bool },
+    Seen,
 }
 
 pub fn tidy(name: &str) -> String {

@@ -78,7 +78,7 @@ impl Root {
                 root.handle.tell(Command::Send(place, paths.paths().to_vec()));
             }))
             .child(self.head(place, faces, window, cx))
-            .child(div().relative().flex_1().min_h_0().child(entries).children(hint))
+            .child(self.beside_screens(place, div().relative().child(entries).children(hint), window, cx))
             .child(composer)
     }
 

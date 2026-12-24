@@ -3,6 +3,7 @@ use crate::{
     link::Link,
     node::{self, Heard, Net, Opened},
     saved::{self, Friend, Group, MOST_MEMBERS, Saved},
+    screen::{self, SCREEN, Share, View},
     voice::{Mixer, Sound},
     wire::{self, FILES, LONGEST_TEXT, Message, Room},
 };
@@ -104,6 +105,7 @@ pub enum Command {
     Call(Place),
     EndCall(Place),
     Mute(bool),
+    Share(bool),
     Quit(oneshot::Sender<()>),
 }
 
@@ -121,6 +123,9 @@ pub enum Event {
     Invited { group: Group, by: EndpointId },
     Call { place: Place, people: Vec<EndpointId>, mine: bool },
     Levels(Vec<(EndpointId, f32)>),
+    Sharing(bool),
+    Screen(EndpointId, Option<View>),
+    Drawn(EndpointId),
     Problem(String),
 }
 
@@ -181,6 +186,7 @@ struct Job {
 struct Call {
     place: Place,
     sound: Sound,
+    share: Option<Share>,
 }
 
 enum News {
@@ -192,6 +198,7 @@ enum News {
     Sent(TransferKey, Result<()>),
     Received(TransferKey, Result<Vec<PathBuf>>),
     Trouble(String),
+    ShareEnded(Result<()>),
 }
 
 struct Hub {
@@ -402,6 +409,7 @@ impl Hub {
                     call.sound.mute(muted);
                 }
             }
+            Command::Share(on) => self.share(on),
             Command::Quit(_) => {}
         }
         Ok(())
@@ -612,6 +620,7 @@ impl Hub {
             News::Stream(id, FILES, transfer, stream) => {
                 self.start_receiving(TransferKey { peer: id, id: transfer }, stream)
             }
+            News::Stream(id, SCREEN, _, stream) => self.watch(id, stream),
             News::Stream(..) => {}
             News::Closed(id, conn, why) => {
                 if self.peers.get(&id).is_some_and(|peer| peer.conn.stable_id() == conn) {
@@ -626,6 +635,12 @@ impl Hub {
             News::Sent(key, Err(error)) => self.finish(key, Flow::Stopped(format!("{error:#}"))),
             News::Sent(_, Ok(())) => {}
             News::Trouble(text) => self.problem(text),
+            News::ShareEnded(ended) => {
+                if let Err(error) = ended {
+                    self.problem(format!("Your screen is not shared. {error:#}"));
+                    self.share(false);
+                }
+            }
             News::Received(key, Ok(paths)) => {
                 self.say(key.peer, Message::Kept { id: key.id });
                 self.finish(key, Flow::Kept(paths));
@@ -689,6 +704,11 @@ impl Hub {
             Message::Call { room, on } => {
                 let Some(place) = self.place(id, room) else { return };
                 if on { self.joined_call(place, id) } else { self.left_call(place, id) }
+            }
+            Message::Seen => {
+                if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
+                    share.seen_by(id);
+                }
             }
             Message::Left { group } => {
                 self.left_call(Place::Group(group), id);
@@ -793,7 +813,7 @@ impl Hub {
         };
         let trouble = move |text| drop(news.blocking_send(News::Trouble(text)));
         match Sound::start(self.mixer.clone(), send, trouble) {
-            Ok(sound) => self.call = Some(Call { place, sound }),
+            Ok(sound) => self.call = Some(Call { place, sound, share: None }),
             Err(error) => return self.problem(format!("The call did not start: {error:#}")),
         }
         self.tell_call(place, true);
@@ -843,9 +863,54 @@ impl Hub {
         if let Err(error) = self.mixer.listen_to(&with) {
             self.problem(format!("The call has no sound: {error:#}"));
         }
-        *self.listeners.lock().unwrap() =
-            with.iter().filter_map(|id| self.peers.get(id)).map(|peer| peer.conn.clone()).collect();
+        let with = with.iter().filter_map(|id| Some((*id, self.peers.get(id)?.conn.clone())));
+        let with: Vec<_> = with.collect();
+        if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
+            share.show_to(&with);
+        }
+        *self.listeners.lock().unwrap() = with.into_iter().map(|(_, conn)| conn).collect();
         self.tell(Event::Call { place, people, mine: ours == Some(place) });
+    }
+
+    fn share(&mut self, on: bool) {
+        let Some(call) = &mut self.call else { return };
+        if on == call.share.is_some() {
+            return;
+        }
+        let place = call.place;
+        if on {
+            let news = self.news.clone();
+            match Share::start(move |ended| drop(news.blocking_send(News::ShareEnded(ended)))) {
+                Ok(share) => call.share = Some(share),
+                Err(error) => return self.problem(format!("Your screen is not shared. {error:#}")),
+            }
+        } else {
+            call.share = None;
+        }
+        self.tell(Event::Sharing(on));
+        self.call_changed(place);
+    }
+
+    fn watch(&self, id: EndpointId, mut stream: RecvStream) {
+        let with = self.call.as_ref().and_then(|call| self.calls.get(&call.place));
+        let Some(peer) = self.peers.get(&id).filter(|_| with.is_some_and(|with| with.contains(&id))) else {
+            stream.stop(VarInt::from_u32(0)).ok();
+            return;
+        };
+        let (view, out, events) = (View::default(), peer.out.clone(), self.events.clone());
+        self.tell(Event::Screen(id, Some(view.clone())));
+        tokio::spawn(async move {
+            let drew = |fresh| {
+                out.send(Message::Seen).ok();
+                if fresh {
+                    events.unbounded_send(Event::Drawn(id)).ok();
+                }
+            };
+            if let Err(error) = screen::watch(stream, view, drew).await {
+                log::info!("a screen went away: {error:#}");
+            }
+            events.unbounded_send(Event::Screen(id, None)).ok();
+        });
     }
 
     fn tell_levels(&self) {
@@ -995,7 +1060,7 @@ async fn take_streams(conn: Connection, news: mpsc::Sender<News>) {
                 let mut head = [0; 9];
                 stream.read_exact(&mut head).await?;
                 let (kind, about) = head.split_at(1);
-                ensure!(kind[0] == FILES, "an unknown kind of stream");
+                ensure!([FILES, SCREEN].contains(&kind[0]), "an unknown kind of stream");
                 Ok((kind[0], u64::from_be_bytes(about.try_into()?)))
             }
             .await;

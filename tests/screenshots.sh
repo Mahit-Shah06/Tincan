@@ -17,6 +17,16 @@ sound() {
     while true; do paplay --device=mouth "$work/speech.wav"; done &
 }
 
+watched() {
+    local seen
+    seen=$(grep -c "^seen 1200x800" "$1")
+    echo "The other side saw $seen pictures of this screen in about 6 seconds"
+    if [ "$seen" -lt 30 ]; then
+        echo "::error::The shared screen did not arrive"
+        failed=1
+    fi
+}
+
 audible() {
     timeout 6 parecord --device=ear.monitor --file-format=wav "$out/heard.wav"
     local loudest
@@ -91,7 +101,10 @@ peer Ben
 peer Chidi
 open 1200x800 light
 shoot 01-home
-peer Dilnoza Asha "The film is ready, and the photos from Sunday." "$work/Village film.mkv" "$work/Harvest photos"
+Xvfb :78 -screen 0 1920x1080x24 -nolisten tcp >/dev/null 2>&1 &
+sleep 1
+DISPLAY=:78 ffplay -v error -f lavfi -i testsrc2=size=1920x1080:rate=30 -noborder -x 1920 -y 1080 >/dev/null 2>&1 &
+DISPLAY=:78 PEER_SHARES=1 peer Dilnoza Asha "The film is ready, and the photos from Sunday." "$work/Village film.mkv" "$work/Harvest photos"
 sleep 6
 shoot 02-someone-asks
 click 915 117
@@ -107,10 +120,20 @@ shoot 05-saving
 sleep 25
 shoot 06-saved
 click 1062 68
-sleep 3
+sleep 5
 shoot 06-call
 audible
-shoot 06-call-later
+click 820 678
+sleep 2
+shoot 06-screen-filled
+act key Escape
+sleep 1
+click 1016 68
+sleep 5
+shoot 06-screens-both-ways
+click 1016 68
+sleep 1
+watched "$out/peer-Dilnoza.log"
 click 40 76
 shoot 06-call-elsewhere
 click 40 138

@@ -213,7 +213,7 @@ impl People {
             }
             Event::Invited { group, by } => self.invites.push((group.clone(), *by)),
             Event::Call { place, people, mine } => self.call(*place, people, *mine),
-            Event::WantsFriend(_) | Event::Problem(_) | Event::Levels(_) => {}
+            _ => {}
         }
     }
 

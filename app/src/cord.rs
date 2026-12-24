@@ -179,7 +179,7 @@ impl Cords {
             let Some(strand) = self.strands.get_mut(&line.to) else { continue };
             moving |= strand.step(&line, passed, now) && !calm;
             let length = (to - from).magnitude() as f32;
-            let mut slack = (length * 0.17).clamp(8., 54.);
+            let mut slack = (length * 0.17).clamp(8., if self.hang == Hang::Across { 38. } else { 54. });
             if line.reach == Reach::Thrown {
                 let reach = if calm { 0.7 } else { 0.62 + 0.24 * (now * 3.1).sin() };
                 to = from + (to - from) * reach + point(px((now * 4.7).sin() * 12.), px(26.));

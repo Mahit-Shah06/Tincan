@@ -1,5 +1,5 @@
 use futures::{StreamExt, executor::block_on_stream};
-use std::{env, path::PathBuf};
+use std::{collections::HashMap, env, path::PathBuf, time::Instant};
 use tincan_core::{Command, Event, Flow, Handle, Place, Saved, Standing};
 
 fn main() -> anyhow::Result<()> {
@@ -12,6 +12,9 @@ fn main() -> anyhow::Result<()> {
     let home = PathBuf::from(home);
     let first = Saved { name, downloads: home.join("downloads"), ..Saved::default() };
     let (handle, events) = Handle::start(home, first)?;
+    let began = Instant::now();
+    let mut views = HashMap::new();
+    let shares = env::var_os("PEER_SHARES").is_some();
     let mut called = false;
     for event in block_on_stream(events.boxed()) {
         println!("{event:?}");
@@ -31,11 +34,18 @@ fn main() -> anyhow::Result<()> {
                     handle.tell(Command::Send(Place::Peer(id), files.clone()));
                 }
             }
+            Event::Call { people, mine: true, .. } if shares && !people.is_empty() => handle.tell(Command::Share(true)),
             Event::WantsFriend(id) => handle.tell(Command::Befriend(id)),
             Event::Call { place, people, mine: false } if !people.is_empty() => handle.tell(Command::Call(place)),
             Event::Invited { group, .. } => handle.tell(Command::Join(group.id, true)),
             Event::Transfer(transfer) if !transfer.mine && transfer.flow == Flow::Offered => {
                 handle.tell(Command::Take(transfer.key, true));
+            }
+            Event::Screen(id, Some(view)) => drop(views.insert(id, view)),
+            Event::Drawn(id) => {
+                if let Some(picture) = views.get(&id).and_then(|view| view.take()) {
+                    println!("seen {}x{} at {:?}", picture.width, picture.height, began.elapsed());
+                }
             }
             _ => {}
         }

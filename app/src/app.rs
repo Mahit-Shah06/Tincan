@@ -2,6 +2,7 @@ use crate::can::{Places, can};
 use crate::cord::{Cords, Hang};
 use crate::input::{FieldEvent, TextField};
 use crate::people::{Entry, People};
+use crate::screen::Screens;
 use crate::sheet::{Close, Sheet};
 use crate::theme::{follow_system, palette};
 use crate::ui::*;
@@ -27,6 +28,9 @@ pub struct Root {
     pub hovered: Option<EndpointId>,
     pub focus: FocusHandle,
     pub muted: bool,
+    pub sharing: bool,
+    pub screens: Screens,
+    pub filling: bool,
     said: Option<SharedString>,
     silence: Task<()>,
     _watching: Vec<Subscription>,
@@ -93,6 +97,9 @@ impl Root {
             hovered: None,
             focus,
             muted: false,
+            sharing: false,
+            screens: Screens::default(),
+            filling: false,
             said: None,
             silence: Task::ready(()),
             _watching: watching,
@@ -161,6 +168,7 @@ impl Root {
             }
             Event::Call { place, people, .. } => {
                 self.muted &= self.people.on_call.is_some();
+                self.sharing &= self.people.on_call.is_some();
                 if let Some(first) =
                     people.first().filter(|_| self.people.ringing().is_some_and(|(at, _)| at == *place))
                 {
@@ -174,6 +182,14 @@ impl Root {
                 }
                 return;
             }
+            Event::Sharing(on) => self.sharing = *on,
+            Event::Screen(id, view) => {
+                self.screens.change(*id, view.clone(), cx);
+                if self.screens.is_empty() && self.filling {
+                    self.fill(false, window, cx);
+                }
+            }
+            Event::Drawn(id) => self.screens.draw(*id, window, cx),
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
         }
@@ -281,6 +297,13 @@ impl Root {
                 root.handle.tell(Command::Mute(root.muted));
                 cx.notify();
             }));
+        let (name, label) =
+            if self.sharing { ("monitor-x", "Stop sharing") } else { ("monitor-up", "Share my screen") };
+        let sharing = self.sharing;
+        let share = icon_button("share", name, label, cx)
+            .aria_toggled(if sharing { Toggled::True } else { Toggled::False })
+            .when(sharing, |el| el.bg(colors.ink.opacity(0.14)))
+            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Share(!sharing))));
         let end = pressable(div().id("end"), "End the call", cx)
             .flex()
             .flex_none()
@@ -294,7 +317,7 @@ impl Root {
             .tooltip(|_, cx| cx.new(|_| Tip("End the call")).into())
             .child(icon("phone-off", 20., colors.on_thread))
             .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::EndCall(place))));
-        div().flex().flex_none().gap(px(6.)).child(mute).child(end)
+        div().flex().flex_none().gap(px(6.)).child(mute).child(share).child(end)
     }
 
     fn call_elsewhere(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -653,7 +676,9 @@ impl Render for Root {
             .key_context("Tincan")
             .track_focus(&self.focus)
             .on_action(cx.listener(|root, _: &Close, window, cx| {
-                if root.sheet.take().is_none() && root.page.is_some() {
+                if root.filling {
+                    root.fill(false, window, cx);
+                } else if root.sheet.take().is_none() && root.page.is_some() {
                     root.go(None, window, cx);
                 }
                 cx.notify();
@@ -680,5 +705,6 @@ impl Render for Root {
             .children(self.call_elsewhere(cx))
             .child(self.asks(window, cx))
             .children(sheet)
+            .children(self.filled(cx))
     }
 }
