@@ -142,10 +142,13 @@ jobs:
         with: { tool: cargo-ndk }
       - run: |
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
-          libs=android/src/main/jniLibs
-          cargo ndk -t ${{ matrix.abi }} -P 30 -o $libs build --locked --release -p tincan --lib
-          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.target }}/libc++_shared.so" $libs/${{ matrix.abi }}/
-          ls -l $libs/${{ matrix.abi }}
+          tools=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64
+          libs=android/src/main/jniLibs/${{ matrix.abi }}
+          cargo ndk -t ${{ matrix.abi }} -P 30 -o android/src/main/jniLibs build --locked --release -p tincan --lib
+          find $libs -type f ! -name libtincan.so -delete
+          "$tools/bin/llvm-strip" -o $libs/libc++_shared.so "$tools/sysroot/usr/lib/${{ matrix.target }}/libc++_shared.so"
+          "$tools/bin/llvm-readelf" -d $libs/libtincan.so | grep NEEDED
+          ls -l $libs
       - working-directory: android
         run: ./gradlew --console=plain assembleRelease -Pabi=${{ matrix.abi }}
       - run: mv android/build/outputs/apk/release/*.apk tincan-${{ matrix.name }}.apk && ls -l *.apk
