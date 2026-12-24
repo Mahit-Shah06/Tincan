@@ -1,3 +1,4 @@
+use image::RgbaImage;
 use std::f32::consts::{PI, TAU};
 
 pub type Rgb = [f32; 3];
@@ -276,7 +277,24 @@ fn outline(kind: u8, angle: f32) -> f32 {
     }
 }
 
-pub fn patch(key: &[u8; 32], size: usize) -> Linen {
+fn seen(photo: &RgbaImage, size: usize, x: usize, y: usize) -> Rgb {
+    let side = photo.width().min(photo.height()) as f32;
+    let left = (photo.width() as f32 - side) / 2.;
+    let top = (photo.height() as f32 - side) / 2.;
+    let scale = side / size as f32;
+    let samples = scale.ceil().max(1.) as usize;
+    let mut sum = [0.; 3];
+    for (n, m) in (0..samples).flat_map(|n| (0..samples).map(move |m| (n, m))) {
+        let part = |at: usize, step: usize| (at as f32 + (step as f32 + 0.5) / samples as f32) * scale;
+        let across = ((left + part(x, n)) as u32).min(photo.width() - 1);
+        let down = ((top + part(y, m)) as u32).min(photo.height() - 1);
+        let pixel = photo.get_pixel(across, down).0;
+        sum.iter_mut().zip(pixel).for_each(|(sum, part)| *sum += f32::from(part) / 255.);
+    }
+    sum.map(|part| part / (samples * samples) as f32)
+}
+
+pub fn patch(key: &[u8; 32], size: usize, photo: Option<&RgbaImage>) -> Linen {
     let mut linen = Linen::new(size, size);
     let middle = size as f32 / 2.;
     let reach = middle * 0.95;
@@ -289,7 +307,11 @@ pub fn patch(key: &[u8; 32], size: usize) -> Linen {
             let inside = (shape(v.atan2(u)) * 0.95 - u.hypot(v) + 0.5).clamp(0., 1.);
             if inside > 0. {
                 let light = 0.93 + 0.1 * noise(x, y) + 0.05 * noise(x / 3, y / 2) - 0.09 * (v / middle);
-                linen.lay(x, y, ground.map(|part| (part * light).min(1.)), inside);
+                let color = match photo {
+                    Some(photo) => seen(photo, size, x, y),
+                    None => ground.map(|part| (part * light).min(1.)),
+                };
+                linen.lay(x, y, color, inside);
             }
         }
     }
@@ -302,6 +324,9 @@ pub fn patch(key: &[u8; 32], size: usize) -> Linen {
             (middle + angle.cos() * far, middle + angle.sin() * far)
         };
         linen.thread(at(angle, 0.86), at(angle + 0.05, 0.985), thick, trim);
+    }
+    if photo.is_some() {
+        return linen;
     }
     let creature = &CREATURES[key[2] as usize % CREATURES.len()];
     let mut threads = THREADS[key[3] as usize % THREADS.len()];

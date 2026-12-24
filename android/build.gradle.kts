@@ -13,6 +13,16 @@ android {
         versionName = file("../Cargo.toml").readLines().first { it.startsWith("version") }.split('"')[1]
         ndk { abiFilters += providers.gradleProperty("abi").getOrElse("arm64-v8a") }
     }
+    val keystore = providers.environmentVariable("TINCAN_KEYSTORE").orNull
+    if (keystore != null) {
+        signingConfigs.getByName("debug") {
+            storeFile = file(keystore)
+            storeType = "PKCS12"
+            storePassword = providers.environmentVariable("TINCAN_KEYSTORE_PASSWORD").get()
+            keyAlias = "tincan"
+            keyPassword = storePassword
+        }
+    }
     buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("debug") }
     sourceSets["main"].java.directories += "../vendor/gpui-mobile/src/android/java"
     compileOptions {

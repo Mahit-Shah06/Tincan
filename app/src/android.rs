@@ -60,6 +60,10 @@ pub fn open_downloads() {
     ask("downloads", "");
 }
 
+pub fn turn(filling: bool) {
+    ask("turn", if filling { "wide" } else { "" });
+}
+
 pub fn stay_with(people: &People, watching: bool) {
     let open: Vec<_> = people.faces().into_iter().filter(Face::is_open).map(|face| face.name).collect();
     let call = if people.on_call.is_some() { "call" } else { "" };

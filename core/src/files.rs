@@ -1,5 +1,5 @@
 use crate::wire::{self, LONGEST};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use serde::{Deserialize, Serialize};
@@ -19,12 +19,18 @@ use tokio::{sync::mpsc, task::JoinHandle};
 const PIECE: usize = 1024 * 1024;
 const AHEAD: usize = 4;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub path: PathBuf,
     pub name: String,
     pub size: u64,
     changed: Option<SystemTime>,
+}
+
+impl Item {
+    pub fn top(&self) -> PathBuf {
+        self.path.ancestors().nth(Path::new(&self.name).components().count() - 1).unwrap_or(&self.path).into()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +61,21 @@ fn collect(path: &Path, name: String, items: &mut Vec<Item>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn note(hasher: &mut blake3::Hasher, name: &str, size: u64) {
+    hasher.update(&(name.len() as u64).to_le_bytes()).update(name.as_bytes()).update(&size.to_le_bytes());
+}
+
+pub fn digest(items: &[Item]) -> Result<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    for item in items {
+        note(&mut hasher, &item.name, item.size);
+        let file = File::open(&item.path).with_context(|| format!("{} could not be opened", item.name))?;
+        let read = std::io::copy(&mut file.take(item.size), &mut hasher)?;
+        ensure!(read == item.size, "{} changed while it was read", item.name);
+    }
+    Ok(*hasher.finalize().as_bytes())
 }
 
 pub enum End {
@@ -170,10 +191,37 @@ pub struct Intake {
     pub taken: Arc<AtomicU64>,
 }
 
-pub fn intake(into: PathBuf, files: u64, bytes: u64) -> (Intake, JoinHandle<Result<Vec<PathBuf>>>) {
+#[derive(Default)]
+pub struct Taken {
+    pub tops: Vec<PathBuf>,
+    pub items: Vec<Item>,
+}
+
+impl Taken {
+    fn throw_away(&self) {
+        for top in &self.tops {
+            let gone = if top.is_dir() { fs::remove_dir_all(top) } else { fs::remove_file(top) };
+            if let Err(error) = gone {
+                log::info!("{} is left behind: {error}", top.display());
+            }
+        }
+    }
+}
+
+pub fn intake(into: PathBuf, files: u64, bytes: u64, digest: Option<[u8; 32]>) -> (Intake, JoinHandle<Result<Taken>>) {
     let (tx, rx) = mpsc::channel(AHEAD);
-    let writing =
-        tokio::task::spawn_blocking(move || keep(Inlet { rx, piece: Vec::new(), at: 0 }, &into, files, bytes));
+    let writing = tokio::task::spawn_blocking(move || {
+        let mut hasher = digest.map(|_| blake3::Hasher::new());
+        let mut taken = Taken::default();
+        let mut kept = keep(Inlet { rx, piece: Vec::new(), at: 0 }, &into, (files, bytes), hasher.as_mut(), &mut taken);
+        if hasher.map(|hasher| *hasher.finalize().as_bytes()) != digest {
+            kept = kept.and(Err(anyhow!("What arrived is not what was sent.")));
+        }
+        if kept.is_err() && digest.is_some() {
+            taken.throw_away();
+        }
+        kept.map(|()| taken)
+    });
     (Intake { tx, taken: Arc::default() }, writing)
 }
 
@@ -240,36 +288,48 @@ impl Inlet {
     }
 }
 
-fn keep(mut inlet: Inlet, into: &Path, mut files: u64, bytes: u64) -> Result<Vec<PathBuf>> {
+fn keep(
+    mut inlet: Inlet,
+    into: &Path,
+    (mut files, bytes): (u64, u64),
+    mut hasher: Option<&mut blake3::Hasher>,
+    taken: &mut Taken,
+) -> Result<()> {
     fs::create_dir_all(into).with_context(|| format!("{} could not be made", into.display()))?;
     let mut places = HashMap::new();
-    let mut kept = Vec::new();
     let mut left = bytes;
     while inlet.more() {
         let header = inlet.header()?;
+        if let Some(hasher) = &mut hasher {
+            note(hasher, &header.name, header.size);
+        }
         files = files.checked_sub(1).context("More arrived than was offered.")?;
         left = left.checked_sub(header.size).context("More arrived than was offered.")?;
         let mut parts = safe_parts(&header.name)?.into_iter();
         let first = parts.next().context("A file had no name.")?;
         let top = places.entry(first).or_insert_with_key(|first| {
             let top = unused(into, first);
-            kept.push(top.clone());
+            taken.tops.push(top.clone());
             top
         });
         let path = parts.fold(top.clone(), |path, part| path.join(part));
         let folder = path.parent().unwrap_or(into);
         fs::create_dir_all(folder)?;
         let part = unused(folder, &format!("{}.part", path.file_name().unwrap_or_default().to_string_lossy()));
-        if let Err(error) = write_to(&part, &mut inlet, header.size) {
+        if let Err(error) = write_to(&part, &mut inlet, header.size, hasher.as_deref_mut()) {
             fs::remove_file(&part).ok();
             return Err(error);
         }
         fs::rename(&part, &path)?;
         #[cfg(windows)]
         mark_as_foreign(&path);
+        if hasher.is_some() {
+            let changed = fs::metadata(&path)?.modified().ok();
+            taken.items.push(Item { path, name: header.name, size: header.size, changed });
+        }
     }
     ensure!(left == 0, "The connection ended before everything had arrived.");
-    Ok(kept)
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -281,11 +341,14 @@ fn mark_as_foreign(path: &Path) {
     }
 }
 
-fn write_to(path: &Path, inlet: &mut Inlet, mut left: u64) -> Result<()> {
+fn write_to(path: &Path, inlet: &mut Inlet, mut left: u64, mut hasher: Option<&mut blake3::Hasher>) -> Result<()> {
     let mut file = File::create(path).with_context(|| format!("{} could not be written", path.display()))?;
     while left > 0 {
         let bytes = inlet.take(left.min(PIECE as u64) as usize)?;
         file.write_all(bytes)?;
+        if let Some(hasher) = &mut hasher {
+            hasher.update(bytes);
+        }
         left -= bytes.len() as u64;
     }
     Ok(())

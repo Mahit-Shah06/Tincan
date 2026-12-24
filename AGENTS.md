@@ -11,8 +11,10 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
   requests, issues, releases or docs.
 - Conventional Commits. After the first version: an issue, a branch, and a pull request that closes it, merged with a
   title like `feat: calls (#4)`.
-- The server in `server/` knows usernames, a locked form of each password, keys and who knocks on whom, and nothing else. Files, chat and calls only go
-  over a direct connection: `node::direct` waits for one, and `node::stay_direct` hangs up without it.
+- The server in `server/` knows usernames, a locked form of each password, profiles, keys, who is online and who knocks
+  on whom, and nothing else. Files, chat and calls only go over a direct connection: `node::direct` waits for one, and
+  `node::stay_direct` hangs up without it.
+- Online is not connected. Only `Hub::connect` makes a connection people see; `Hub::visit` makes a quiet one.
 - Whatever arrives from someone else is checked where it is read: lengths in `wire.rs`, names of files in
   `files::safe_parts`, who may say what in `hub.rs`.
 
@@ -21,19 +23,25 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | Path | What |
 | --- | --- |
 | `core/src/hub.rs` | The one task that owns all state. Takes a `Command`, gives an `Event` |
+| `core/src/hub/post.rs` | Messages, groups, and catching up whoever was away |
+| `core/src/talks.rs` | Signed messages, and keeping them on disk |
 | `core/src/node.rs` | Finding people, calling them, and staying direct |
 | `core/src/desk.rs` | Talking to the username server |
 | `core/src/safety.rs` | The number both sides compare |
 | `core/src/wire.rs` | What two Tincans say to each other |
 | `core/src/files.rs` | Sending and keeping files |
 | `core/src/voice.rs` | A call: microphone, echo, Opus, lost packets, speaker |
+| `core/src/overhear.rs` | The sound of a window or of the computer, on Windows |
 | `core/src/screen.rs` | Recording, encoding and watching a screen |
 | `core/src/saved.rs` | Name, key, friends, groups and settings on disk |
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |
 | `app/src/app.rs` | The window: events, pages, asking, calls |
-| `app/src/shelf.rs`, `talk.rs`, `screen.rs`, `sheet.rs` | Its pages |
+| `app/src/shelf.rs`, `talk.rs`, `screen.rs` | Its pages |
+| `app/src/sheet.rs`, `card.rs` | What opens over them: settings and sound, people and groups |
+| `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |
 | `app/src/stitch.rs`, `linen.rs` | Drawing patches, letters and cloth as thread, and putting them on the screen |
 | `app/src/cord.rs` | The thread to someone in a conversation |
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare |
+| `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |
 | `tests/screenshots.sh` | Uses the app with real peers: files, a call that must be heard, screens that must arrive |

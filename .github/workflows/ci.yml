@@ -74,12 +74,29 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo clippy --locked -p tincan --all-targets --release -- -D warnings
       - run: cargo build --locked --release -p tincan
+      - name: Package it for Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/tincan
+          cp target/release/tincan LICENSE packaging/tincan.desktop dist/tincan/
+          cp assets/icon.svg dist/tincan/tincan.svg
+          tar -czf tincan-linux-x64.tar.gz -C dist tincan
+      - name: Package it for Windows
+        if: runner.os == 'Windows'
+        run: cp target/release/tincan.exe tincan-windows-x64.exe
+      - name: Package it for macOS
+        if: runner.os == 'macOS'
+        run: |
+          app=dist/Tincan.app/Contents
+          mkdir -p $app/MacOS $app/Resources icon.iconset
+          cp target/release/tincan $app/MacOS/
+          cp packaging/Info.plist $app/
+          for size in 16 32 128 256; do sips -z $size $size assets/icon.png --out icon.iconset/icon_${size}x${size}.png; done
+          iconutil -c icns icon.iconset -o $app/Resources/tincan.icns
+          codesign --force --deep --sign - dist/Tincan.app
+          ditto -c -k --keepParent dist/Tincan.app tincan-macos-arm64.zip
       - uses: actions/upload-artifact@v7
-        with:
-          name: tincan-${{ matrix.name }}
-          path: |
-            target/release/tincan
-            target/release/tincan.exe
+        with: { name: "tincan-${{ matrix.name }}", path: "tincan-${{ matrix.name }}.*" }
       - name: Open it on Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -100,6 +117,18 @@ jobs:
       - if: ${{ !cancelled() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v7
         with: { name: windows-screenshot, path: windows.png, if-no-files-found: ignore }
+
+  sound:
+    name: Sound on Windows
+    if: inputs.all
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with: { submodules: true }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: LABSN/sound-ci-helpers@v1
+      - run: cargo test --locked -p tincan-core --lib overhear -- --nocapture --include-ignored
 
   look:
     name: Screenshots
@@ -122,7 +151,7 @@ jobs:
           bun install --frozen-lockfile
           (bun run dev > server.log 2>&1 &)
           timeout 60 sh -c 'until curl -s -o /dev/null http://127.0.0.1:8787; do sleep 1; done'
-      - run: chmod +x bin/* && tests/screenshots.sh bin/tincan bin/peer screenshots
+      - run: tar -xzf bin/tincan-linux-x64.tar.gz -C bin && chmod +x bin/peer && tests/screenshots.sh bin/tincan/tincan bin/peer screenshots
         env: { TINCAN_SERVER: "http://127.0.0.1:8787" }
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -165,11 +194,24 @@ jobs:
           "$tools/bin/llvm-strip" -o $libs/libc++_shared.so "$tools/sysroot/usr/lib/${{ matrix.target }}/libc++_shared.so"
           "$tools/bin/llvm-readelf" -d $libs/libtincan.so | grep NEEDED
           ls -l $libs
-      - working-directory: android
-        run: ./gradlew --console=plain assembleRelease -Pabi=${{ matrix.abi }}
-      - run: mv android/build/outputs/apk/release/*.apk tincan-${{ matrix.name }}.apk && ls -l *.apk
+      - name: Build and sign the APK
+        working-directory: android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          TINCAN_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            export TINCAN_KEYSTORE="$RUNNER_TEMP/tincan.p12"
+            base64 -d <<< "$KEYSTORE" > "$TINCAN_KEYSTORE"
+          fi
+          ./gradlew --console=plain assembleRelease -Pabi=${{ matrix.abi }}
+          if [ -n "$KEYSTORE" ]; then
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs build/outputs/apk/release/*.apk |
+              tee /dev/stderr | grep -q da2ec2d8c37bef5e1367809d0562b9ab37332cb4b82b263dcc529c7ef29f30c5
+          fi
+      - run: mv android/build/outputs/apk/release/*.apk tincan-android-${{ matrix.name }}.apk && ls -l *.apk
       - uses: actions/upload-artifact@v7
-        with: { name: "tincan-android-${{ matrix.name }}", path: "tincan-${{ matrix.name }}.apk" }
+        with: { name: "tincan-android-${{ matrix.name }}", path: "tincan-android-${{ matrix.name }}.apk" }
 
   phone:
     name: Android on an emulator
@@ -191,13 +233,13 @@ jobs:
       - run: chmod +x peer
       - uses: ReactiveCircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 36
           target: google_apis
           arch: x86_64
           profile: pixel_6
           disk-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: tests/android.sh tincan-x86_64.apk ./peer phone
+          script: tests/android.sh tincan-android-x86_64.apk ./peer phone
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with: { name: phone, path: phone }

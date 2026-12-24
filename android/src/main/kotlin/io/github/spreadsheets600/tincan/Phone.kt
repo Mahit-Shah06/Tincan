@@ -10,6 +10,7 @@ import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -28,6 +29,11 @@ object Phone {
             "record" -> return if (may(activity, Manifest.permission.RECORD_AUDIO)) "yes" else ""
             "notify" -> message.split("\n", limit = 3).let { (tag, title, body) -> notify(activity, tag, title, body) }
             "downloads" -> openDownloads(activity)
+            "turn" -> activity.runOnUiThread {
+                activity.requestedOrientation =
+                    if (message == "wide") ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             "stay" -> message.split("\n", limit = 3).let { (call, watching, people) ->
                 activity.runOnUiThread { stay(activity, call.isNotEmpty(), watching.isNotEmpty(), people) }
             }

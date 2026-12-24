@@ -30,8 +30,10 @@ pub enum Ask {
     Enter { name: String, proof: String },
     Renew { proof: String },
     Leave,
-    Knock { to: Whom },
-    Answer { to: EndpointId, relay: RelayUrl },
+    Who { name: String },
+    Profile { title: String, line: String, photo: String },
+    Knock { to: Whom, look: bool },
+    Answer { to: EndpointId, relay: RelayUrl, settles: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -65,6 +67,13 @@ pub enum Note {
     Wrong,
     Locked,
     Renewed,
+    Published,
+    Who {
+        name: String,
+        title: Option<String>,
+        line: String,
+        photo: String,
+    },
     Knocked {
         to: Whom,
     },
@@ -74,11 +83,19 @@ pub enum Note {
     Knock {
         key: EndpointId,
         name: Option<String>,
+        #[serde(default)]
+        look: bool,
     },
     Answered {
         key: EndpointId,
         name: Option<String>,
         relay: RelayUrl,
+    },
+    Gone {
+        key: EndpointId,
+    },
+    Settled {
+        key: EndpointId,
     },
     Slower,
     Now {
@@ -142,7 +159,7 @@ async fn visit(
     let mut proof = HeaderValue::from_str(&format!("Tincan {me} {at} {}", HEXLOWER.encode(&signature.to_bytes())))?;
     proof.set_sensitive(true);
     let door = ClientBuilder::from_uri(uri)
-        .limits(Limits::default().max_payload_len(Some(16 * 1024)))
+        .limits(Limits::default().max_payload_len(Some(64 * 1024)))
         .add_header(AUTHORIZATION, proof)?;
     let (mut socket, _) = timeout(PATIENCE, door.connect()).await.context("no answer")??;
 
@@ -182,12 +199,12 @@ mod tests {
     #[test]
     fn notes_are_read_and_asks_are_written() {
         let key = SecretKey::from_bytes(&[7; 32]).public();
-        let note = serde_json::from_str(&format!(r#"{{"t":"knock","key":"{key}","name":null}}"#)).unwrap();
-        assert!(matches!(note, Note::Knock { key: from, name: None } if from == key));
+        let note = serde_json::from_str(&format!(r#"{{"t":"knock","key":"{key}","name":null,"look":true}}"#)).unwrap();
+        assert!(matches!(note, Note::Knock { key: from, name: None, look: true } if from == key));
         let note = serde_json::from_str(r#"{"t":"nobody","to":"asha"}"#).unwrap();
         assert!(matches!(note, Note::Nobody { to: Whom::Name(name) } if name == "asha"));
-        let ask = Ask::Knock { to: Whom::Key(key) };
-        assert_eq!(serde_json::to_string(&ask).unwrap(), format!(r#"{{"t":"knock","to":"{key}"}}"#));
+        let ask = Ask::Knock { to: Whom::Key(key), look: false };
+        assert_eq!(serde_json::to_string(&ask).unwrap(), format!(r#"{{"t":"knock","to":"{key}","look":false}}"#));
         assert_eq!(serde_json::to_string(&Ask::Leave).unwrap(), r#"{"t":"leave"}"#);
         assert!(matches!(serde_json::from_str(r#"{"t":"wrong","name":"asha"}"#).unwrap(), Note::Wrong));
         assert!(is_username("asha_7") && !is_username("Asha") && !is_username("7asha") && !is_username("as"));

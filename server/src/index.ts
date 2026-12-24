@@ -5,10 +5,17 @@ const SIGNATURE = /^[0-9a-f]{128}$/
 const NAME = /^[a-z][a-z0-9_]{2,19}$/
 const RESERVED = new Set(["admin", "administrator", "help", "official", "root", "security", "support", "system", "tincan"])
 const FRESH = 60_000
+const PHOTO = /^\/9j\/[A-Za-z0-9+/]*={0,2}$/
+const CONTROLS = /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
 const LONGEST = 1024
+const LONGEST_PROFILE = 48 * 1024
+const LONGEST_PHOTO = 44 * 1024
+const LONGEST_TITLE = 40
+const LONGEST_LINE = 120
 const MINUTE = 60_000
-const MOST_ASKED = 60
+const MOST_ASKED = 200
 const MOST_KNOCKS = 60
+const MOST_TOLD = 500
 const HOUR = 60 * MINUTE
 const MOST_TRIES = 100
 const MOST_TRIES_FROM_ONE = 10
@@ -25,6 +32,12 @@ interface Seat extends Person {
   since: number
 }
 
+interface Profile {
+  title: string
+  line: string
+  photo: string
+}
+
 interface Tries {
   since: number
   all: number
@@ -36,8 +49,10 @@ type Ask =
   | { t: "enter"; name: string; proof: string }
   | { t: "renew"; proof: string }
   | { t: "leave" }
-  | { t: "knock"; to: string }
-  | { t: "answer"; to: string; relay: string }
+  | { t: "who"; name: string }
+  | ({ t: "profile" } & Profile)
+  | { t: "knock"; to: string; look: boolean }
+  | { t: "answer"; to: string; relay: string; settles: boolean }
 
 export default {
   async fetch(request, env) {
@@ -103,22 +118,35 @@ async function newLock(proof: string): Promise<{ salt: string; lock: string }> {
 }
 
 function understand(text: string | ArrayBuffer): Ask | null {
-  if (typeof text !== "string" || text.length > LONGEST) return null
+  if (typeof text !== "string" || text.length > LONGEST_PROFILE) return null
   let ask: Partial<Record<string, unknown>> | null
   try {
     ask = JSON.parse(text)
   } catch {
     return null
   }
-  const { t, name, proof, to, relay } = ask ?? {}
+  const { t, name, proof, to, relay, look, settles } = ask ?? {}
+  if (t === "profile") return profile(ask ?? {})
+  if (text.length > LONGEST) return null
   if (t === "leave") return { t }
   if (typeof proof === "string" && KEY.test(proof)) {
     if (t === "renew") return { t, proof }
     if ((t === "join" || t === "enter") && typeof name === "string") return { t, name, proof }
   }
-  if (t === "knock" && typeof to === "string" && (KEY.test(to) || NAME.test(to))) return { t, to }
-  if (t === "answer" && typeof to === "string" && KEY.test(to) && typeof relay === "string") return { t, to, relay }
+  if (t === "who" && typeof name === "string" && NAME.test(name)) return { t, name }
+  if (t === "knock" && typeof to === "string" && (KEY.test(to) || NAME.test(to))) return { t, to, look: look === true }
+  if (t === "answer" && typeof to === "string" && KEY.test(to) && typeof relay === "string") {
+    return { t, to, relay, settles: settles === true }
+  }
   return null
+}
+
+function profile({ title, line, photo }: Partial<Record<string, unknown>>): Ask | null {
+  if (typeof title !== "string" || typeof line !== "string" || typeof photo !== "string") return null
+  const plain = !CONTROLS.test(title) && !CONTROLS.test(line)
+  const short = title !== "" && [...title].length <= LONGEST_TITLE && [...line].length <= LONGEST_LINE
+  const pictured = photo === "" || (photo.length <= LONGEST_PHOTO && PHOTO.test(photo))
+  return plain && short && pictured ? { t: "profile", title, line, photo } : null
 }
 
 export class Desk extends DurableObject<Env> {
@@ -169,26 +197,62 @@ export class Desk extends DurableObject<Env> {
       case "leave":
         await this.env.DB.prepare("DELETE FROM devices WHERE key = ?").bind(seat.key).run()
         return this.dismiss()
+      case "who": {
+        const row = await this.env.DB.prepare("SELECT title, line, photo FROM accounts WHERE name = ?")
+          .bind(ask.name)
+          .first<Profile>()
+        return reply(row ? { t: "who", name: ask.name, ...row } : { t: "nobody", to: ask.name })
+      }
+      case "profile": {
+        if (!seat.name) return reply({ t: "in", name: null })
+        const { title, line, photo } = ask
+        await this.env.DB.prepare("UPDATE accounts SET title = ?, line = ?, photo = ? WHERE name = ?")
+          .bind(title, line, photo, seat.name)
+          .run()
+        await this.tellOthers(seat, { t: "who", name: seat.name, title, line, photo })
+        return reply({ t: "published" })
+      }
       case "answer":
-        return this.env.DESK.getByName(ask.to).pass({ t: "answered", ...from, relay: ask.relay })
+        await this.remember([ask.to])
+        await this.env.DESK.getByName(ask.to).pass({ t: "answered", ...from, relay: ask.relay })
+        if (ask.settles) await this.tellOthers(seat, { t: "settled", key: ask.to })
+        return
       case "knock": {
         const keys = KEY.test(ask.to) ? [ask.to] : await this.devices(ask.to)
         if (!keys.length) return reply({ t: "nobody", to: ask.to })
         const others = keys.filter((key) => key !== seat.key)
-        await Promise.all(others.map((key) => this.env.DESK.getByName(key).knock(from)))
+        await this.remember(others)
+        await Promise.all(others.map((key) => this.env.DESK.getByName(key).knock(from, ask.look)))
         return reply({ t: "knocked", to: ask.to })
       }
     }
   }
 
-  webSocketClose(socket: WebSocket): void {
+  async webSocketClose(socket: WebSocket): Promise<void> {
     socket.close()
+    if (this.ctx.getWebSockets().some((other) => other !== socket && other.readyState === WebSocket.OPEN)) return
+    const { key } = socket.deserializeAttachment() as Seat
+    const told = (await this.ctx.storage.get<string[]>("told")) ?? []
+    await this.ctx.storage.delete("told")
+    await Promise.all(told.map((other) => this.env.DESK.getByName(other).pass({ t: "gone", key })))
   }
 
-  knock(from: Person): void {
+  private async remember(keys: string[]): Promise<void> {
+    const told = (await this.ctx.storage.get<string[]>("told")) ?? []
+    const all = [...new Set([...told, ...keys])].slice(-MOST_TOLD)
+    if (all.length > told.length) await this.ctx.storage.put("told", all)
+  }
+
+  private async tellOthers({ key, name }: Person, note: object): Promise<void> {
+    if (!name) return
+    const others = (await this.devices(name)).filter((other) => other !== key)
+    await Promise.all(others.map((other) => this.env.DESK.getByName(other).pass(note)))
+  }
+
+  knock(from: Person, look: boolean): void {
     if (Date.now() - this.since > MINUTE) [this.knocks, this.since] = [0, Date.now()]
     this.knocks += 1
-    if (this.knocks <= MOST_KNOCKS) this.pass({ t: "knock", ...from })
+    if (this.knocks <= MOST_KNOCKS) this.pass({ t: "knock", ...from, look })
   }
 
   pass(note: object): void {

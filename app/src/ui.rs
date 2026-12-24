@@ -53,13 +53,14 @@ pub enum Tone {
     Quiet,
 }
 
-pub fn button(id: impl Into<ElementId>, label: &'static str, tone: Tone, cx: &App) -> Stateful<Div> {
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: Tone, cx: &App) -> Stateful<Div> {
     let colors = palette(cx);
+    let label = label.into();
     let (ground, ink) = match tone {
         Tone::Thread => (colors.thread, colors.on_thread),
         Tone::Quiet => (colors.ink.opacity(0.09), colors.ink),
     };
-    pressable(div().id(id), label, cx)
+    pressable(div().id(id), label.clone(), cx)
         .flex()
         .flex_none()
         .items_center()
@@ -90,6 +91,59 @@ pub fn icon_button(id: impl Into<ElementId>, name: &'static str, label: &'static
         .active(|s| s.opacity(0.6))
         .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
         .child(icon(name, 20., ink))
+}
+
+pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {
+    let colors = palette(cx);
+    let knob = div().size(px(22.)).rounded(px(8.)).bg(colors.on_thread).with_spring(
+        "knob",
+        SpringAnimation::new(lively()).to(if on { 20. } else { 0. }),
+        |el, x: f32| el.ml(px(x.max(0.))),
+    );
+    pressable(div().id(id), label, cx)
+        .role(Role::Switch)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex_none()
+        .w(px(50.))
+        .h(px(30.))
+        .p(px(2.))
+        .rounded(px(12.))
+        .bg(if on { colors.thread } else { colors.ink.opacity(0.3) })
+        .child(knob)
+}
+
+pub fn about(heading: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Div {
+    let colors = palette(cx);
+    div()
+        .flex_1()
+        .min_w_0()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(heading.into()))
+        .child(div().text_color(colors.soft).text_size(px(14.)).line_height(px(20.)).child(text.into()))
+}
+
+pub fn row(about: Div, control: impl IntoElement) -> Div {
+    div().flex().items_center().gap(px(16.)).child(about).child(control)
+}
+
+pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {
+    let colors = palette(cx);
+    let label = label.into();
+    let (ground, ink) = if on { (colors.thread, colors.on_thread) } else { (colors.ink.opacity(0.1), colors.ink) };
+    pressable(div().id(id), label.clone(), cx)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(34.))
+        .px(px(14.))
+        .rounded(px(17.))
+        .bg(ground)
+        .text_color(ink)
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .hover(move |s| s.bg(ground.blend(colors.ink.opacity(0.1))))
+        .active(|s| s.opacity(0.75))
+        .child(label)
 }
 
 pub fn badge(count: usize, cx: &App) -> Div {

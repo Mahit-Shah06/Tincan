@@ -15,6 +15,7 @@ pub struct Palette {
     pub good: Hsla,
     pub tin: Hsla,
     pub on_tin: Hsla,
+    pub stage: Hsla,
     pub dark: bool,
 }
 
@@ -44,6 +45,7 @@ fn light() -> Palette {
         good: color(0x1A683E),
         tin: color(0x1D3F94),
         on_tin: color(0xFFF1BE),
+        stage: color(0x0B0F24),
         dark: false,
     }
 }
@@ -61,6 +63,7 @@ fn dark() -> Palette {
         good: color(0x93DE97),
         tin: color(0x0E1535),
         on_tin: color(0xFFEFBC),
+        stage: color(0x060918),
         dark: true,
     }
 }

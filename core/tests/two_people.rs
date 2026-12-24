@@ -5,7 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
-use tincan_core::{Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Saved, Standing, TransferKey};
+use tincan_core::{
+    Account, Command, EndpointId, Event, Flow, Handle, Link, List, Place, Profile, Saved, Shown, Standing, TransferKey,
+};
 
 struct Person {
     home: TempDir,
@@ -13,15 +15,24 @@ struct Person {
     events: UnboundedReceiver<Event>,
     id: EndpointId,
     link: Link,
+    past: Vec<Shown>,
 }
 
 impl Person {
     async fn new(name: &str) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        Self::back(tempfile::tempdir().unwrap(), name).await
+    }
+
+    async fn back(home: TempDir, name: &str) -> Self {
         let saved = Saved { name: name.into(), downloads: home.path().join("downloads"), ..Saved::default() };
         let (handle, mut events) = Handle::start(home.path().join("data"), saved).unwrap();
         let id = wait(&mut events, |event| match event {
             Event::Ready(id, _) => Some(id),
+            _ => None,
+        })
+        .await;
+        let past = wait(&mut events, |event| match event {
+            Event::Past(past) => Some(past),
             _ => None,
         })
         .await;
@@ -30,7 +41,12 @@ impl Person {
             _ => None,
         })
         .await;
-        Self { home, handle, events, id, link }
+        Self { home, handle, events, id, link, past }
+    }
+
+    async fn leave(self) -> TempDir {
+        self.handle.quit().await.unwrap();
+        self.home
     }
 
     async fn standing(&mut self, wanted: Standing) {
@@ -51,7 +67,7 @@ impl Person {
 
     async fn text(&mut self) -> (Place, EndpointId, String) {
         wait(&mut self.events, |event| match event {
-            Event::Said { place, from, text } => Some((place, from, text)),
+            Event::Said(said) => Some((said.place, said.from, said.text)),
             _ => None,
         })
         .await
@@ -90,6 +106,30 @@ async fn connect(caller: &mut Person, called: &mut Person) {
     called.handle.tell(Command::Admit(caller.id, true));
     called.standing(Standing::Open).await;
     caller.standing(Standing::Open).await;
+}
+
+async fn befriend(one: &mut Person, other: &mut Person) {
+    one.handle.tell(Command::Befriend(other.id));
+    wait(&mut other.events, |event| matches!(event, Event::WantsFriend(_)).then_some(())).await;
+    other.handle.tell(Command::Befriend(one.id));
+    for person in [one, other] {
+        wait(&mut person.events, |event| {
+            matches!(event, Event::Saved(saved) if !saved.friends.is_empty()).then_some(())
+        })
+        .await;
+    }
+}
+
+async fn join(person: &mut Person) -> u64 {
+    let group = wait(&mut person.events, |event| match event {
+        Event::Invited { group, .. } => Some(group.id),
+        _ => None,
+    })
+    .await;
+    person.handle.tell(Command::Join(group, true));
+    let joined = |event| matches!(event, Event::Saved(saved) if !saved.groups.is_empty()).then_some(());
+    wait(&mut person.events, joined).await;
+    group
 }
 
 fn fill(path: &Path, length: usize) -> Vec<u8> {
@@ -158,35 +198,87 @@ async fn strangers_are_not_heard_until_let_in() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn friends_and_groups_find_each_other_again() {
+async fn friends_connect_when_they_want_and_messages_find_their_way() {
     let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
     connect(&mut ann, &mut ben).await;
-    ann.handle.tell(Command::Befriend(ben.id));
-    wait(&mut ben.events, |event| matches!(event, Event::WantsFriend(_)).then_some(())).await;
-    ben.handle.tell(Command::Befriend(ann.id));
-    let friends = |event| match event {
-        Event::Saved(saved) if !saved.friends.is_empty() => Some(saved),
-        _ => None,
-    };
-    wait(&mut ann.events, friends).await;
-    wait(&mut ben.events, friends).await;
-
+    befriend(&mut ann, &mut ben).await;
     ann.handle.tell(Command::Gather("Trip".into(), vec![ben.id]));
-    let group = wait(&mut ben.events, |event| match event {
-        Event::Invited { group, .. } => Some(group),
-        _ => None,
-    })
-    .await;
-    ben.handle.tell(Command::Join(group.id, true));
-    wait(&mut ben.events, |event| matches!(event, Event::Saved(saved) if !saved.groups.is_empty()).then_some(())).await;
-    ann.handle.tell(Command::Say(Place::Group(group.id), "all of you".into()));
-    assert_eq!(ben.text().await, (Place::Group(group.id), ann.id, "all of you".into()));
+    let group = Place::Group(join(&mut ben).await);
+    ann.handle.tell(Command::Say(group, "all of you".into()));
+    assert_eq!(ben.text().await, (group, ann.id, "all of you".into()));
 
     ann.handle.tell(Command::HangUp(ben.id));
     ann.standing(Standing::Away(None)).await;
     ben.standing(Standing::Away(None)).await;
+    ann.handle.tell(Command::Say(Place::Peer(ben.id), "read this later".into()));
+    let read = wait(&mut ben.events, |event| match event {
+        Event::Person { standing: Standing::Open, .. } => panic!("they are connected again"),
+        Event::Said(said) => Some(said.text),
+        _ => None,
+    })
+    .await;
+    assert_eq!(read, "read this later");
+    wait(&mut ann.events, |event| matches!(event, Event::Arrived { .. }).then_some(())).await;
+
+    ben.handle.tell(Command::Meet(ann.id));
     ben.standing(Standing::Open).await;
     ann.standing(Standing::Open).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_was_away_hears_from_who_was_there() {
+    let (mut ann, mut ben, mut chidi) =
+        (Person::new("Ann").await, Person::new("Ben").await, Person::new("Chidi").await);
+    connect(&mut ann, &mut ben).await;
+    connect(&mut ann, &mut chidi).await;
+    ann.handle.tell(Command::Gather("Trip".into(), vec![ben.id, chidi.id]));
+    let group = Place::Group(join(&mut ben).await);
+    join(&mut chidi).await;
+    let chidi = chidi.leave().await;
+
+    let photo = fill(&ann.home.path().join("photos/lake.jpg"), 3_000_000);
+    ann.handle.tell(Command::Say(group, "we are at the lake".into()));
+    ann.handle.tell(Command::Send(group, vec![ann.home.path().join("photos")]));
+    assert_eq!(ben.text().await.2, "we are at the lake");
+    let (key, _) = ben.transfer(|flow| *flow == Flow::Offered).await;
+    assert_eq!(key.peer, ann.id);
+    ben.handle.tell(Command::Take(key, true));
+    ben.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
+    let ann_id = ann.id;
+    ann.leave().await;
+
+    let mut chidi = Person::back(chidi, "Chidi").await;
+    assert_eq!(chidi.text().await, (group, ann_id, "we are at the lake".into()));
+    let (key, _) = chidi.transfer(|flow| *flow == Flow::Offered).await;
+    assert_eq!(key.peer, ann_id);
+    chidi.handle.tell(Command::Take(key, true));
+    chidi.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
+    assert!(fs::read(chidi.downloads().join("photos/lake.jpg")).unwrap() == photo);
+
+    let mut chidi = Person::back(chidi.leave().await, "Chidi").await;
+    let is_ben = |event| matches!(event, Event::Nearby(near) if near.iter().any(|near| near.id == ben.id));
+    wait(&mut chidi.events, |event| is_ben(event).then_some(())).await;
+    let past = chidi.past;
+    assert!(matches!(&past[0], Shown::Said(said) if said.text == "we are at the lake"));
+    assert!(matches!(&past[1], Shown::Files(transfer) if matches!(transfer.flow, Flow::Kept(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_from_a_trusted_friend_are_taken() {
+    let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
+    connect(&mut ann, &mut ben).await;
+    befriend(&mut ann, &mut ben).await;
+    ben.handle.tell(Command::Lists(vec![List { name: "Family".into(), members: vec![ann.id], takes: true }]));
+    wait(&mut ben.events, |event| matches!(event, Event::Saved(saved) if !saved.lists.is_empty()).then_some(())).await;
+    ann.handle.tell(Command::HangUp(ben.id));
+    ann.standing(Standing::Away(None)).await;
+    ann.handle.tell(Command::Meet(ben.id));
+    ann.standing(Standing::Open).await;
+    let file = ann.home.path().join("letter.txt");
+    let letter = fill(&file, 5000);
+    ann.handle.tell(Command::Send(Place::Peer(ben.id), vec![file]));
+    ben.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
+    assert!(fs::read(ben.downloads().join("letter.txt")).unwrap() == letter);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -239,6 +331,10 @@ async fn a_paused_folder_goes_on_and_arrives_whole() {
     ben.transfer(|flow| *flow == Flow::Paused).await;
     ann.handle.tell(Command::Resume(mirrored));
     ben.transfer(|flow| *flow == Flow::Going).await;
+    for _ in 0..10 {
+        ben.handle.tell(Command::Pause(key));
+        ben.handle.tell(Command::Resume(key));
+    }
     ben.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
     ann.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
     assert!(fs::read(ben.downloads().join("trip/a.bin")).unwrap() == first);
@@ -292,6 +388,17 @@ async fn a_username_is_enough_to_connect() {
     ben.handle.tell(enter(Account::New, &theirs, "thread and needle"));
     assert_eq!(wait(&mut ben.events, named).await, theirs);
 
+    ann.handle.tell(Command::Profile(Profile { line: "By the lake".into(), photo: Vec::new() }));
+    wait(&mut ann.events, |event| matches!(event, Event::Profile(..)).then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ben.handle.tell(Command::Look(hers.clone()));
+    let found = wait(&mut ben.events, |event| match event {
+        Event::Found { username, name, profile } => Some((username, name, profile.line)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(found, (hers, Some("Ann".into()), "By the lake".into()));
+
     ann.handle.tell(Command::Find("test_nobody_at_all".into()));
     wait(&mut ann.events, |event| matches!(event, Event::Sought { exists: false, .. }).then_some(())).await;
     ann.handle.tell(Command::Find(theirs.clone()));
@@ -304,4 +411,33 @@ async fn a_username_is_enough_to_connect() {
     };
     assert_eq!(wait(&mut ann.events, known).await, (ben.id, theirs, false));
     ann.standing(Standing::Open).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the server, see TINCAN_SERVER"]
+async fn a_phone_and_a_computer_share_a_username() {
+    let (mut phone, mut computer) = (Person::new("Ann").await, Person::new("Ann's computer").await);
+    let unique =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000_000;
+    let name = format!("test_two{unique}");
+    let enter = |account| Command::Enter { account, name: name.clone(), password: "biscuits in a tin".into() };
+    let named = |event| match event {
+        Event::Saved(saved) => saved.username,
+        _ => None,
+    };
+    phone.handle.tell(enter(Account::New));
+    wait(&mut phone.events, named).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    computer.handle.tell(enter(Account::Mine));
+    let adopted = |event| matches!(event, Event::Saved(saved) if saved.name == "Ann").then_some(());
+    wait(&mut computer.events, adopted).await;
+    let other = computer.id;
+    let online = |event| matches!(event, Event::Online(there) if there.contains(&other)).then_some(());
+    wait(&mut phone.events, online).await;
+    phone.handle.tell(Command::Meet(computer.id));
+    computer.standing(Standing::Asking).await;
+    computer.handle.tell(Command::Admit(phone.id, true));
+    let friends = |event| matches!(event, Event::Saved(saved) if !saved.friends.is_empty()).then_some(());
+    wait(&mut phone.events, friends).await;
+    wait(&mut computer.events, friends).await;
 }

@@ -1,36 +1,77 @@
-# Tincan
+<p align="center"><img src="assets/readme/banner.svg" alt="Tincan. Files, chat, calls and screens. Straight from you to them." width="100%"></p>
 
-The tin that should have biscuits in it, and has a needle and thread. Files, chat, calls and screens go straight from
-one device to another, on Windows, Linux, macOS and Android.
+<p align="center">
+  <a href="https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-windows-x64.exe"><img src="assets/readme/windows.svg" alt="Download for Windows" width="23%"></a>
+  <a href="https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-linux-x64.tar.gz"><img src="assets/readme/linux.svg" alt="Download for Linux" width="23%"></a>
+  <a href="https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-macos-arm64.zip"><img src="assets/readme/macos.svg" alt="Download for macOS" width="23%"></a>
+  <a href="https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-android-arm64.apk"><img src="assets/readme/android.svg" alt="Download for Android" width="23%"></a>
+</p>
 
-![Everyone as a patch sewn on cloth](docs/home.png)
+![Everyone as a patch sewn on cloth, on a computer and on a phone](assets/readme/home.webp)
 
-- **Files and folders** of any size. Pause them, go on later, and they go on by themselves after a lost connection.
-- **Messages**, while you are connected.
-- **Calls**, between two people or a whole group, with a screen or a single window to show. Change it while you share.
-- **Friends and groups.** Friends are let in without asking.
-- **An account** with a username that stays yours, so people find you from anywhere, on all your devices.
+Two tins and a string: that was a telephone once. Tincan is the string. What you send goes from your device to theirs,
+and nobody holds it in between. It is written in Rust with [GPUI](https://github.com/zed-industries/gpui), and drawn as
+needlework.
+
+## Send anything
+
+Drop a file or a whole folder on someone. No size limit, no upload first, no waiting for a server: on your own network it
+goes as fast as the network does. Pause it, go on later, and after a lost connection it goes on by itself. Friends you
+trust can have their files saved without being asked, one by one or a whole list at once.
+
+## Call, and show them
+
+![A call with a shared screen, and the same call on a phone](assets/readme/call.webp)
+
+Talk with one person or a group, and show a window or the whole screen. **Sharp** keeps every letter clear. **Smooth**
+gives films and games 60 pictures a second. On Windows, the sound of what you share comes along. Everybody has a volume of
+their own, noise stays out of your voice, and you can hear yourself before you call.
+
+## Nobody misses anything
+
+- **Online is not connected.** You see who is there. The thread between you appears when you press **Connect**, and is
+  cut when you press **Disconnect**.
+- **Messages stay** on your device. One for a friend who is away waits there, and goes out when you are both online.
+- **Groups catch up.** Whoever was away gets the messages and files from anyone who was there, signed by who wrote them.
+- **All your devices** share one username, and find each other.
+
+## Find each other
+
+| Where they are | What to do |
+| --- | --- |
+| On the same network | Nothing. They appear by themselves |
+| Anywhere else | Type their username, and they let you in |
+| Without any server | Give them the link from your settings |
+
+The username server introduces people. It knows your username, name, line and photo, and never sees your password,
+files, messages or calls. [`docs/security.md`](docs/security.md) says who sees what, and where it stops.
 
 ## Get it
 
-Every build of `main` is kept for a while on the [Actions page](https://github.com/SpreadSheets600/Tincan/actions):
-open the newest one and take `tincan-windows-x64`, `tincan-linux-x64` or `tincan-android-arm64`. Windows and Android warn
-about it, because it is not signed by a known company. On Android, uninstall the old one first. For
-`tincan-macos-arm64`, run the CI workflow by hand with the box for macOS ticked.
+| | |
+| --- | --- |
+| [**Windows**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-windows-x64.exe) | One file, nothing to install. It is not signed, so SmartScreen asks once |
+| [**Linux**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-linux-x64.tar.gz) | Needs Vulkan and PipeWire. Wayland and X11 |
+| [**macOS**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-macos-arm64.zip) | Apple silicon. Right-click and Open the first time |
+| [**Android**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-android-arm64.apk) | 11 or newer, 64-bit ARM |
 
-## Get to someone
-
-Type their username. They are asked, and when they let you in the two devices connect directly.
-
-People on the same network appear by themselves. Press them to connect. A link, from the settings,
-connects without a username or a server.
+What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/releases).
 
 ## Good to know
 
-- The username server only introduces people. What you send never passes through it.
-  [`docs/security.md`](docs/security.md) says who sees what.
 - A few networks allow no direct connection at all, mostly mobile ones on both sides. Tincan then says so instead of
   sending your things through someone else.
 - A paused file goes on as long as both have Tincan open. Closing it starts the file over.
-- On Windows and X11, the pointer is not in what you share. On Wayland, the system chooses what can be shared.
-- Android shows screens but does not share its own.
+- Android shows screens and plays their sound, but does not share its own.
+- On Wayland, the system chooses what can be shared.
+
+## Build it
+
+GitHub does: push a branch, and [`ci.yml`](.github/workflows/ci.yml) builds and tests all four.
+[`AGENTS.md`](AGENTS.md) says what is where.
+
+## Thanks
+
+GPL-3.0-or-later. Direct connections come from [iroh](https://github.com/n0-computer/iroh), the phone runs on
+[gpui-mobile](https://github.com/itsbalamurali/gpui-mobile), and icons are from [Lucide](https://lucide.dev) (ISC). Fonts: Gabarito and
+Instrument Sans (OFL). The animals are ours.

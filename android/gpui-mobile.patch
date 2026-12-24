@@ -1,5 +1,29 @@
+diff --git a/src/android/java/dev/gpui/mobile/GpuiInputActivity.java b/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
+index f653eaa..988a08a 100644
+--- a/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
++++ b/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
+@@ -45,6 +45,12 @@ public class GpuiInputActivity extends NativeActivity {
+         super.onCreate(state);
+         AccessibilityManager manager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+         if (manager != null) manager.addAccessibilityStateChangeListener(a11yListener);
++        // Edge to edge, the keyboard neither resizes the window nor moves its content, so the
++        // native side only learns of it from the insets.
++        getWindow().getDecorView().setOnApplyWindowInsetsListener((view, insets) -> {
++            nativeInsetsChanged();
++            return view.onApplyWindowInsets(insets);
++        });
+     }
+ 
+     @Override protected void onDestroy() {
+@@ -312,4 +318,6 @@ public class GpuiInputActivity extends NativeActivity {
+     private static native void nativeA11yClients(boolean connected);
+ 
+     private static native void nativeA11yHostOffset(int x, int y);
++
++    private static native void nativeInsetsChanged();
+ }
 diff --git a/src/android/jni.rs b/src/android/jni.rs
-index e2bc9a6..5105bda 100644
+index e2bc9a6..f59b674 100644
 --- a/src/android/jni.rs
 +++ b/src/android/jni.rs
 @@ -98,7 +98,8 @@ static BACK_DOWN_CONSUMED: AtomicBool = AtomicBool::new(false);
@@ -12,3 +36,24 @@ index e2bc9a6..5105bda 100644
          return false;
      }
      if is_down {
+@@ -1895,6 +1896,20 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yHostOf
+     super::a11y::set_host_offset(f64::from(x), f64::from(y));
+ }
+ 
++/// Called from `GpuiInputActivity` when the window insets change, which is all the soft
++/// keyboard does to an edge-to-edge window.
++///
++/// # Safety
++/// Called by JNI on the UI thread.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeInsetsChanged(
++    _env: *mut c_void,
++    _class: *mut c_void,
++) {
++    WINDOW_RESIZED_PENDING.store(true, Ordering::Relaxed);
++    super::frame_source::wake();
++}
++
+ // ── tests ─────────────────────────────────────────────────────────────────────
+ 
+ // ── JNI export for GpuiActivity splash screen ────────────────────────────────

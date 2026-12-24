@@ -81,6 +81,18 @@ echo "Typed $link"
 adb shell cat /sdcard/view.xml | grep -o 'text="tincan:[^"]*"'
 sleep 6
 shoot 03-connected
+press "Write something"
+sleep 2
+shoot 04-writing
+adb shell uiautomator dump /sdcard/view.xml >/dev/null 2>&1
+adb pull /sdcard/view.xml "$out/view.xml" >/dev/null 2>&1
+low=$(grep -oE 'content-desc="Send"[^>]*bounds="[^"]*"' "$out/view.xml" | grep -oE '[0-9]+\]"$' | tr -dc 0-9)
+echo "The message box ends at ${low:-nowhere}"
+[ "${low:-9999}" -lt 1750 ] || fail "The keyboard covers the message box"
+adb shell input text "On%smy%sway"
+adb shell input keyevent BACK
+sleep 1
+press "Send"
 press "Save"
 sleep 8
 shoot 05-saved

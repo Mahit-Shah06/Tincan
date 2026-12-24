@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tincan
+Comment=Files, chat, calls and screens, straight to the other person
+Exec=tincan
+Icon=tincan
+Categories=Network;FileTransfer;InstantMessaging;
+StartupWMClass=tincan

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr, Watcher,
-    address_lookup::{AddressLookup, EndpointData, Error as LookupError, Item as Found},
+    address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item as Found},
     endpoint::{
         BindOpts, Builder, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream, SendStream, VarInt,
         presets,
@@ -23,6 +23,7 @@ use std::{
 };
 use tokio::{sync::mpsc, task::JoinSet, time::timeout};
 
+const PHONE: bool = cfg!(target_os = "android");
 const PATIENCE: Duration = Duration::from_secs(20);
 const PUNCH: Duration = Duration::from_secs(15);
 const SILENCE: Duration = Duration::from_secs(15);
@@ -35,6 +36,8 @@ pub struct Opened {
     pub name: String,
     pub addr: EndpointAddr,
     pub mine: bool,
+    pub quiet: bool,
+    pub phone: bool,
 }
 
 pub type Welcome = Arc<Mutex<HashSet<EndpointId>>>;
@@ -56,6 +59,7 @@ pub struct Net {
 struct Shout {
     mdns: MdnsAddressLookup,
     name: String,
+    heard: mpsc::Sender<Heard>,
 }
 
 impl AddressLookup for Shout {
@@ -66,7 +70,13 @@ impl AddressLookup for Shout {
     }
 
     fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Found, LookupError>>> {
-        self.mdns.resolve(id)
+        let heard = self.heard.clone();
+        let tell = move |found: &Result<Found, LookupError>| {
+            if let Ok(found) = found {
+                heard.try_send(near(found.endpoint_info().clone())).ok();
+            }
+        };
+        Some(self.mdns.resolve(id)?.inspect(tell).boxed())
     }
 }
 
@@ -93,7 +103,11 @@ impl Net {
         tasks.spawn(listen(endpoint.clone(), saved.name.clone(), welcome, heard.clone()));
         match MdnsAddressLookup::builder().advertise(!saved.hidden).service_name("tincan").build(endpoint.id()) {
             Ok(mdns) => {
-                endpoint.address_lookup()?.add(Shout { mdns: mdns.clone(), name: saved.name.clone() });
+                endpoint.address_lookup()?.add(Shout {
+                    mdns: mdns.clone(),
+                    name: saved.name.clone(),
+                    heard: heard.clone(),
+                });
                 tasks.spawn(look_around(mdns, heard));
             }
             Err(error) => log::warn!("people nearby cannot be found: {error:#}"),
@@ -129,14 +143,16 @@ async fn watch(endpoint: Endpoint, heard: mpsc::Sender<Heard>) {
     }
 }
 
+fn near(info: EndpointInfo) -> Heard {
+    let name = info.user_data().map(|name| wire::tidy(name.as_ref())).unwrap_or_default();
+    Heard::Near(info.endpoint_id, name, info.into_endpoint_addr())
+}
+
 async fn look_around(mdns: MdnsAddressLookup, heard: mpsc::Sender<Heard>) {
     let mut events = mdns.subscribe().await;
     while let Some(event) = events.next().await {
         let news = match event {
-            DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                let name = endpoint_info.user_data().map(|name| wire::tidy(name.as_ref())).unwrap_or_default();
-                Heard::Near(endpoint_info.endpoint_id, name, endpoint_info.into_endpoint_addr())
-            }
+            DiscoveryEvent::Discovered { endpoint_info, .. } => near(endpoint_info),
             DiscoveryEvent::Expired { endpoint_id } => Heard::Far(endpoint_id),
             _ => continue,
         };
@@ -160,7 +176,7 @@ async fn listen(endpoint: Endpoint, name: String, welcome: Welcome, heard: mpsc:
             incoming.refuse();
             continue;
         }
-        let hello = Message::Hello { name: name.clone(), addr: endpoint.addr() };
+        let hello = Message::Hello { name: name.clone(), addr: endpoint.addr(), quiet: false, phone: PHONE };
         let heard = heard.clone();
         answering.spawn(async move {
             match timeout(PATIENCE, answer(incoming, hello)).await {
@@ -176,29 +192,31 @@ async fn answer(incoming: Incoming, hello: Message) -> Result<Opened> {
     let conn = incoming.await?;
     direct(&conn).await?;
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let (name, addr) = greeting(&conn, &mut recv).await?;
+    let (name, addr, quiet, phone) = greeting(&conn, &mut recv).await?;
     wire::write(&mut send, &hello).await?;
-    Ok(Opened { conn, send, recv, name, addr, mine: false })
+    Ok(Opened { conn, send, recv, name, addr, mine: false, quiet, phone })
 }
 
-pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String) -> Result<Opened> {
+pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String, quiet: bool) -> Result<Opened> {
     let relays = RelayMode::Default.relay_map();
     addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(url) if !relays.contains(url)));
     let calling = async {
         let conn = endpoint.connect(addr, ALPN).await?;
         direct(&conn).await?;
         let (mut send, mut recv) = conn.open_bi().await?;
-        wire::write(&mut send, &Message::Hello { name, addr: endpoint.addr() }).await?;
-        let (name, addr) = greeting(&conn, &mut recv).await?;
-        Ok(Opened { conn, send, recv, name, addr, mine: true })
+        wire::write(&mut send, &Message::Hello { name, addr: endpoint.addr(), quiet, phone: PHONE }).await?;
+        let (name, addr, _, phone) = greeting(&conn, &mut recv).await?;
+        Ok(Opened { conn, send, recv, name, addr, mine: true, quiet, phone })
     };
     timeout(PATIENCE, calling).await.map_err(|_| anyhow!("There was no answer."))?
 }
 
-async fn greeting(conn: &Connection, recv: &mut RecvStream) -> Result<(String, EndpointAddr)> {
-    let Message::Hello { name, addr } = wire::read(recv).await? else { bail!("The other side did not say hello.") };
+async fn greeting(conn: &Connection, recv: &mut RecvStream) -> Result<(String, EndpointAddr, bool, bool)> {
+    let Message::Hello { name, addr, quiet, phone } = wire::read(recv).await? else {
+        bail!("The other side did not say hello.")
+    };
     ensure!(addr.id == conn.remote_id(), "The other side is not who it says it is.");
-    Ok((wire::tidy(&name), addr))
+    Ok((wire::tidy(&name), addr, quiet, phone))
 }
 
 async fn direct(conn: &Connection) -> Result<()> {

@@ -1,14 +1,15 @@
 use crate::cord::Cords;
 use crate::input::{FieldEvent, TextField};
-use crate::linen::{Places, patch, seam};
-use crate::people::People;
+use crate::linen::{Places, patch, seam, show_photo};
+use crate::people::{Face, People};
+use crate::photo;
 use crate::screen::Screens;
 use crate::sheet::{Close, Purpose, Sheet};
 use crate::theme::{follow_system, palette};
 use crate::ui::*;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{prelude::*, *};
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 use tincan_core::{Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Reach, Standing, What};
 
 pub struct Root {
@@ -27,6 +28,13 @@ pub struct Root {
     pub sharing: Option<What>,
     pub screens: Screens,
     pub filling: bool,
+    pub controls: bool,
+    pub hiding: Task<()>,
+    pub level: f32,
+    second: u64,
+    pub list: Option<usize>,
+    pub picked: Option<u64>,
+    pub sure: Option<&'static str>,
     said: Option<SharedString>,
     silence: Task<()>,
     _watching: Vec<Subscription>,
@@ -72,6 +80,7 @@ impl Root {
                 follow_system(window.appearance(), cx);
                 cx.notify();
             }),
+            cx.on_focus_lost(window, |root, window, cx| window.focus(&root.focus, cx)),
             cx.on_app_quit(|root, _| {
                 let closed = root.handle.quit();
                 async move { drop(closed.await) }
@@ -95,6 +104,13 @@ impl Root {
             sharing: None,
             screens: Screens::default(),
             filling: false,
+            controls: true,
+            hiding: Task::ready(()),
+            level: 0.,
+            second: 0,
+            list: None,
+            picked: None,
+            sure: None,
             said: None,
             silence: Task::ready(()),
             _watching: watching,
@@ -112,18 +128,26 @@ impl Root {
                 self.me = Some(*me);
                 self.cords = Some(cx.new(|_| Cords::new(*me, self.places.clone())));
             }
-            Event::Person { id, name, standing: Standing::Open } => {
-                let called = self.page.is_none() && !self.people.saved.knows(*id);
-                if called {
-                    self.go(Some(Place::Peer(*id)), window, cx);
+            Event::Profile(id, profile) => show_photo(*id, photo::show(&profile.photo), cx),
+            Event::Person { id, standing: Standing::Open, .. } => {
+                let place = Place::Peer(*id);
+                if self.page.is_none() && !self.people.saved.knows(*id) {
+                    self.go(Some(place), window, cx);
                 }
+                let face = self.people.face(*id);
                 if self.people.is_new(*id) {
-                    let note = "This is your first time together. Press the shield to check that it is really them.";
-                    self.people.note(Place::Peer(*id), note);
+                    let note = format!(
+                        "This is your first time together. Open the details at the top to check that it is really {}.",
+                        face.name
+                    );
+                    self.people.greet(place, note);
                 }
-                self.say(format!("Connected to {name}"), cx);
+                if self.page != Some(place) {
+                    self.say(format!("Connected to {}", face.name), cx);
+                }
             }
-            Event::Person { name, standing: Standing::Away(Some(why)), .. } => {
+            Event::Person { id, standing: Standing::Away(Some(why)), .. } => {
+                let name = self.people.face(*id).name;
                 let hint = match self.people.saved.online {
                     true => "",
                     false => " If you are on different networks, both of you need to be online. See the settings.",
@@ -131,24 +155,19 @@ impl Root {
                 let hint = if why == "They declined." { "" } else { hint };
                 self.say(format!("{name} could not be reached. {why}{hint}"), cx);
             }
-            Event::Person { id, name, standing: Standing::Asking } => {
+            Event::Person { id, standing: Standing::Asking, .. } => {
+                let name = self.people.face(*id).name;
                 self.alert(format!("ask-{id}"), format!("{name} wants to connect"), "", window, cx);
             }
-            Event::Said { place, from, text } => {
-                let mine = Some(*from) == self.me;
+            Event::Said(said) => {
+                let mine = Some(said.from) == self.me;
                 if !mine {
-                    let name = self.people.face(*from).name;
-                    self.alert(format!("text-{from}"), name, text, window, cx);
+                    let name = self.people.face(said.from).name;
+                    self.alert(format!("text-{}", said.from), name, &said.text, window, cx);
                 }
-                let place = *place;
-                let ids = if mine {
-                    self.me
-                        .map_or(Vec::new(), |me| self.people.others(place, me))
-                        .into_iter()
-                        .map(|face| face.id)
-                        .collect()
-                } else {
-                    vec![*from]
+                let ids = match mine {
+                    true => self.people.others(said.place).into_iter().map(|face| face.id).collect(),
+                    false => vec![said.from],
                 };
                 if let Some(cords) = &self.cords {
                     cords.update(cx, |cords, cx| ids.iter().for_each(|id| cords.pulse(*id, mine, cx)));
@@ -157,13 +176,11 @@ impl Root {
             Event::Transfer(transfer) if !transfer.mine && transfer.flow == Flow::Offered => {
                 let name = self.people.face(transfer.key.peer).name;
                 let about = format!("{} ({})", transfer.names.join(", "), size_text(transfer.bytes));
-                self.alert(
-                    format!("file-{}", transfer.key.id),
-                    format!("{name} wants to send you files"),
-                    &about,
-                    window,
-                    cx,
-                );
+                let title = match self.people.saved.takes(transfer.key.peer) {
+                    true => format!("{name} sends you files"),
+                    false => format!("{name} wants to send you files"),
+                };
+                self.alert(format!("file-{}", transfer.key.id), title, &about, window, cx);
             }
             Event::Call { place, people, .. } => {
                 self.muted &= self.people.on_call.is_some();
@@ -179,6 +196,13 @@ impl Root {
                 if let Some(cords) = &self.cords {
                     cords.update(cx, |cords, cx| cords.hum(levels, cx));
                 }
+                let mine = levels.iter().find(|(id, _)| Some(*id) == self.me);
+                self.level = mine.map_or(0., |(_, level)| *level);
+                let second = self.people.answered.map_or(0, |since| since.elapsed().as_secs());
+                let ticked = std::mem::replace(&mut self.second, second) != second;
+                if self.people.speaks(levels) || ticked || matches!(self.sheet, Some(Sheet::Sound { .. })) {
+                    cx.notify();
+                }
                 return;
             }
             Event::Refused(why) => self.account_refused(why.clone(), cx),
@@ -187,11 +211,13 @@ impl Root {
                 self.say("Your password is changed. Your other devices are logged out.", cx);
             }
             Event::Saved(saved) if saved.greeted => self.logged_in(cx),
-            Event::Sought { name, exists: true } if self.people.saved.username.as_ref() == Some(name) => {
-                self.say("Your other devices are asked now.", cx);
-            }
-            Event::Sought { name, exists: true } => self.say(format!("If @{name} is here, they are asked now."), cx),
+            Event::Sought { name, exists: true } if self.people.saved.username.as_ref() == Some(name) => {}
+            Event::Sought { name, exists: true } => self.say(format!("@{name} is asked, if they are online."), cx),
             Event::Sought { name, .. } => self.say(format!("Nobody is called @{name}."), cx),
+            Event::Found { username, name, profile } => {
+                self.found(username.clone(), name.clone(), profile.clone(), cx);
+            }
+            Event::Devices { microphones, speakers } => self.devices_found(microphones, speakers, cx),
             Event::Sources(sources) => self.sources_found(sources, cx),
             Event::Sharing(what) => self.sharing = *what,
             Event::Screen(id, view) => {
@@ -238,6 +264,7 @@ impl Root {
 
     pub fn go(&mut self, page: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
+        self.picked = None;
         self.close_sheet(cx);
         self.hovered = None;
         let focus = match page {
@@ -251,16 +278,6 @@ impl Root {
         cx.notify();
     }
 
-    pub fn meet(&mut self, id: EndpointId, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.people.is_open(id);
-        if open || self.people.has_talked(Place::Peer(id)) {
-            self.go(Some(Place::Peer(id)), window, cx);
-        }
-        if !open {
-            self.handle.tell(Command::Meet(id));
-        }
-    }
-
     pub fn find(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.trim();
         if text.is_empty() {
@@ -272,7 +289,7 @@ impl Root {
                 Err(error) => return self.say(error.to_string(), cx),
             }
         } else {
-            self.handle.tell(Command::Find(text.trim_start_matches('@').to_lowercase()));
+            self.handle.tell(Command::Look(text.trim_start_matches('@').to_lowercase()));
             if self.people.online != Reach::Online {
                 return;
             }
@@ -283,20 +300,40 @@ impl Root {
     pub fn say_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text().trim().to_owned();
         let Some(place) = self.page.filter(|_| !text.is_empty()) else { return };
-        let there = self.me.is_some_and(|me| self.people.others(place, me).iter().any(|face| face.is_open()));
+        let is_kept = self.can_wait(place) || self.people.others(place).iter().any(|face| face.is_open());
         self.handle.tell(Command::Say(place, text));
-        if there {
+        if is_kept {
             self.composer.update(cx, |field, cx| field.set_text("", window, cx));
         }
     }
 
-    pub fn choose(&mut self, place: Place, folders: bool, cx: &mut Context<Self>) {
+    pub fn can_wait(&self, place: Place) -> bool {
+        match place {
+            Place::Peer(id) => self.people.saved.knows(id),
+            Place::Group(id) => self.people.saved.group(id).is_some(),
+        }
+    }
+
+    pub fn send(&mut self, place: Place, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let away = matches!(place, Place::Peer(id) if !self.people.face(id).is_here());
+        if away {
+            let name = self.people.title(place);
+            return self.say(format!("{name} is away. Files can be sent when you are both online."), cx);
+        }
+        self.handle.tell(Command::Send(place, paths));
+    }
+
+    pub fn choose(&mut self, place: Option<Place>, folders: bool, cx: &mut Context<Self>) {
         let options =
             PathPromptOptions { files: !folders, directories: folders, multiple: true, prompt: Some("Send".into()) };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn(async move |this, cx| match chosen.await {
             Ok(Ok(Some(paths))) => {
-                this.update(cx, |root, _| root.handle.tell(Command::Send(place, paths))).ok();
+                this.update(cx, |root, cx| match place {
+                    Some(place) => root.send(place, paths, cx),
+                    None => root.open_send(paths, cx),
+                })
+                .ok();
             }
             Ok(Err(error)) => {
                 this.update(cx, |root, cx| root.say(format!("Files could not be chosen: {error:#}"), cx)).ok();
@@ -307,6 +344,11 @@ impl Root {
     }
 
     pub fn call(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let people = self.people.others(place);
+        if !people.iter().any(|face| face.is_here()) {
+            let name = self.people.title(place);
+            return self.say(format!("Nobody can pick up: {name} is away."), cx);
+        }
         self.muted = false;
         self.go(Some(place), window, cx);
         #[cfg(target_os = "android")]
@@ -330,27 +372,21 @@ impl Root {
         .detach();
     }
 
-    pub fn call_controls(&self, place: Place, cx: &mut Context<Self>) -> Div {
-        let colors = palette(cx);
+    pub fn mute_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let (name, label) = if self.muted { ("mic-off", "Unmute") } else { ("mic", "Mute") };
-        let mute = icon_button("mute", name, label, cx)
+        icon_button("mute", name, label, cx)
             .aria_toggled(if self.muted { Toggled::True } else { Toggled::False })
-            .when(self.muted, |el| el.bg(colors.ink.opacity(0.14)))
+            .when(self.muted, |el| el.bg(palette(cx).ink.opacity(0.14)))
             .on_click(cx.listener(|root, _, _, cx| {
                 root.muted = !root.muted;
                 root.handle.tell(Command::Mute(root.muted));
                 cx.notify();
-            }));
-        let sharing = self.sharing.is_some();
-        let label = if sharing { "Change what you share" } else { "Share a screen or a window" };
-        let share = icon_button("share", "monitor-up", label, cx)
-            .when(sharing, |el| el.bg(colors.ink.opacity(0.14)))
-            .on_click(cx.listener(|root, _, _, cx| root.open_share(cx)));
-        let stop = icon_button("stop-sharing", "monitor-x", "Stop sharing", cx)
-            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Share(None))));
-        let share = (!cfg!(target_os = "android")).then_some(share);
-        let stop = sharing.then_some(stop);
-        let end = pressable(div().id("end"), "End the call", cx)
+            }))
+    }
+
+    pub fn end_button(&self, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = palette(cx);
+        pressable(div().id("end"), "End the call", cx)
             .flex()
             .flex_none()
             .items_center()
@@ -362,34 +398,41 @@ impl Root {
             .active(|s| s.opacity(0.7))
             .tooltip(|_, cx| cx.new(|_| Tip("End the call")).into())
             .child(icon("phone-off", 20., colors.on_thread))
-            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::EndCall(place))));
-        div().flex().flex_none().gap(px(6.)).child(mute).children(share).children(stop).child(end)
+            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::EndCall(place))))
+    }
+
+    fn elsewhere(&self) -> Option<Place> {
+        self.people.on_call.filter(|place| self.page != Some(*place))
+    }
+
+    pub fn above(&self, window: &Window) -> Pixels {
+        if self.elsewhere().is_some() { Pixels::ZERO } else { edges(window).top }
     }
 
     fn call_elsewhere(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let place = self.people.on_call.filter(|place| self.page != Some(*place))?;
-        let faces = self.me.map_or(Vec::new(), |me| self.people.others(place, me));
+        let place = self.elsewhere()?;
+        let faces = self.people.others(place);
         let back = pressable(div().id("back"), "Back to the call", cx)
             .flex()
+            .min_w_0()
             .items_center()
             .gap(px(12.))
             .rounded(RADIUS)
             .px(px(6.))
             .child(cluster(&faces, 40.))
             .child(
-                div().font_weight(FontWeight::SEMIBOLD).child(format!("On a call with {}", self.people.title(place))),
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("On a call with {}", self.people.title(place))),
             )
             .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)));
-        let pill = felt(18., cx)
-            .id("elsewhere")
-            .occlude()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .p(px(10.))
-            .child(back)
-            .child(self.call_controls(place, cx));
-        let centred = div().absolute().top(px(46.) + edges(window).top).left_0().right_0().flex().justify_center();
+        let pill =
+            felt(18., cx).id("elsewhere").flex().min_w_0().items_center().gap(px(14.)).p(px(10.)).child(back).child(
+                div().flex().flex_none().gap(px(6.)).child(self.mute_button(cx)).child(self.end_button(place, cx)),
+            );
+        let centred = div().flex().flex_none().justify_center().px(px(12.)).pt(px(4.) + edges(window).top).pb(px(10.));
         Some(centred.child(arriving("elsewhere-in", pill)))
     }
 
@@ -439,9 +482,8 @@ impl Root {
                 None => face.name.clone(),
             };
             let text = match face.changed {
-                true => {
-                    format!("{who} wants to connect, but from a device that is new to you. Ask them about it first.")
-                }
+                _ if face.own => "Another device that is logged in as you wants to connect. Is it yours?".into(),
+                true => format!("{who} wants to connect from a device that is new to you. Ask them about it first."),
                 false => format!("{who} wants to connect"),
             };
             cards.push(self.ask(
@@ -457,7 +499,10 @@ impl Root {
             cards.push(self.ask(
                 ("ask", cards.len()),
                 id,
-                format!("{} wants to be friends. Friends connect without asking.", self.people.face(id).name),
+                format!(
+                    "{} wants to be friends. Friends connect without asking, and messages wait for them.",
+                    self.people.face(id).name
+                ),
                 ("Be friends", "Not now"),
                 move |root, yes, _, _| {
                     root.people.wants.retain(|wants| *wants != id);
@@ -582,7 +627,7 @@ impl Root {
     }
 }
 
-pub fn cluster(faces: &[crate::people::Face], side: f32) -> Div {
+pub fn cluster(faces: &[Face], side: f32) -> Div {
     let shown = faces.len().min(3);
     let each = if shown > 1 { side * 0.72 } else { side };
     div().flex().items_center().h(px(side)).children(
@@ -607,14 +652,14 @@ impl Render for Root {
             Some(place) => self.talk_page(place, window, cx).into_any_element(),
             None => self.shelf_page(window, cx).into_any_element(),
         };
-        let away = self.people.on_call.is_some_and(|place| self.page != Some(place));
         let edges = edges(window);
-        let below = px(if away { 112. } else { 50. }) + edges.top;
+        let below = px(if self.elsewhere().is_some() { 112. } else { 50. }) + edges.top;
         let said = self.said.clone().map(|text| {
             let toast = div()
                 .relative()
                 .px(px(22.))
                 .py(px(14.))
+                .min_w_0()
                 .max_w(px(560.))
                 .rounded(px(12.))
                 .bg(colors.thread)
@@ -666,9 +711,9 @@ impl Render for Root {
             .text_size(px(15.))
             .line_height(px(21.))
             .when(has_titlebar(window), |el| el.child(self.titlebar(window, cx)))
-            .child(div().relative().flex_1().min_h_0().w_full().when(!compact(window), |el| el.px(px(12.))).child(page))
-            .children(said)
             .children(self.call_elsewhere(window, cx))
+            .child(div().relative().flex_1().min_h_0().w_full().child(page))
+            .children(said)
             .child(self.asks(window, cx))
             .children(sheet)
             .children(self.filled(window, cx))

@@ -1953,6 +1953,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "cfg-if",
+ "document-features",
+ "num-traits",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7495,11 +7507,13 @@ dependencies = [
  "gpui-mobile",
  "gpui_platform",
  "image",
+ "jiff 0.2.46",
  "jni 0.22.5",
  "log",
  "tincan-core",
  "unicode-segmentation",
  "whoami",
+ "winresource",
 ]
 
 [[package]]
@@ -7508,9 +7522,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
+ "blake3",
  "bytes",
  "cpal",
  "data-encoding",
+ "fast_image_resize",
  "futures",
  "getrandom 0.4.4",
  "http",
@@ -7528,6 +7544,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-websockets",
+ "wasapi",
  "xcap",
 ]
 
@@ -8171,6 +8188,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b"
 dependencies = [
  "try-lock",
+]
+
+[[package]]
+name = "wasapi"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32e4ed60842571ae526fc0acb9b6fdba517eb22d32611ab1f5b7bec128e12425"
+dependencies = [
+ "log",
+ "num-integer",
+ "thiserror 2.0.24",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -9318,6 +9348,16 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml 1.2.3+spec-1.1.0",
+ "version_check",
 ]
 
 [[package]]

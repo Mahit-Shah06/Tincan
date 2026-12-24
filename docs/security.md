@@ -7,14 +7,29 @@ What Tincan protects, how, and where it stops. Last reviewed on 24 December 2026
 | Who | Sees | Never sees |
 | --- | --- | --- |
 | The person you are connected to | Your name, your IP addresses, what you send them | Anything you send to someone else |
-| The username server (`server/`, on Cloudflare) | Your username, the public keys of your devices, when you are online, your IP address, and who asks to connect to whom | Your password, files, messages, calls, screens, your list of friends |
+| The username server (`server/`, on Cloudflare) | Your username, name, line and photo, the public keys of your devices, when you are online, your IP address, and whose devices look for whom | Your password, files, messages, calls, screens |
 | The relays run by n0 | The IP addresses and keys of two devices that look for each other | Anything readable: a connection through a relay is encrypted before it gets there, and Tincan sends nothing of yours until a direct path is found |
 | Someone on the same Wi-Fi | Your name, key and local address, unless **Hide on this network** is on | Anything readable |
-| Someone who only knows your username | That it exists | Your key, your IP address, or whether you are online, until you let them in |
+| Someone who only knows your username | Your name, your line and your photo | Your key, your IP address, or whether you are online, until you let them in |
 
-The server stores your username, a locked form of your password, the public keys of your devices, and when each was
-added. For an hour it also keeps from which addresses someone tried to log in to an account. Requests to connect are
-passed on in memory and never written down. Its logs are switched off.
+The server stores your username, a locked form of your password, your name, line and photo, the public keys of your
+devices, and when each was added. For an hour it also keeps from which addresses someone tried to log in to an account.
+While a device is online, the server remembers which keys were told so, to tell them when it leaves. It has no list of your
+friends, but whoever runs it could work one out from who looks for whom. Requests to connect are passed on in memory and
+never written down. Its logs are switched off.
+
+## Online and connected
+
+Friends, members of your groups and your own devices see that you are online. Nobody else does: Tincan does not answer
+them. Being online connects nobody. A connection begins when one of two friends presses **Connect**, calls or sends
+files, and ends when either presses **Disconnect**. In between, two Tincans that know each other connect for a moment by
+themselves only to hand over a message that waited, or to catch up a group.
+
+## What is kept
+
+Messages, and where files were saved, are kept on each device in files only your account can read, not encrypted with a
+password. **Clear the chat** removes them on yours, not on theirs. A message for a friend who is away waits on your
+device, never on the server.
 
 ## Your account
 
@@ -58,14 +73,17 @@ A **link** holds the key itself, so it needs no such check when it reached you s
 - Files are written only after you press **Save**, only inside the download folder, never over an existing file, and
   never more files or bytes than were offered. Names are cleaned of paths, reserved Windows names and characters that
   reverse text. Windows is told that they came from someone else.
-- A group is as trusted as its members: any member can add someone, and everyone in a group connects to everyone.
+- Files of a friend are saved without asking only when you switched that on for them or for a list they are on. A small
+  file and one that fills the disk are then the same: there is no limit.
+- A group is as trusted as its members: any member can add someone, and pass on what was written and sent since that
+  person joined. Every message is signed by who wrote it, so nobody can change it or make one up on the way.
 - Being let in shows them your IP address. That is what a direct connection is.
 
 ## Known limits
 
 - The key is a file only your account can read (`0600` on Linux and macOS, your profile on Windows). It is not encrypted
   with a password: whoever can use your account can be you.
-- Builds are not signed. Windows warns about them, and Android has to uninstall one build before it takes the next.
+- Windows and macOS warn about Tincan, because no company vouches for it. The Android app is signed with a key of its own.
 - `cargo audit` finds no known vulnerability in the 900 or so dependencies. It does list crates nobody maintains any more
   and one, `heapless`, with unsound functions. All of them come with GPUI, iroh or postcard.
 - This was a review by reading and testing, not by an outside firm.

@@ -105,7 +105,7 @@ if [ -n "${TINCAN_SERVER:-}" ]; then
     act key Return
     sleep 10
     shoot 00-logged-in
-    click 205 749
+    click 376 730
     shoot 00-settings
     grep -q '"username": "asha_' "$work/Asha/tincan.json" || {
         echo "::error::The account was not made"
@@ -132,57 +132,62 @@ shoot 03-talk
 act type --delay 15 "Send it over!"
 act key Return
 shoot 04-said
+click 1118 68
 act mousemove 600 500
-click 145 610
+click 133 577
 sleep 1
 shoot 05-saving
-click 402 585
+click 386 552
 shoot 05-paused
-click 402 585
+click 386 552
 sleep 25
 shoot 06-saved
-click 1100 72
-shoot 06-check
+click 1166 68
+shoot 06-details
 act key Escape
-click 996 72
+click 1118 68
 sleep 5
 shoot 06-call
 audible
-click 808 678
+click 1114 142
 sleep 2
 shoot 06-screen-filled
 act key Escape
 sleep 1
-click 950 72
+click 1023 142
 sleep 3
 shoot 06-share-choices
 click 480 430
 sleep 5
 shoot 06-screens-both-ways
-click 950 72
+click 1022 142
 sleep 1
 watched "$out/peer-Dilnoza.log"
-click 48 72
+click 38 68
 shoot 06-call-elsewhere
-click 471 200
-click 996 72
-shoot 06-call-ended
-click 48 72
+click 735 77
 shoot 07-home-connected
-click 135 200
+click 372 180
+shoot 08-not-connected
+click 600 160
+sleep 2
+shoot 08-connected
+click 1070 68
 sleep 0.2
 shoot 08-calling
-click 48 72
+click 1160 267
+click 38 68
 shoot 09-home-two
-click 95 749
+click 793 730
 act type "Harvest"
-click 445 430
-click 547 430
+click 427 415
+click 528 415
 shoot 10-new-group
-click 600 523
+click 602 526
 sleep 1
 shoot 10-group-made
-click 205 749
+click 38 68
+click 390 730
 shoot 11-settings
 close
 
@@ -190,7 +195,7 @@ peer Ben
 peer Dilnoza Asha "Hello again"
 open 390x844 dark
 shoot 12-phone-home
-click 161 121
+click 89 175
 sleep 1
 shoot 13-phone-talk
 close

@@ -3,15 +3,18 @@ name = "tincan-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
 [dependencies]
 anyhow = "1"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+blake3 = "1"
 bytes = "1"
 cpal = "0.18"
 data-encoding = "2"
+fast_image_resize = { version = "6", features = ["only_u8x4"] }
 futures = "0.3"
 getrandom = "0.4"
 http = "1"
@@ -29,6 +32,9 @@ sonora = "0.3"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-websockets = { version = "0.13", features = ["client", "getrandom", "ring", "rustls-webpki-roots"] }
 xcap = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
 
 [dev-dependencies]
 tempfile = "3"

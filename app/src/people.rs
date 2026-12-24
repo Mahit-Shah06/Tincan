@@ -1,17 +1,29 @@
 use crate::cord::{Bead, Line, Reach};
-use gpui::{ListAlignment, ListState, px};
+use gpui::{ListAlignment, ListState, SharedString, px};
 use std::{
     collections::{HashMap, HashSet},
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tincan_core::{
-    EndpointId, Event, Flow, Group, Link, Nearby, Place, Reach as Online, Saved, Standing, Transfer, TransferKey,
+    EndpointId, Event, Flow, Group, Link, Nearby, Place, Profile, Reach as Online, Said, Saved, Shown, Standing,
+    Transfer, TransferKey,
 };
 
-pub enum Entry {
-    Text { from: EndpointId, text: String },
+const MOMENT: u64 = 3000;
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+pub enum What {
+    Text { mark: u64, from: EndpointId, text: SharedString, arrived: bool },
     File(TransferKey),
     Note(String),
+}
+
+pub struct Entry {
+    pub at: u64,
+    pub what: What,
 }
 
 pub struct Talk {
@@ -25,10 +37,11 @@ impl Talk {
         Self { entries: Vec::new(), unread: 0, list: ListState::new(0, ListAlignment::Bottom, px(400.)) }
     }
 
-    fn add(&mut self, entry: Entry) {
-        let end = self.entries.len();
-        self.entries.push(entry);
-        self.list.splice(end..end, 1);
+    fn add(&mut self, at: u64, what: What) {
+        let ix = self.entries.iter().rposition(|entry| entry.at <= at).map_or(0, |before| before + 1);
+        self.entries.insert(ix, Entry { at, what });
+        self.list.splice(ix..ix, 1);
+        self.list.remeasure_items(ix.saturating_sub(1)..(ix + 2).min(self.entries.len()));
     }
 }
 
@@ -68,18 +81,25 @@ pub struct Face {
     pub name: String,
     pub standing: Standing,
     pub near: bool,
+    pub online: bool,
     pub friend: bool,
+    pub own: bool,
+    pub phone: bool,
     pub username: Option<String>,
     pub changed: bool,
 }
 
 impl Face {
     pub fn is_here(&self) -> bool {
-        self.near || !matches!(self.standing, Standing::Away(_))
+        self.near || self.online || !matches!(self.standing, Standing::Away(_))
     }
 
     pub fn is_open(&self) -> bool {
         self.standing == Standing::Open
+    }
+
+    pub fn is_reaching(&self) -> bool {
+        matches!(self.standing, Standing::Calling | Standing::Waiting)
     }
 
     pub fn handle(&self) -> Option<String> {
@@ -89,9 +109,10 @@ impl Face {
     pub fn status(&self) -> &'static str {
         match self.standing {
             Standing::Open => "Connected",
-            Standing::Calling => "Calling",
+            Standing::Calling => "Connecting",
             Standing::Waiting => "Waiting for an answer",
             Standing::Asking => "Wants to connect",
+            Standing::Away(_) if self.online => "Online",
             Standing::Away(_) if self.near => "On this network",
             Standing::Away(_) => "Away",
         }
@@ -104,14 +125,20 @@ pub struct People {
     pub saved: Saved,
     pub link: Option<Link>,
     pub nearby: Vec<Nearby>,
+    pub present: HashSet<EndpointId>,
     pub met: HashMap<EndpointId, (String, Standing)>,
+    pub profiles: HashMap<EndpointId, Profile>,
     pub talks: HashMap<Place, Talk>,
     pub moving: HashMap<TransferKey, Moving>,
     pub wants: Vec<EndpointId>,
     pub invites: Vec<(Group, EndpointId)>,
     pub calls: HashMap<Place, Vec<EndpointId>>,
     pub on_call: Option<Place>,
+    pub answered: Option<Instant>,
     pub hushed: HashSet<Place>,
+    pub muted: HashSet<EndpointId>,
+    pub speaking: HashSet<EndpointId>,
+    pub films: HashMap<EndpointId, f32>,
     pub online: Online,
     pub usernames: HashMap<EndpointId, (String, bool)>,
 }
@@ -121,18 +148,36 @@ impl People {
         let near = self.nearby.iter().find(|person| person.id == id);
         let known = self.saved.known().find(|person| person.id() == id);
         let met = self.met.get(&id);
-        let mine = (self.me == Some(id)).then_some(&self.saved.name);
-        let names =
-            [mine, met.map(|(name, _)| name), known.map(|person| &person.name), near.map(|person| &person.name)];
+        let me = self.me == Some(id);
+        let mine = me.then_some(&self.saved.name);
+        let names = [
+            mine,
+            met.map(|(name, _)| name),
+            known.map(|person| &person.name),
+            self.saved.names.get(&id),
+            near.map(|person| &person.name),
+        ];
         let heard = self.usernames.get(&id);
-        let own = if self.me == Some(id) { self.saved.username.as_ref() } else { self.saved.usernames.get(&id) };
-        let username = heard.map(|(username, _)| username).or(own);
+        let kept = if me { self.saved.username.as_ref() } else { self.saved.usernames.get(&id) };
+        let username = heard.map(|(username, _)| username).or(kept);
+        let own = !me && username.is_some() && username == self.saved.username.as_ref();
+        let phone = self.saved.phones.contains(&id);
+        let named = names.into_iter().flatten().find(|name| !name.is_empty()).cloned().unwrap_or("Someone".into());
+        let met_before = known.is_some() || met.is_some_and(|(_, standing)| *standing == Standing::Open);
         Face {
             id,
-            name: names.into_iter().flatten().find(|name| !name.is_empty()).cloned().unwrap_or("Someone".into()),
+            name: match (own, phone) {
+                (true, true) => "Your phone".into(),
+                (true, false) if met_before => "Your computer".into(),
+                (true, false) => "Your other device".into(),
+                _ => named,
+            },
             standing: met.map_or(Standing::Away(None), |(_, standing)| standing.clone()),
             near: near.is_some(),
+            online: self.present.contains(&id),
             friend: self.saved.friend(id).is_some(),
+            own,
+            phone,
             username: username.cloned(),
             changed: heard.is_some_and(|(_, changed)| *changed),
         }
@@ -141,33 +186,26 @@ impl People {
     pub fn faces(&self) -> Vec<Face> {
         let friends = self.saved.friends.iter().map(|friend| friend.id());
         let met = self.met.iter().filter(|(_, (_, standing))| !matches!(standing, Standing::Away(_)));
-        let talked = self.talks.keys().filter(|place| self.has_talked(**place)).filter_map(|place| match place {
-            Place::Peer(id) => Some(*id),
-            Place::Group(_) => None,
-        });
+        let own = self.usernames.iter().filter(|(_, (name, _))| Some(name) == self.saved.username.as_ref());
         let near = self.nearby.iter().map(|near| near.id);
-        let mut ids: Vec<_> = friends.chain(near).chain(met.map(|(id, _)| *id)).chain(talked).collect();
+        let talked = self.saved.names.keys().copied();
+        let mut ids: Vec<_> =
+            friends.chain(near).chain(met.map(|(id, _)| *id)).chain(own.map(|(id, _)| *id)).chain(talked).collect();
         ids.sort();
         ids.dedup();
+        ids.retain(|id| self.me != Some(*id));
         let mut faces: Vec<_> = ids.into_iter().map(|id| self.face(id)).collect();
         faces.sort_by_cached_key(|face| (!face.friend, face.name.to_lowercase(), face.id));
         faces
     }
 
-    pub fn is_new(&self, id: EndpointId) -> bool {
-        !self.saved.knows(id) && self.talks.get(&Place::Peer(id)).is_none_or(|talk| talk.entries.is_empty())
-    }
-
-    pub fn is_open(&self, id: EndpointId) -> bool {
-        self.met.get(&id).is_some_and(|(_, standing)| *standing == Standing::Open)
-    }
-
-    pub fn others(&self, place: Place, me: EndpointId) -> Vec<Face> {
+    pub fn others(&self, place: Place) -> Vec<Face> {
         match place {
             Place::Peer(id) => vec![self.face(id)],
             Place::Group(id) => {
                 let members = self.saved.group(id).into_iter().flat_map(|group| &group.members);
-                members.map(|member| member.id()).filter(|id| *id != me).map(|id| self.face(id)).collect()
+                let others = members.map(|member| member.id()).filter(|id| self.me != Some(*id));
+                others.map(|id| self.face(id)).collect()
             }
         }
     }
@@ -179,13 +217,26 @@ impl People {
         }
     }
 
+    pub fn hint(&self, place: Place, can_write: bool) -> SharedString {
+        let nobody = !self.others(place).iter().any(Face::is_here);
+        match place {
+            _ if !can_write => "Connect to write".into(),
+            Place::Peer(_) if nobody => format!("{} reads this when you are both online", self.title(place)).into(),
+            _ => "Write something".into(),
+        }
+    }
+
+    pub fn line_of(&self, id: EndpointId) -> Option<&String> {
+        self.profiles.get(&id).map(|profile| &profile.line).filter(|line| !line.is_empty())
+    }
+
     pub fn talk(&mut self, place: Place) -> &mut Talk {
         self.talks.entry(place).or_insert_with(Talk::new)
     }
 
-    pub fn has_talked(&self, place: Place) -> bool {
-        let said = |talk: &Talk| talk.entries.iter().any(|entry| !matches!(entry, Entry::Note(_)));
-        self.talks.get(&place).is_some_and(said)
+    pub fn is_new(&self, id: EndpointId) -> bool {
+        let quiet = self.talks.get(&Place::Peer(id)).is_none_or(|talk| talk.entries.is_empty());
+        !self.saved.knows(id) && quiet
     }
 
     pub fn unread(&self, place: Place) -> usize {
@@ -196,8 +247,31 @@ impl People {
         self.talks.iter().filter(|(other, _)| **other != place).map(|(_, talk)| talk.unread).sum()
     }
 
+    pub fn going_on(&self, place: Place) -> Option<String> {
+        if let Some(moving) = self
+            .moving
+            .values()
+            .find(|moving| moving.transfer.place == place && matches!(moving.transfer.flow, Flow::Going | Flow::Paused))
+        {
+            let verb = if moving.transfer.mine { "Sending" } else { "Getting" };
+            return Some(format!("{verb} files, {:.0}%", moving.part() * 100.));
+        }
+        let talk = self.talks.get(&place).filter(|talk| talk.unread > 0)?;
+        talk.entries.iter().rev().find_map(|entry| match &entry.what {
+            What::Text { from, text, .. } if self.me != Some(*from) => Some(text.to_string()),
+            What::File(key) if self.moving.get(key).is_some_and(|moving| !moving.transfer.mine) => {
+                Some("Sent you files".into())
+            }
+            _ => None,
+        })
+    }
+
     pub fn note(&mut self, place: Place, text: impl Into<String>) {
-        self.talk(place).add(Entry::Note(text.into()));
+        self.talk(place).add(now(), What::Note(text.into()));
+    }
+
+    pub fn greet(&mut self, place: Place, text: String) {
+        self.talk(place).add(now().saturating_sub(MOMENT), What::Note(text));
     }
 
     pub fn line(&self, face: &Face) -> Option<Line> {
@@ -212,28 +286,43 @@ impl People {
         Some(Line { to: face.id, reach, beads })
     }
 
+    pub fn taken_from_us(&self, mark: u64) -> impl Iterator<Item = &Moving> {
+        self.moving.values().filter(move |moving| {
+            let transfer = &moving.transfer;
+            transfer.key.id == mark && self.hands_out(transfer)
+        })
+    }
+
+    fn hands_out(&self, transfer: &Transfer) -> bool {
+        matches!(transfer.place, Place::Group(_)) && transfer.mine && self.me != Some(transfer.key.peer)
+    }
+
     pub fn hear(&mut self, event: &Event, looking_at: Option<Place>) {
         match event {
-            Event::Ready(me, _) if self.me.is_none() => {
+            Event::Ready(me, saved) => {
                 self.me = Some(*me);
-                self.hear(event, looking_at);
+                self.saved = saved.clone();
             }
-            Event::Ready(_, saved) | Event::Saved(saved) => {
+            Event::Saved(saved) => {
                 self.wants.retain(|id| saved.friend(*id).is_none());
                 self.saved = saved.clone();
             }
+            Event::Past(past) => {
+                for shown in past {
+                    match shown {
+                        Shown::Said(said) => self.said(said),
+                        Shown::Files(transfer) => self.transfer(transfer, Some(transfer.place)),
+                    }
+                }
+            }
             Event::Link(link) => self.link = Some(link.clone()),
             Event::Nearby(nearby) => self.nearby = nearby.clone(),
+            Event::Online(present) => self.present = present.clone(),
+            Event::Profile(id, profile) => drop(self.profiles.insert(*id, profile.clone())),
             Event::Person { id, name, standing } => {
-                let was_open = self.is_open(*id);
                 self.met.insert(*id, (name.clone(), standing.clone()));
                 if matches!(standing, Standing::Away(_)) {
                     self.wants.retain(|wants| wants != id);
-                    if was_open {
-                        self.note(Place::Peer(*id), format!("{name} left"));
-                    }
-                } else if *standing == Standing::Open && self.talks.contains_key(&Place::Peer(*id)) {
-                    self.note(Place::Peer(*id), format!("{name} is back"));
                 }
             }
             Event::Reach(online) => self.online = *online,
@@ -241,10 +330,15 @@ impl People {
                 self.usernames.insert(*id, (username.clone(), *changed));
             }
             Event::WantsFriend(id) if !self.wants.contains(id) => self.wants.push(*id),
-            Event::Said { place, from, text } => {
-                let talk = self.talk(*place);
-                talk.add(Entry::Text { from: *from, text: text.clone() });
-                talk.unread += usize::from(looking_at != Some(*place));
+            Event::Said(said) => {
+                self.said(said);
+                let unseen = looking_at != Some(said.place) && self.me != Some(said.from);
+                self.talk(said.place).unread += usize::from(unseen);
+            }
+            Event::Arrived { place, mark } => self.arrived(*place, *mark),
+            Event::Cleared(place) => {
+                self.talks.remove(place);
+                self.moving.retain(|_, moving| moving.transfer.place != *place || moving.is_begun());
             }
             Event::Transfer(transfer) => self.transfer(transfer, looking_at),
             Event::Progress(key, done) => {
@@ -254,7 +348,39 @@ impl People {
             }
             Event::Invited { group, by } => self.invites.push((group.clone(), *by)),
             Event::Call { place, people, mine } => self.call(*place, people, *mine),
+            Event::Muted(id, true) => drop(self.muted.insert(*id)),
+            Event::Muted(id, false) => drop(self.muted.remove(id)),
             _ => {}
+        }
+    }
+
+    pub fn speaks(&mut self, levels: &[(EndpointId, f32)]) -> bool {
+        let before = self.speaking.clone();
+        for (id, level) in levels {
+            if *level > 0.14 {
+                self.speaking.insert(*id);
+            } else if *level < 0.05 {
+                self.speaking.remove(id);
+            }
+        }
+        before != self.speaking
+    }
+
+    fn said(&mut self, said: &Said) {
+        let Said { place, mark, from, text, at, arrived } = said.clone();
+        self.talk(place).add(at, What::Text { mark, from, text: text.into(), arrived });
+    }
+
+    fn arrived(&mut self, place: Place, wanted: u64) {
+        let talk = self.talk(place);
+        let entries = talk.entries.iter_mut().enumerate().rev();
+        for (ix, entry) in entries {
+            if let What::Text { mark, arrived, .. } = &mut entry.what
+                && *mark == wanted
+            {
+                *arrived = true;
+                return talk.list.remeasure_items(ix..ix + 1);
+            }
         }
     }
 
@@ -268,18 +394,29 @@ impl People {
         let was_mine = self.on_call == Some(place);
         let was_ringing = self.calls.contains_key(&place);
         if mine {
+            if !was_mine {
+                self.answered = None;
+            }
             self.on_call = Some(place);
+            if !people.is_empty() {
+                self.answered.get_or_insert_with(Instant::now);
+            }
         } else if was_mine {
             self.on_call = None;
+            self.answered = None;
+            self.speaking.clear();
             self.hushed.insert(place);
             self.note(place, "The call ended");
         }
         if !people.is_empty() {
             self.calls.insert(place, people.to_vec());
+            let still: HashSet<_> = self.calls.values().flatten().copied().collect();
+            self.muted.retain(|id| still.contains(id));
             return;
         }
         self.calls.remove(&place);
         self.hushed.remove(&place);
+        self.muted.clear();
         if was_ringing && !mine && !was_mine {
             self.note(place, "You did not pick up");
         }
@@ -287,22 +424,27 @@ impl People {
 
     fn transfer(&mut self, transfer: &Transfer, looking_at: Option<Place>) {
         let (key, place) = (transfer.key, transfer.place);
+        let hands_out = self.hands_out(transfer);
         if let Some(moving) = self.moving.get_mut(&key) {
             moving.transfer = transfer.clone();
             match transfer.flow {
                 Flow::Going => (moving.measured, moving.speed) = ((Instant::now(), moving.done), 0.),
+                Flow::Offered => moving.done = 0,
                 Flow::Kept(_) => moving.done = transfer.bytes,
                 _ => {}
             }
         } else {
             let measured = (Instant::now(), 0);
             self.moving.insert(key, Moving { transfer: transfer.clone(), done: 0, speed: 0., measured });
-            let talk = self.talk(place);
-            talk.add(Entry::File(key));
-            talk.unread += usize::from(looking_at != Some(place) && !transfer.mine);
+            if !hands_out {
+                let talk = self.talk(place);
+                talk.add(transfer.at, What::File(key));
+                talk.unread += usize::from(looking_at != Some(place) && !transfer.mine);
+            }
         }
         let talk = self.talk(place);
-        let at = talk.entries.iter().position(|entry| matches!(entry, Entry::File(file) if *file == key));
+        let shows = |file: &TransferKey| *file == key || (hands_out && file.id == key.id);
+        let at = talk.entries.iter().position(|entry| matches!(&entry.what, What::File(file) if shows(file)));
         if let Some(at) = at {
             talk.list.remeasure_items(at..at + 1);
         }

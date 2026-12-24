@@ -3,7 +3,8 @@
 ## What it is
 
 An app in Rust and GPUI for computers and Android. Two people connect directly, and then send files and folders, chat,
-call and share their screens. A small server knows usernames and passes on who wants to connect, and nothing else.
+call and share their screens. A small server knows usernames and profiles, says who is online and passes on who wants to
+connect, and nothing else.
 
 ## Getting to each other
 
@@ -27,13 +28,22 @@ signature and keeps a WebSocket open.
 | `join` with a new username, or `enter` with one you have | `welcome`, or `taken`, `wrong` or `locked` |
 | `renew` the password | `renewed`, and the other devices are logged out |
 | `leave` the account | `in`, without a username |
-| `knock` on a username or a key | `knocked` or `nobody`, and `knock` for the other one |
-| `answer` with a relay to meet at | `answered` for the one who knocked, who then connects |
+| `who` has a username, `profile` to change your own | `who`, or `nobody` |
+| `knock` on a username or a key, or only `look` | `knocked` or `nobody`, and `knock` for the other one |
+| `answer` with a relay to meet at | `answered` for the one who knocked, and `settled` for your other devices |
+| It goes offline | `gone` for everyone it had answered |
 
 A username stays with its account. Each device keeps a key of its own, and the account lists the keys of up to eight
 devices. A knock on a username reaches all of them, and the first to answer is connected.
 
-Friends answer each other by themselves, so opening Tincan is enough to be connected again.
+Friends answer a `look` by themselves, so opening Tincan is enough to see who is online. Nobody is connected by it.
+Only a waiting message or a group to catch up makes two Tincans connect on their own, quietly, for a minute at most.
+
+## Messages and groups
+
+Every message is signed by its writer and kept on the devices it reached. When two members of a group meet, each says
+what it has, and the other sends what is missing, from the moment that member joined. Files in a group come from
+whoever has them, and are checked against the digest the sender signed.
 
 ## Pausing
 
@@ -42,7 +52,8 @@ and a lost connection are the same thing. A file that changed in between stops w
 
 ## Friends
 
-Two people become friends when both say so. Friends are let in without asking, and Tincan looks for them by itself.
+Two people become friends when both say so. Friends are let in without asking. Lists put friends together, with one
+switch for all of them to have their files saved without asking.
 Groups hold eight people at most, because everyone is connected to everyone.
 
 ## Speed
@@ -55,9 +66,9 @@ Reading, sending and writing overlap, in pieces of 1 MiB.
 1. Connecting, files, chat, friends, groups
 2. The window
 3. Calls: Opus, 20 ms at a time, in datagrams
-4. Screens: H.264, newest picture first
+4. Screens: H.264, newest picture first, as sharp as the line allows or 60 a second
 5. Android, with `gpui-mobile`
 
 ## Left out
 
-Messages for someone who is not there, a history of chats, a list of everyone, video from a camera.
+Messages kept on the server, a list of everyone, video from a camera, sharing the screen of a phone.

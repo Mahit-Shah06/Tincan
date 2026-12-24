@@ -3,7 +3,7 @@ use crate::theme::palette;
 use crate::ui::*;
 use gpui::{prelude::*, *};
 use image::{Frame, RgbaImage};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tincan_core::{EndpointId, Place, View};
 
 const SIDE: Pixels = px(340.);
@@ -14,6 +14,10 @@ pub struct Screens(HashMap<EndpointId, (View, Option<Arc<RenderImage>>)>);
 impl Screens {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub fn has(&self, id: EndpointId) -> bool {
+        self.0.contains_key(&id)
     }
 
     pub fn change(&mut self, id: EndpointId, view: Option<View>, cx: &mut App) {
@@ -34,6 +38,15 @@ impl Screens {
             cx.drop_image(old, Some(window));
         }
     }
+
+    fn height(&self, area: Size<Pixels>) -> Pixels {
+        let tall = self.0.values().filter_map(|(_, image)| image.as_ref()).map(|image| {
+            let size = image.size(0);
+            size.height.0 as f32 / size.width.0.max(1) as f32
+        });
+        let tall = tall.reduce(f32::max).unwrap_or(0.5625) / self.0.len().max(1) as f32;
+        (area.width * tall).min(area.height * 0.45)
+    }
 }
 
 impl Root {
@@ -42,7 +55,25 @@ impl Root {
         if window.is_fullscreen() != on {
             window.toggle_fullscreen();
         }
+        #[cfg(target_os = "android")]
+        crate::android::turn(on);
+        self.show_controls(cx);
         cx.notify();
+    }
+
+    fn show_controls(&mut self, cx: &mut Context<Self>) {
+        if !self.controls {
+            self.controls = true;
+            cx.notify();
+        }
+        self.hiding = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            this.update(cx, |root, cx| {
+                root.controls = false;
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     fn pictures(&self) -> Div {
@@ -51,7 +82,7 @@ impl Root {
             let picture = img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain);
             div().flex_1().min_w_0().h_full().child(picture)
         });
-        div().size_full().flex().gap(px(8.)).children(images)
+        div().size_full().flex().gap(px(4.)).children(images)
     }
 
     pub fn beside_screens(&self, place: Place, talk: Div, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -59,40 +90,50 @@ impl Root {
         if self.screens.is_empty() || self.people.on_call != Some(place) {
             return whole.child(talk.flex_1().min_w_0().h_full());
         }
-        let colors = palette(cx);
-        let grow = icon_button("grow", "maximize", "Fill the screen", cx)
-            .bg(colors.paper)
-            .shadow_md()
-            .on_click(cx.listener(|root, _, window, cx| root.fill(true, window, cx)));
-        let pictures = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .p(px(12.))
-            .bg(colors.sunk)
+        let stage = pressable(div().id("stage"), "Fill the screen", cx)
+            .border_0()
+            .bg(palette(cx).stage)
             .child(self.pictures())
-            .child(div().absolute().right(px(20.)).bottom(px(20.)).child(grow));
+            .on_click(cx.listener(|root, _, window, cx| root.fill(true, window, cx)));
         match compact(window) {
-            true => whole.flex_col().child(pictures).child(talk.h(relative(0.45)).w_full()),
-            false => whole.child(pictures).child(talk.w(SIDE).flex_none().h_full()),
+            true => whole
+                .flex_col()
+                .child(stage.flex_none().w_full().h(self.screens.height(window.viewport_size())))
+                .child(talk.flex_1().min_h_0().w_full()),
+            false => whole.child(stage.flex_1().min_w_0().h_full()).child(talk.w(SIDE).flex_none().h_full()),
         }
     }
 
     pub fn filled(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let place = self.people.on_call.filter(|_| self.filling && !self.screens.is_empty())?;
-        let colors = palette(cx);
-        let shrink = icon_button("shrink", "minimize", "Back to the window", cx)
-            .on_click(cx.listener(|root, _, window, cx| root.fill(false, window, cx)));
-        let controls = felt(18., cx).flex().gap(px(6.)).p(px(10.)).child(self.call_controls(place, cx)).child(shrink);
-        let bottom = div()
+        let controls = self.controls.then(|| {
+            let controls =
+                felt(18., cx).id("filled-controls").occlude().p(px(10.)).child(self.call_controls(place, cx));
+            div()
+                .absolute()
+                .bottom(px(24.) + edges(window).bottom)
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(arriving("controls-in", controls))
+        });
+        let stage = div()
+            .id("filled")
+            .occlude()
             .absolute()
-            .bottom(px(24.) + edges(window).bottom)
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(controls);
-        Some(div().id("filled").occlude().absolute().inset_0().bg(colors.sunk).child(self.pictures()).child(bottom))
+            .inset_0()
+            .bg(palette(cx).stage)
+            .child(self.pictures())
+            .on_mouse_move(cx.listener(|root, _, _, cx| root.show_controls(cx)))
+            .on_click(cx.listener(|root, _, _, cx| {
+                if root.controls && cfg!(target_os = "android") {
+                    root.controls = false;
+                    cx.notify();
+                } else {
+                    root.show_controls(cx);
+                }
+            }));
+        Some(stage.children(controls))
     }
 }

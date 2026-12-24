@@ -1,4 +1,7 @@
-use crate::saved::Group;
+use crate::{
+    saved::{Group, Profile},
+    talks::Letter,
+};
 use anyhow::{Result, ensure};
 use iroh::{
     EndpointAddr,
@@ -6,7 +9,7 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const ALPN: &[u8] = b"tincan/1";
+pub const ALPN: &[u8] = b"tincan/2";
 pub const LONGEST: usize = 256 * 1024;
 pub const LONGEST_NAME: usize = 40;
 pub const LONGEST_TEXT: usize = 32 * 1024;
@@ -21,12 +24,17 @@ pub enum Room {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Message {
-    Hello { name: String, addr: EndpointAddr },
+    Hello { name: String, addr: EndpointAddr, quiet: bool, phone: bool },
     Accept,
     Decline,
+    Stay,
     Befriend,
-    Text { room: Room, text: String },
-    Offer { id: u64, room: Room, names: Vec<String>, files: u64, bytes: u64 },
+    Letter { room: Room, letter: Letter, late: bool },
+    Arrived { mark: u64 },
+    Have { group: u64, since: u64, marks: Vec<u64> },
+    Want { group: u64, mark: u64 },
+    Profile(Profile),
+    Offer { id: u64, names: Vec<String>, files: u64, bytes: u64 },
     Answer { id: u64, yes: bool },
     Stop { id: u64 },
     Pause { id: u64 },
@@ -35,6 +43,7 @@ pub enum Message {
     Invite { group: Group },
     Left { group: u64 },
     Call { room: Room, on: bool },
+    Muted(bool),
     Seen,
 }
 

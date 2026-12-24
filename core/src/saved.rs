@@ -1,14 +1,17 @@
+use crate::wire::plain;
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
 pub const MOST_MEMBERS: usize = 8;
+pub const LONGEST_LINE: usize = 120;
+pub const LARGEST_PHOTO: usize = 32 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Friend {
@@ -27,11 +30,71 @@ pub struct Group {
     pub id: u64,
     pub name: String,
     pub members: Vec<Friend>,
+    #[serde(default)]
+    pub joined: HashMap<EndpointId, u64>,
 }
 
 impl Group {
     pub fn has(&self, id: EndpointId) -> bool {
         self.members.iter().any(|member| member.id() == id)
+    }
+
+    pub fn joined(&self, id: EndpointId) -> u64 {
+        self.joined.get(&id).copied().unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct List {
+    pub name: String,
+    pub members: Vec<EndpointId>,
+    pub takes: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub microphone: Option<String>,
+    pub speaker: Option<String>,
+    pub noisy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Gone {
+    pub group: u64,
+    pub id: EndpointId,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub line: String,
+    pub photo: Vec<u8>,
+}
+
+impl Profile {
+    pub fn is_sound(&self) -> bool {
+        let photo = self.photo.is_empty() || self.photo.starts_with(&[0xFF, 0xD8, 0xFF]);
+        plain(&self.line, LONGEST_LINE) == self.line && photo && self.photo.len() <= LARGEST_PHOTO
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.line.is_empty() && self.photo.is_empty()
+    }
+
+    pub fn all(home: &Path) -> Vec<(EndpointId, Self)> {
+        let entries = fs::read_dir(home.join("faces")).into_iter().flatten().flatten();
+        let read = |entry: fs::DirEntry| {
+            let id = entry.file_name().to_str()?.parse().ok()?;
+            Some((id, postcard::from_bytes(&fs::read(entry.path()).ok()?).ok()?))
+        };
+        entries.filter_map(read).collect()
+    }
+
+    pub fn write(&self, home: &Path, id: EndpointId) -> Result<()> {
+        let folder = home.join("faces");
+        fs::create_dir_all(&folder)?;
+        replace(&folder.join(id.to_string()), &postcard::to_stdvec(self)?)
     }
 }
 
@@ -48,6 +111,17 @@ pub struct Saved {
     pub friends: Vec<Friend>,
     pub groups: Vec<Group>,
     pub usernames: HashMap<EndpointId, String>,
+    pub names: HashMap<EndpointId, String>,
+    pub lists: Vec<List>,
+    pub takes: HashSet<EndpointId>,
+    pub gone: Vec<Gone>,
+    pub cleared: HashMap<u64, u64>,
+    pub choice: Choice,
+    pub volumes: HashMap<EndpointId, f32>,
+    pub silent: bool,
+    pub smooth: bool,
+    pub unpublished: bool,
+    pub phones: HashSet<EndpointId>,
 }
 
 impl Saved {
@@ -73,6 +147,21 @@ impl Saved {
 
     pub fn knows(&self, id: EndpointId) -> bool {
         self.friend(id).is_some() || self.groups.iter().any(|group| group.has(id))
+    }
+
+    pub fn takes(&self, id: EndpointId) -> bool {
+        let listed = || self.lists.iter().any(|list| list.takes && list.members.contains(&id));
+        self.friend(id).is_some() && (self.takes.contains(&id) || listed())
+    }
+
+    pub fn went(&mut self, group: u64, id: EndpointId, at: u64) {
+        self.gone.retain(|gone| (gone.group, gone.id) != (group, id));
+        self.gone.push(Gone { group, id, at });
+    }
+
+    pub fn has_gone(&self, group: &Group, id: EndpointId) -> bool {
+        let gone = self.gone.iter().find(|gone| (gone.group, gone.id) == (group.id, id));
+        gone.is_some_and(|gone| gone.at >= group.joined(id))
     }
 
     pub fn known(&self) -> impl Iterator<Item = &Friend> {
@@ -103,7 +192,7 @@ pub fn secret(folder: &Path) -> Result<SecretKey> {
     }
 }
 
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let fresh = path.with_extension("new");
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

@@ -6,7 +6,6 @@ use image::{Frame, RgbaImage};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 use tincan_core::{EndpointId, Safety};
 
-const TOOTH: f32 = 7.;
 const TILE: f32 = 96.;
 
 pub type Places = Rc<RefCell<HashMap<EndpointId, Bounds<Pixels>>>>;
@@ -21,6 +20,23 @@ enum Piece {
 
 thread_local! {
     static KIT: RefCell<HashMap<Piece, Arc<RenderImage>>> = RefCell::default();
+    static PHOTOS: RefCell<HashMap<EndpointId, RgbaImage>> = RefCell::default();
+}
+
+pub fn show_photo(id: EndpointId, photo: Option<RgbaImage>, cx: &mut App) {
+    PHOTOS.with_borrow_mut(|photos| match photo {
+        Some(photo) => drop(photos.insert(id, photo)),
+        None => drop(photos.remove(&id)),
+    });
+    let old: Vec<_> = KIT.with_borrow_mut(|kit| {
+        let sizes = kit.keys().filter_map(|piece| match piece {
+            Piece::Patch(whose, size) if *whose == id => Some(*size),
+            _ => None,
+        });
+        let sizes: Vec<_> = sizes.collect();
+        sizes.into_iter().filter_map(|size| kit.remove(&Piece::Patch(id, size))).collect()
+    });
+    old.into_iter().for_each(|image| cx.drop_image(image, None));
 }
 
 fn made(piece: Piece, make: impl FnOnce() -> Linen) -> Arc<RenderImage> {
@@ -44,7 +60,8 @@ fn lay(at: Point<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
 pub fn patch(id: EndpointId, side: f32) -> Div {
     let sew = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
         let size = (side * window.scale_factor()).round() as usize;
-        lay(bounds.origin, made(Piece::Patch(id, size), || stitch::patch(id.as_bytes(), size)), window);
+        let make = || PHOTOS.with_borrow(|photos| stitch::patch(id.as_bytes(), size, photos.get(&id)));
+        lay(bounds.origin, made(Piece::Patch(id, size), make), window);
     };
     div().relative().flex_none().size(px(side)).child(canvas(|_, _, _| (), sew).size_full())
 }
@@ -95,53 +112,23 @@ pub fn sampler(safety: Safety, side: f32, cx: &App) -> Div {
 pub fn cloth(cx: &App) -> impl IntoElement + use<> {
     let ground = palette(cx).ground;
     let lay_out = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
-        let mut path = PathBuilder::fill();
-        path.add_polygon(&pinked(bounds), true);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, ground);
-        }
+        window.paint_quad(fill(bounds, ground));
         let scale = window.scale_factor();
         let size = (TILE * scale).round() as usize;
         let tile = made(Piece::Weave(size), || stitch::weave(size, 5. * scale));
         let step = px(size as f32 / scale);
-        let inner = Bounds::from_corners(
-            bounds.origin + point(px(TOOTH), px(TOOTH)),
-            bounds.bottom_right() - point(px(TOOTH), px(TOOTH)),
-        );
-        window.with_content_mask(Some(ContentMask { bounds: inner }), |window| {
-            let mut at = inner.origin;
-            while at.y < inner.bottom() {
-                while at.x < inner.right() {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let mut at = bounds.origin;
+            while at.y < bounds.bottom() {
+                while at.x < bounds.right() {
                     lay(at, tile.clone(), window);
                     at.x += step;
                 }
-                at = point(inner.left(), at.y + step);
+                at = point(bounds.left(), at.y + step);
             }
         });
     };
     canvas(|_, _, _| (), lay_out).absolute().inset_0()
-}
-
-fn pinked(bounds: Bounds<Pixels>) -> Vec<Point<Pixels>> {
-    let deep = px(TOOTH);
-    let teeth = |length: Pixels| (f32::from(length - deep * 2.) / (TOOTH * 2.)).round().max(1.) as usize;
-    let (left, top) = (bounds.left() + deep, bounds.top() + deep);
-    let (right, bottom) = (bounds.right() - deep, bounds.bottom() - deep);
-    let mut outline = Vec::new();
-    let mut side = |from: Point<Pixels>, to: Point<Pixels>, out: Point<Pixels>| {
-        let count = teeth((to - from).x.abs() + (to - from).y.abs() + deep * 2.);
-        for tooth in 0..count {
-            let at = |part: f32| from + (to - from) * ((tooth as f32 + part) / count as f32);
-            outline.extend([at(0.), at(0.5) + out]);
-        }
-    };
-    let corners = [point(left, top), point(right, top), point(right, bottom), point(left, bottom)];
-    let (none, out) = (px(0.), px(-TOOTH));
-    side(corners[0], corners[1], point(none, out));
-    side(corners[1], corners[2], point(deep, none));
-    side(corners[2], corners[3], point(none, deep));
-    side(corners[3], corners[0], point(out, none));
-    outline
 }
 
 pub fn seam(radius: f32, color: Hsla) -> Div {

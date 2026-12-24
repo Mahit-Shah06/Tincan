@@ -1,6 +1,8 @@
+use crate::saved::Choice;
 use anyhow::{Context, Result, bail};
 use cpal::{
-    BufferSize, ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfig, SupportedStreamConfig,
+    BufferSize, DeviceId, ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfig,
+    SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use iroh::EndpointId;
@@ -10,7 +12,7 @@ use sonora::{
     config::{AdaptiveDigital, EchoCanceller, GainController2, MaxProcessingRate, NoiseSuppression, Pipeline},
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque, hash_map::Entry},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -26,6 +28,14 @@ const HEAD_START: usize = 3;
 const FURTHEST_BEHIND: usize = 9;
 const MOST_LOST: usize = 5;
 const PAUSE: Duration = Duration::from_secs(2);
+const LOUDEST: f32 = 2.;
+const ECHO_AFTER: usize = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Voice,
+    Film,
+}
 
 struct Voice {
     decoder: Decoder,
@@ -39,7 +49,7 @@ struct Voice {
 impl Voice {
     fn new() -> Result<Self> {
         Ok(Self {
-            decoder: Decoder::new(RATE, Channels::Mono)?,
+            decoder: Decoder::new(RATE, Channels::Stereo)?,
             packets: BTreeMap::new(),
             next: None,
             lost: 0,
@@ -64,7 +74,7 @@ impl Voice {
             None if self.packets.len() < HEAD_START => return None,
             None => *self.packets.keys().next()?,
         };
-        let mut sound = [0.; FRAME];
+        let mut sound = [0.; FRAME * 2];
         let decoded = if let Some(packet) = self.packets.remove(&next) {
             self.lost = 0;
             self.decoder.decode_float(&packet, &mut sound, false)
@@ -81,19 +91,22 @@ impl Voice {
             }
         };
         self.next = next.checked_add(1);
-        self.ready.extend(&sound[..decoded.unwrap_or(FRAME)]);
+        self.ready.extend(&sound[..decoded.unwrap_or(FRAME) * 2]);
         Some(())
     }
 
-    fn add_to(&mut self, block: &mut [f32; BLOCK]) {
-        while self.ready.len() < BLOCK && self.decode().is_some() {}
-        let mut heard = [0.; BLOCK];
-        let ready = self.ready.len().min(BLOCK);
+    fn add_to(&mut self, [left, right]: &mut Stereo, volume: f32) {
+        while self.ready.len() < BLOCK * 2 && self.decode().is_some() {}
+        let mut heard = [0.; BLOCK * 2];
+        let ready = self.ready.len().min(BLOCK * 2);
         for (sample, ready) in heard.iter_mut().zip(self.ready.drain(..ready)) {
             *sample = ready;
         }
         self.level = follow(self.level, &heard);
-        block.iter_mut().zip(heard).for_each(|(all, one)| *all += one);
+        for (at, pair) in heard.as_chunks::<2>().0.iter().enumerate() {
+            left[at] += pair[0] * volume;
+            right[at] += pair[1] * volume;
+        }
     }
 }
 
@@ -103,67 +116,131 @@ fn follow(before: f32, block: &[f32]) -> f32 {
     if level > before { level } else { before * 0.85 + level * 0.15 }
 }
 
+type Stereo = [[f32; BLOCK]; 2];
+
 #[derive(Default)]
-pub struct Mixer(Mutex<HashMap<EndpointId, Voice>>);
+struct Heard {
+    voices: HashMap<(EndpointId, Kind), Voice>,
+    volumes: HashMap<(EndpointId, Kind), f32>,
+}
+
+#[derive(Default)]
+pub struct Mixer(Mutex<Heard>);
 
 impl Mixer {
     pub fn listen_to(&self, people: &[EndpointId]) -> Result<()> {
-        let mut voices = self.0.lock().unwrap();
-        voices.retain(|id, _| people.contains(id));
-        for id in people {
-            if !voices.contains_key(id) {
-                voices.insert(*id, Voice::new()?);
+        let mut heard = self.0.lock().unwrap();
+        heard.voices.retain(|(id, _), _| people.contains(id));
+        for who in people.iter().flat_map(|id| [(*id, Kind::Voice), (*id, Kind::Film)]) {
+            if let Entry::Vacant(voice) = heard.voices.entry(who) {
+                voice.insert(Voice::new()?);
             }
         }
         Ok(())
     }
 
+    pub fn set_volume(&self, id: EndpointId, kind: Kind, volume: f32) {
+        self.0.lock().unwrap().volumes.insert((id, kind), volume.clamp(0., LOUDEST));
+    }
+
     pub fn hear(&self, from: EndpointId, packet: &[u8]) {
+        let Some((kind, packet)) = packet.split_first() else { return };
         let Some((number, sound)) = packet.split_first_chunk() else { return };
-        if let Some(voice) = self.0.lock().unwrap().get_mut(&from) {
+        let kind = match kind {
+            0 => Kind::Voice,
+            1 => Kind::Film,
+            _ => return,
+        };
+        if let Some(voice) = self.0.lock().unwrap().voices.get_mut(&(from, kind)) {
             voice.hear(u32::from_be_bytes(*number), sound);
         }
     }
 
     pub fn levels(&self) -> Vec<(EndpointId, f32)> {
-        self.0.lock().unwrap().iter().map(|(id, voice)| (*id, voice.level)).collect()
+        let heard = self.0.lock().unwrap();
+        let voices = heard.voices.iter().filter(|((_, kind), _)| *kind == Kind::Voice);
+        voices.map(|((id, _), voice)| (*id, voice.level)).collect()
     }
 
-    fn mix(&self) -> [f32; BLOCK] {
-        let mut block = [0.; BLOCK];
-        self.0.lock().unwrap().values_mut().for_each(|voice| voice.add_to(&mut block));
-        block.map(|sample| sample.clamp(-1., 1.))
+    fn mix(&self) -> Stereo {
+        let mut block = [[0.; BLOCK]; 2];
+        let Heard { voices, volumes } = &mut *self.0.lock().unwrap();
+        for (who, voice) in voices {
+            voice.add_to(&mut block, volumes.get(who).copied().unwrap_or(1.));
+        }
+        block.map(|side| side.map(|sample| sample.clamp(-1., 1.)))
     }
 }
 
-struct Speech {
+pub struct Talker {
     encoder: Encoder,
+    kind: Kind,
     waiting: Vec<f32>,
     number: u32,
 }
 
-impl Speech {
-    fn new() -> Result<Self> {
-        let mut encoder = Encoder::new(RATE, Channels::Mono, Application::Voip)?;
-        encoder.set_bitrate(Bitrate::Bits(48_000))?;
-        encoder.set_inband_fec(true)?;
-        encoder.set_packet_loss_perc(5)?;
-        Ok(Self { encoder, waiting: Vec::with_capacity(FRAME), number: 0 })
+impl Talker {
+    pub fn new(kind: Kind) -> Result<Self> {
+        let encoder = match kind {
+            Kind::Voice => {
+                let mut encoder = Encoder::new(RATE, Channels::Mono, Application::Voip)?;
+                encoder.set_bitrate(Bitrate::Bits(64_000))?;
+                encoder.set_inband_fec(true)?;
+                encoder.set_packet_loss_perc(5)?;
+                encoder
+            }
+            Kind::Film => {
+                let mut encoder = Encoder::new(RATE, Channels::Stereo, Application::Audio)?;
+                encoder.set_bitrate(Bitrate::Bits(160_000))?;
+                encoder
+            }
+        };
+        Ok(Self { encoder, kind, waiting: Vec::with_capacity(FRAME * 2), number: 0 })
     }
 
-    fn say(&mut self, block: &[f32]) -> Option<Vec<u8>> {
-        self.waiting.extend(block);
-        if self.waiting.len() < FRAME {
-            return None;
-        }
-        let mut packet = vec![0; 1000];
-        packet[..4].copy_from_slice(&self.number.to_be_bytes());
-        let length = self.encoder.encode_float(&self.waiting, &mut packet[4..]).ok()?;
-        packet.truncate(4 + length);
-        self.waiting.clear();
-        self.number += 1;
-        Some(packet)
+    fn whole(&self) -> usize {
+        if self.kind == Kind::Voice { FRAME } else { FRAME * 2 }
     }
+
+    pub fn say(&mut self, sound: &[f32], mut send: impl FnMut(Vec<u8>)) {
+        for sample in sound {
+            self.waiting.push(*sample);
+            if self.waiting.len() < self.whole() {
+                continue;
+            }
+            let mut packet = vec![0; 1100];
+            packet[0] = self.kind as u8;
+            packet[1..5].copy_from_slice(&self.number.to_be_bytes());
+            let length = self.encoder.encode_float(&self.waiting, &mut packet[5..]);
+            self.waiting.clear();
+            self.number = self.number.wrapping_add(1);
+            if let Ok(length) = length {
+                packet.truncate(5 + length);
+                send(packet);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn devices() -> (Vec<Device>, Vec<Device>) {
+    let host = cpal::default_host();
+    let named = |device: cpal::Device| {
+        Some(Device { id: device.id().ok()?.to_string(), name: device.description().ok()?.name().to_owned() })
+    };
+    let microphones = host.input_devices().into_iter().flatten().filter_map(named).collect();
+    let speakers = host.output_devices().into_iter().flatten().filter_map(named).collect();
+    (microphones, speakers)
+}
+
+fn chosen(id: Option<&String>) -> Option<cpal::Device> {
+    let id: DeviceId = id?.parse().ok()?;
+    cpal::default_host().device_by_id(&id)
 }
 
 #[derive(Default)]
@@ -174,41 +251,48 @@ struct Mic {
 
 enum Wake {
     Again,
+    Changed,
     Stop,
 }
 
 pub struct Sound {
     mic: Arc<Mic>,
+    choice: Arc<Mutex<Choice>>,
     wake: mpsc::Sender<Wake>,
 }
 
-type Sending = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
+pub type Sending = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
 
 impl Sound {
     pub fn start(
         mixer: Arc<Mixer>,
-        send: impl Fn(Vec<u8>) + Send + Sync + 'static,
+        choice: Choice,
+        send: Sending,
         problem: impl Fn(String) + Send + 'static,
     ) -> Result<Self> {
         let mic = Arc::new(Mic::default());
+        let choice = Arc::new(Mutex::new(choice));
         let (wake, woken) = mpsc::channel();
-        let (hears, again, send) = (mic.clone(), wake.clone(), Arc::new(send) as Sending);
+        let (hears, chosen, again) = (mic.clone(), choice.clone(), wake.clone());
         std::thread::Builder::new().name("tincan-sound".into()).spawn(move || {
             loop {
-                let cleaner = Arc::new(Mutex::new(cleaner()));
-                let speaker = speaker(mixer.clone(), cleaner.clone(), again.clone());
-                let microphone = microphone(hears.clone(), cleaner, send.clone(), again.clone());
+                let choice = chosen.lock().unwrap().clone();
+                let cleaner = Arc::new(Mutex::new(cleaner(choice.noisy)));
+                let speaker = speaker(&choice, mixer.clone(), cleaner.clone(), again.clone());
+                let microphone = microphone(&choice, hears.clone(), cleaner, send.clone(), again.clone());
                 if let Err(error) = &speaker {
                     problem(format!("You cannot hear anyone: {error:#}"));
                 }
                 if let Err(error) = &microphone {
                     problem(format!("Nobody can hear you: {error:#}"));
                 }
-                if !matches!(woken.recv(), Ok(Wake::Again)) {
-                    return;
-                }
+                let woke = woken.recv();
                 drop((speaker, microphone));
-                std::thread::sleep(PAUSE);
+                match woke {
+                    Ok(Wake::Again) => std::thread::sleep(PAUSE),
+                    Ok(Wake::Changed) => {}
+                    Ok(Wake::Stop) | Err(_) => return,
+                }
                 while let Ok(wake) = woken.try_recv() {
                     if matches!(wake, Wake::Stop) {
                         return;
@@ -216,7 +300,28 @@ impl Sound {
                 }
             }
         })?;
-        Ok(Self { mic, wake })
+        Ok(Self { mic, choice, wake })
+    }
+
+    pub fn echo(me: EndpointId, choice: Choice, problem: impl Fn(String) + Send + 'static) -> Result<Self> {
+        let mixer = Arc::new(Mixer::default());
+        mixer.listen_to(&[me])?;
+        let (hears, later) = (mixer.clone(), Mutex::new(VecDeque::new()));
+        let send = move |packet: Vec<u8>| {
+            let mut later = later.lock().unwrap();
+            later.push_back(packet);
+            if later.len() > ECHO_AFTER
+                && let Some(packet) = later.pop_front()
+            {
+                hears.hear(me, &packet);
+            }
+        };
+        Self::start(mixer, choice, Arc::new(send), problem)
+    }
+
+    pub fn choose(&self, choice: Choice) {
+        *self.choice.lock().unwrap() = choice;
+        self.wake.send(Wake::Changed).ok();
     }
 
     pub fn mute(&self, muted: bool) {
@@ -234,17 +339,21 @@ impl Drop for Sound {
     }
 }
 
-fn cleaner() -> AudioProcessing {
+fn cleaner(noisy: bool) -> AudioProcessing {
     let gain = GainController2 { adaptive_digital: Some(AdaptiveDigital::default()), ..Default::default() };
     let config = Config {
-        pipeline: Pipeline { maximum_internal_processing_rate: MaxProcessingRate::Rate48kHz, ..Default::default() },
+        pipeline: Pipeline {
+            maximum_internal_processing_rate: MaxProcessingRate::Rate48kHz,
+            multi_channel_render: false,
+            ..Default::default()
+        },
         echo_canceller: Some(EchoCanceller::default()),
-        noise_suppression: Some(NoiseSuppression::default()),
+        noise_suppression: (!noisy).then(NoiseSuppression::default),
         gain_controller2: Some(gain),
         ..Default::default()
     };
-    let format = Format::new(RATE, 1);
-    AudioProcessing::builder().config(config).capture_config(format).render_config(format).build()
+    let (spoken, heard) = (Format::new(RATE, 1), Format::new(RATE, 2));
+    AudioProcessing::builder().config(config).capture_config(spoken).render_config(heard).build()
 }
 
 fn agreed(device: &cpal::Device, offers: Option<SupportedStreamConfig>) -> Result<(SampleFormat, StreamConfig)> {
@@ -267,8 +376,14 @@ fn on_trouble(again: mpsc::Sender<Wake>) -> impl FnMut(cpal::Error) + Send + 'st
     }
 }
 
-fn speaker(mixer: Arc<Mixer>, cleaner: Arc<Mutex<AudioProcessing>>, again: mpsc::Sender<Wake>) -> Result<cpal::Stream> {
-    let device = cpal::default_host().default_output_device().context("There is no speaker.")?;
+fn speaker(
+    choice: &Choice,
+    mixer: Arc<Mixer>,
+    cleaner: Arc<Mutex<AudioProcessing>>,
+    again: mpsc::Sender<Wake>,
+) -> Result<cpal::Stream> {
+    let usual = || cpal::default_host().default_output_device();
+    let device = chosen(choice.speaker.as_ref()).or_else(usual).context("There is no speaker.")?;
     let (format, config) = agreed(&device, device.default_output_config().ok())?;
     match format {
         SampleFormat::F32 => play::<f32>(&device, config, mixer, cleaner, again),
@@ -286,21 +401,33 @@ fn play<T: SizedSample + FromSample<f32>>(
     cleaner: Arc<Mutex<AudioProcessing>>,
     again: mpsc::Sender<Wake>,
 ) -> Result<cpal::Stream> {
-    let (ours, theirs) = (Format::new(RATE, 1), Format::new(config.sample_rate, 1));
+    let (ours, theirs) = (Format::new(RATE, 2), Format::new(config.sample_rate, 2));
     let channels = usize::from(config.channels);
-    let mut block = vec![0.; theirs.num_frames()];
-    let mut at = block.len();
+    let frames = theirs.num_frames();
+    let (mut left, mut right) = (vec![0.; frames], vec![0.; frames]);
+    let mut at = frames;
     let fill = move |out: &mut [T], _: &_| {
         for frame in out.chunks_mut(channels) {
-            if at == block.len() {
-                let mixed = mixer.mix();
+            if at == frames {
+                let [from_left, from_right] = &mixer.mix();
+                let from: [&[f32]; 2] = [from_left, from_right];
                 let mut cleaner = cleaner.lock().unwrap();
-                if cleaner.process_render_f32_with_config(&[&mixed], &ours, &theirs, &mut [&mut block]).is_err() {
-                    block.fill(0.);
+                if cleaner.process_render_f32_with_config(&from, &ours, &theirs, &mut [&mut left, &mut right]).is_err()
+                {
+                    left.fill(0.);
+                    right.fill(0.);
                 }
                 at = 0;
             }
-            frame.fill(T::from_sample(block[at]));
+            frame.fill(T::EQUILIBRIUM);
+            match frame {
+                [only] => *only = T::from_sample((left[at] + right[at]) / 2.),
+                [first, second, ..] => {
+                    *first = T::from_sample(left[at]);
+                    *second = T::from_sample(right[at]);
+                }
+                [] => {}
+            }
             at += 1;
         }
     };
@@ -310,12 +437,14 @@ fn play<T: SizedSample + FromSample<f32>>(
 }
 
 fn microphone(
+    choice: &Choice,
     mic: Arc<Mic>,
     cleaner: Arc<Mutex<AudioProcessing>>,
     send: Sending,
     again: mpsc::Sender<Wake>,
 ) -> Result<cpal::Stream> {
-    let device = cpal::default_host().default_input_device().context("There is no microphone.")?;
+    let usual = || cpal::default_host().default_input_device();
+    let device = chosen(choice.microphone.as_ref()).or_else(usual).context("There is no microphone.")?;
     let (format, config) = agreed(&device, device.default_input_config().ok())?;
     match format {
         SampleFormat::F32 => record::<f32>(&device, config, mic, cleaner, send, again),
@@ -339,7 +468,7 @@ where
 {
     let (theirs, ours) = (Format::new(config.sample_rate, 1), Format::new(RATE, 1));
     let channels = usize::from(config.channels);
-    let mut speech = Speech::new()?;
+    let mut talker = Talker::new(Kind::Voice)?;
     let mut block = Vec::with_capacity(theirs.num_frames());
     let take = move |sound: &[T], _: &_| {
         for frame in sound.chunks(channels) {
@@ -356,9 +485,11 @@ where
             }
             let level = follow(f32::from_bits(mic.level.load(Relaxed)), &clean);
             mic.level.store(level.to_bits(), Relaxed);
-            if let Some(packet) = speech.say(&clean).filter(|_| !mic.muted.load(Relaxed)) {
-                send(packet);
-            }
+            talker.say(&clean, |packet| {
+                if !mic.muted.load(Relaxed) {
+                    send(packet);
+                }
+            });
         }
     };
     let stream = device.build_input_stream(config, take, on_trouble(again), None)?;
@@ -376,11 +507,11 @@ mod tests {
         let from = SecretKey::generate().public();
         let mixer = Mixer::default();
         mixer.listen_to(&[from]).unwrap();
-        let mut speech = Speech::new().unwrap();
+        let mut talker = Talker::new(Kind::Voice).unwrap();
         let mut packets = Vec::new();
         for block in 0..400 {
             let tone: Vec<_> = (0..BLOCK).map(|n| ((block * BLOCK + n) as f32 * 0.0576).sin() * 0.3).collect();
-            packets.extend(speech.say(&tone));
+            talker.say(&tone, |packet| packets.push(packet));
         }
         assert_eq!(packets.len(), 200);
         packets.chunks_mut(2).for_each(|pair| pair.reverse());
@@ -393,7 +524,8 @@ mod tests {
                 }
             }
             for _ in 0..4 {
-                let block = mixer.mix();
+                let [block, right] = mixer.mix();
+                assert!(block.iter().zip(right).all(|(left, right)| (left - right).abs() < 1e-4));
                 let loudness = (block.iter().map(|sample| sample * sample).sum::<f32>() / BLOCK as f32).sqrt();
                 if n > 5 {
                     quietest = quietest.min(loudness);
@@ -405,7 +537,8 @@ mod tests {
         assert!(quietest > 0.05 && loudest < 0.4);
 
         mixer.hear(from, &[0, 0]);
-        mixer.hear(from, &[255, 255, 255, 255, 1, 2, 3]);
+        mixer.hear(from, &[9, 0, 0, 0, 0, 1, 2, 3]);
+        mixer.hear(from, &[0, 255, 255, 255, 255, 1, 2, 3]);
         for _ in 0..40 {
             mixer.mix();
         }
@@ -418,8 +551,36 @@ mod tests {
         let mixer = Mixer::default();
         mixer.listen_to(&[from]).unwrap();
         for number in 0..500_u32 {
-            mixer.hear(from, &number.to_be_bytes());
+            mixer.hear(from, &[&[0], &number.to_be_bytes()[..]].concat());
         }
-        assert!(mixer.0.lock().unwrap()[&from].packets.len() <= FURTHEST_BEHIND);
+        assert!(mixer.0.lock().unwrap().voices[&(from, Kind::Voice)].packets.len() <= FURTHEST_BEHIND);
+    }
+
+    #[test]
+    fn a_film_keeps_its_sides_and_its_volume() {
+        let from = SecretKey::generate().public();
+        let mixer = Mixer::default();
+        mixer.listen_to(&[from]).unwrap();
+        let mut talker = Talker::new(Kind::Film).unwrap();
+        let loudness = |block: &[f32]| (block.iter().map(|sample| sample * sample).sum::<f32>() / BLOCK as f32).sqrt();
+        let mut play = |from_frame: usize| {
+            let mut last = [0.; 2];
+            for frame in from_frame..from_frame + 50 {
+                let tone = |n: usize| (((frame * FRAME + n) as f32) * 0.0576).sin() * 0.3;
+                let sound: Vec<_> = (0..FRAME).flat_map(|n| [tone(n), 0.]).collect();
+                talker.say(&sound, |packet| mixer.hear(from, &packet));
+                for _ in 0..2 {
+                    last = mixer.mix().each_ref().map(|side| loudness(side));
+                }
+            }
+            last
+        };
+        let [left, right] = play(0);
+        assert!(left > 0.15 && right < 0.02, "{left} and {right}");
+        mixer.set_volume(from, Kind::Film, 0.5);
+        let [quieter, _] = play(50);
+        assert!((quieter / left - 0.5).abs() < 0.1, "{quieter} after {left}");
+        mixer.set_volume(from, Kind::Voice, 9.);
+        assert_eq!(mixer.levels()[0].1, 0.);
     }
 }

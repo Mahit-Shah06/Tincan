@@ -109,6 +109,13 @@ impl TextField {
         cx.notify();
     }
 
+    pub fn hint(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder;
+            cx.notify();
+        }
+    }
+
     pub fn select_everything(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx);
