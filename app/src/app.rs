@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use tincan_core::{Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Reach, Standing, What};
+use tincan_core::{Account, Command, EndpointId, Event, Flow, Handle, Link, Mood, Place, Reach, Standing, What};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Draft {
@@ -70,7 +70,7 @@ impl Root {
         .detach();
         follow_system(window.appearance(), cx);
         let composer = cx.new(|cx| TextField::new("Write something", cx));
-        let find_field = cx.new(|cx| TextField::new("Username or link", cx));
+        let find_field = cx.new(|cx| TextField::new("Friend or username", cx));
         let watching = vec![
             cx.subscribe_in(&composer, window, |root: &mut Self, _, event, window, cx| match event {
                 FieldEvent::Submitted => root.say_it(window, cx),
@@ -81,6 +81,7 @@ impl Root {
                 if matches!(event, FieldEvent::Submitted) || text.trim().parse::<Link>().is_ok() {
                     root.find(&text, window, cx);
                 }
+                cx.notify();
             }),
             cx.observe_window_activation(window, |root, window, cx| {
                 if let Some(place) = root.page.filter(|_| window.is_window_active()) {
@@ -134,6 +135,7 @@ impl Root {
 
     fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         let looking_at = self.page.filter(|_| window.is_window_active());
+        let was_empty = matches!(event, Event::Call { place, .. } if self.people.in_room(place) == 0);
         self.people.hear(&event, looking_at);
         match &event {
             Event::Ready(me, saved) => {
@@ -216,6 +218,14 @@ impl Root {
                     let title = format!("{} is calling", self.people.face(*first).name);
                     self.alert("call".into(), title, "", window, cx);
                 }
+                if let (Place::Group(id), [first, ..], true) = (*place, people.as_slice(), was_empty) {
+                    let name = self.people.face(*first).name;
+                    let title = format!("{name} is in the voice room of {}", self.people.title(*place));
+                    self.alert(format!("room-{id}"), title.clone(), "", window, cx);
+                    if self.page != Some(*place) {
+                        self.say(title, cx);
+                    }
+                }
             }
             Event::Levels(levels) => {
                 if let Some(cords) = &self.cords {
@@ -261,7 +271,7 @@ impl Root {
     }
 
     fn alert(&self, tag: String, title: String, body: &str, window: &Window, cx: &App) {
-        if !window.is_window_active() {
+        if !window.is_window_active() && self.people.saved.mood != Mood::Busy {
             let body: String = body.chars().take(160).collect();
             #[cfg(target_os = "android")]
             crate::android::notify(&tag, &title, &body);
@@ -292,6 +302,9 @@ impl Root {
             self.drop_draft(window, cx);
             self.previews.clear(cx);
         }
+        if !self.find_field.read(cx).text().is_empty() {
+            self.find_field.update(cx, |field, cx| field.set_text("", window, cx));
+        }
         self.page = page;
         self.picked = None;
         self.close_sheet(cx);
@@ -317,6 +330,8 @@ impl Root {
                 Ok(link) => self.handle.tell(Command::Follow(link)),
                 Err(error) => return self.say(error.to_string(), cx),
             }
+        } else if let Some(place) = self.people.seek(&text.to_lowercase()) {
+            return self.go(Some(place), window, cx);
         } else {
             self.handle.tell(Command::Look(text.trim_start_matches('@').to_lowercase()));
             if self.people.online != Reach::Online {
@@ -382,7 +397,7 @@ impl Root {
         let away = matches!(place, Place::Peer(id) if !self.people.face(id).is_here());
         if away {
             let name = self.people.title(place);
-            return self.say(format!("{name} is away. Files can be sent when you are both online."), cx);
+            return self.say(format!("{name} is offline. Files can be sent when you are both online."), cx);
         }
         self.handle.tell(Command::Send(place, paths));
     }
@@ -409,9 +424,9 @@ impl Root {
 
     pub fn call(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let people = self.people.others(place);
-        if !people.iter().any(|face| face.is_here()) {
+        if matches!(place, Place::Peer(_)) && !people.iter().any(|face| face.is_here()) {
             let name = self.people.title(place);
-            return self.say(format!("Nobody can pick up: {name} is away."), cx);
+            return self.say(format!("{name} is offline and cannot pick up."), cx);
         }
         self.muted = false;
         self.go(Some(place), window, cx);
@@ -450,7 +465,11 @@ impl Root {
 
     pub fn end_button(&self, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = palette(cx);
-        pressable(div().id("end"), "End the call", cx)
+        let label = match place {
+            Place::Peer(_) => "End the call",
+            Place::Group(_) => "Leave the voice room",
+        };
+        pressable(div().id("end"), label, cx)
             .flex()
             .flex_none()
             .items_center()
@@ -460,7 +479,7 @@ impl Root {
             .bg(colors.thread)
             .hover(|s| s.opacity(0.88))
             .active(|s| s.opacity(0.7))
-            .tooltip(|_, cx| cx.new(|_| Tip("End the call")).into())
+            .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
             .child(icon("phone-off", 20., colors.on_thread))
             .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::EndCall(place))))
     }
@@ -518,14 +537,10 @@ impl Root {
         let mut cards: Vec<AnyElement> = Vec::new();
         if let Some((place, by)) = self.people.ringing() {
             let name = self.people.face(by).name;
-            let text = match place {
-                Place::Peer(_) => format!("{name} is calling you"),
-                Place::Group(_) => format!("{name} is calling everyone in {}", self.people.title(place)),
-            };
             cards.push(self.ask(
                 ("ask", cards.len()),
                 by,
-                text,
+                format!("{name} is calling you"),
                 ("Answer", "Not now"),
                 move |root, yes, window, cx| {
                     root.people.hushed.insert(place);
@@ -716,6 +731,7 @@ impl Render for Root {
             Some(place) => self.talk_page(place, window, cx).into_any_element(),
             None => self.shelf_page(window, cx).into_any_element(),
         };
+        let side = self.has_side(window).then(|| self.side(window, cx));
         let edges = edges(window);
         let below = px(if self.elsewhere().is_some() { 112. } else { 50. }) + edges.top;
         let said = self.said.clone().map(|text| {
@@ -757,6 +773,8 @@ impl Render for Root {
                     root.close_sheet(cx);
                 } else if root.draft != Draft::New {
                     root.drop_draft(window, cx);
+                } else if root.sought(cx).is_some() {
+                    root.go(root.page, window, cx);
                 } else {
                     match root.page {
                         Some(_) => root.go(None, window, cx),
@@ -765,6 +783,7 @@ impl Render for Root {
                 }
                 cx.notify();
             }))
+            .on_action(cx.listener(Self::search))
             .relative()
             .flex()
             .flex_col()
@@ -778,7 +797,15 @@ impl Render for Root {
             .line_height(px(21.))
             .when(has_titlebar(window), |el| el.child(self.titlebar(window, cx)))
             .children(self.call_elsewhere(window, cx))
-            .child(div().relative().flex_1().min_h_0().w_full().child(page))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .children(side)
+                    .child(div().relative().flex_1().min_w_0().h_full().child(page)),
+            )
             .children(said)
             .child(self.asks(window, cx))
             .children(sheet)

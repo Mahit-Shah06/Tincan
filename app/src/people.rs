@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tincan_core::{
-    EndpointId, Event, Flow, Group, Link, Nearby, Place, Profile, Reach as Online, Said, Saved, Shown, Standing,
+    EndpointId, Event, Flow, Group, Link, Mood, Nearby, Place, Profile, Reach as Online, Said, Saved, Shown, Standing,
     Transfer, TransferKey,
 };
 
@@ -99,6 +99,7 @@ pub struct Face {
     pub phone: bool,
     pub username: Option<String>,
     pub changed: bool,
+    pub mood: Mood,
 }
 
 impl Face {
@@ -118,15 +119,24 @@ impl Face {
         self.username.as_ref().map(|username| format!("@{username}"))
     }
 
+    pub fn is_called(&self, sought: &str) -> bool {
+        let is_sought = |name: &str| name.to_lowercase().contains(sought);
+        is_sought(&self.name) || self.username.as_deref().is_some_and(is_sought)
+    }
+
     pub fn status(&self) -> &'static str {
         match self.standing {
+            Standing::Open if self.mood == Mood::Busy => "Connected, busy",
+            Standing::Open if self.mood == Mood::Away => "Connected, away",
             Standing::Open => "Connected",
             Standing::Calling => "Connecting",
             Standing::Waiting => "Waiting for an answer",
             Standing::Asking => "Wants to connect",
+            Standing::Away(_) if self.is_here() && self.mood == Mood::Busy => "Busy",
+            Standing::Away(_) if self.is_here() && self.mood == Mood::Away => "Away",
             Standing::Away(_) if self.online => "Online",
             Standing::Away(_) if self.near => "On this network",
-            Standing::Away(_) => "Away",
+            Standing::Away(_) => "Offline",
         }
     }
 }
@@ -154,6 +164,7 @@ pub struct People {
     pub online: Online,
     pub usernames: HashMap<EndpointId, (String, bool)>,
     pub typing: HashMap<(Place, EndpointId), Instant>,
+    pub moods: HashMap<EndpointId, Mood>,
 }
 
 impl People {
@@ -163,8 +174,10 @@ impl People {
         let met = self.met.get(&id);
         let me = self.me == Some(id);
         let mine = me.then_some(&self.saved.name);
+        let nick = self.saved.nicks.get(&id);
         let names = [
             mine,
+            nick,
             met.map(|(name, _)| name),
             known.map(|person| &person.name),
             self.saved.names.get(&id),
@@ -180,6 +193,7 @@ impl People {
         Face {
             id,
             name: match (own, phone) {
+                _ if nick.is_some() => named,
                 (true, true) => "Your phone".into(),
                 (true, false) if met_before => "Your computer".into(),
                 (true, false) => "Your other device".into(),
@@ -193,6 +207,7 @@ impl People {
             phone,
             username: username.cloned(),
             changed: heard.is_some_and(|(_, changed)| *changed),
+            mood: self.moods.get(&id).copied().unwrap_or_default(),
         }
     }
 
@@ -243,6 +258,13 @@ impl People {
         self.profiles.get(&id).map(|profile| &profile.line).filter(|line| !line.is_empty())
     }
 
+    pub fn seek(&self, sought: &str) -> Option<Place> {
+        let person = self.faces().into_iter().find(|face| face.is_called(sought)).map(|face| Place::Peer(face.id));
+        let group =
+            || self.saved.groups.iter().find(|group| group.is_called(sought)).map(|group| Place::Group(group.id));
+        person.or_else(group)
+    }
+
     pub fn talk(&mut self, place: Place) -> &mut Talk {
         self.talks.entry(place).or_insert_with(Talk::new)
     }
@@ -260,7 +282,18 @@ impl People {
         self.talks.iter().filter(|(other, _)| **other != place).map(|(_, talk)| talk.unread).sum()
     }
 
+    pub fn last_at(&self, place: Place) -> u64 {
+        self.talks.get(&place).and_then(|talk| talk.entries.last()).map_or(0, |entry| entry.at)
+    }
+
+    pub fn in_room(&self, place: Place) -> usize {
+        self.calls.get(&place).map_or(0, Vec::len) + usize::from(self.on_call == Some(place))
+    }
+
     pub fn going_on(&self, place: Place) -> Option<String> {
+        if let (Place::Group(_), talking @ 1..) = (place, self.in_room(place)) {
+            return Some(format!("{talking} talking"));
+        }
         if let Some(moving) = self
             .moving
             .values()
@@ -338,6 +371,7 @@ impl People {
                     self.wants.retain(|wants| wants != id);
                 }
             }
+            Event::Mood(id, mood) => drop(self.moods.insert(*id, *mood)),
             Event::Reach(online) => self.online = *online,
             Event::Known { id, username, changed } => {
                 self.usernames.insert(*id, (username.clone(), *changed));
@@ -417,7 +451,9 @@ impl People {
     }
 
     pub fn ringing(&self) -> Option<(Place, EndpointId)> {
-        let waiting = |place: &Place| self.on_call != Some(*place) && !self.hushed.contains(place);
+        let waiting = |place: &Place| {
+            matches!(place, Place::Peer(_)) && self.on_call != Some(*place) && !self.hushed.contains(place)
+        };
         let mut ringing = self.calls.iter().filter(|(place, _)| waiting(place));
         ringing.find_map(|(place, people)| Some((*place, *people.first()?)))
     }
@@ -438,7 +474,9 @@ impl People {
             self.answered = None;
             self.speaking.clear();
             self.hushed.insert(place);
-            self.note(place, "The call ended");
+            if matches!(place, Place::Peer(_)) {
+                self.note(place, "The call ended");
+            }
         }
         if !people.is_empty() {
             self.calls.insert(place, people.to_vec());
@@ -449,7 +487,7 @@ impl People {
         self.calls.remove(&place);
         self.hushed.remove(&place);
         self.muted.clear();
-        if was_ringing && !mine && !was_mine {
+        if was_ringing && !mine && !was_mine && matches!(place, Place::Peer(_)) {
             self.note(place, "You did not pick up");
         }
     }

@@ -1,5 +1,5 @@
 use crate::{
-    saved::{Group, Profile},
+    saved::{Group, Mood, Profile},
     talks::Letter,
 };
 use anyhow::{Result, ensure};
@@ -46,6 +46,7 @@ pub enum Message {
     Muted(bool),
     Seen,
     Typing { room: Room },
+    Mood(Mood),
 }
 
 pub fn turns_text(c: char) -> bool {

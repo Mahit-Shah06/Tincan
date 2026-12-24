@@ -56,9 +56,16 @@ and a lost connection are the same thing. A file that changed in between stops w
 
 ## Friends
 
+Your status goes from you to your friends, not to the server: at once to whoever is connected, and with a short quiet
+visit to whoever is online. A friend who comes online is told only when it is something other than online. Nicknames
+never leave the device.
+
 Two people become friends when both say so. Friends are let in without asking, and their files are saved without
 asking. Lists put friends together, with one switch for all of them to be asked again.
 Groups hold eight people at most, because everyone is connected to everyone.
+
+A call in a group is a room. Whoever is in it says so to every member who is online, or comes online later, and a room
+with nobody in it is gone.
 
 ## Speed
 

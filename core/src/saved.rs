@@ -35,6 +35,10 @@ pub struct Group {
 }
 
 impl Group {
+    pub fn is_called(&self, sought: &str) -> bool {
+        self.name.to_lowercase().contains(sought)
+    }
+
     pub fn has(&self, id: EndpointId) -> bool {
         self.members.iter().any(|member| member.id() == id)
     }
@@ -56,6 +60,14 @@ pub struct Choice {
     pub microphone: Option<String>,
     pub speaker: Option<String>,
     pub noisy: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mood {
+    #[default]
+    Ready,
+    Away,
+    Busy,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,6 +133,8 @@ pub struct Saved {
     pub smooth: bool,
     pub unpublished: bool,
     pub phones: HashSet<EndpointId>,
+    pub mood: Mood,
+    pub nicks: HashMap<EndpointId, String>,
 }
 
 impl Saved {

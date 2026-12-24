@@ -20,6 +20,7 @@ macro_rules! command {
         if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
     };
 }
+pub(crate) use command;
 
 pub fn bind_keys(cx: &mut App) {
     let field = Some("TextField");

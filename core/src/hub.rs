@@ -6,11 +6,11 @@ use crate::{
     link::Link,
     node::{self, Heard, Net, Opened, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
-    saved::{self, Choice, Friend, Group, List, Profile, Saved},
+    saved::{self, Choice, Friend, Group, List, Mood, Profile, Saved},
     screen::{self, SCREEN, Share, Source, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Talks, now},
     voice::{self, Device, Kind, Mixer, Sending, Sound},
-    wire::{self, FILES, Message, Room},
+    wire::{self, FILES, LONGEST_NAME, Message, Room},
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -117,6 +117,8 @@ pub enum Command {
     Rename(String),
     Online(bool),
     Hide(bool),
+    Mood(Mood),
+    Nick(EndpointId, String),
     Enter { account: Account, name: String, password: String },
     Password(String),
     LogOut,
@@ -179,6 +181,7 @@ pub enum Event {
     Online(HashSet<EndpointId>),
     Person { id: EndpointId, name: String, standing: Standing },
     WantsFriend(EndpointId),
+    Mood(EndpointId, Mood),
     Said(Said),
     Changed(Said),
     Erased(Place, u64),
@@ -529,6 +532,9 @@ impl Hub {
         if reach != Reach::Online {
             self.online.clear();
             self.tell(Event::Online(HashSet::new()));
+            for id in self.saved.known().map(Friend::id) {
+                self.tell(Event::Mood(id, Mood::Ready));
+            }
         }
         self.tell(Event::Reach(reach));
     }
@@ -563,8 +569,26 @@ impl Hub {
     fn mark_online(&mut self, id: EndpointId) {
         if self.online.insert(id) {
             self.tell(Event::Online(self.online.clone()));
-            if self.saved.groups.iter().any(|group| group.has(id)) {
+            self.owe_newcomer(id);
+        }
+    }
+
+    fn owe_newcomer(&mut self, id: EndpointId) {
+        let shares_group = self.saved.groups.iter().any(|group| group.has(id));
+        if shares_group || (self.saved.mood != Mood::Ready && self.saved.friend(id).is_some()) {
+            self.owed.insert(id);
+        }
+    }
+
+    fn change_mood(&mut self, mood: Mood) {
+        self.saved.mood = mood;
+        self.keep_and_tell();
+        for id in self.saved.friends.iter().map(Friend::id).collect::<Vec<_>>() {
+            if self.peers.get(&id).is_some_and(|peer| peer.open) {
+                self.say(id, Message::Mood(mood));
+            } else if self.is_here(id) {
                 self.owed.insert(id);
+                self.visit(id);
             }
         }
     }
@@ -744,6 +768,7 @@ impl Hub {
             Note::Answered { key, name, relay } => self.answered(key, name, relay),
             Note::Gone { key } => {
                 if self.online.remove(&key) {
+                    self.tell(Event::Mood(key, Mood::Ready));
                     self.tell(Event::Online(self.online.clone()));
                 }
             }
@@ -923,6 +948,14 @@ impl Hub {
                 self.saved.hidden = hidden;
                 return self.reopen().await;
             }
+            Command::Mood(mood) => self.change_mood(mood),
+            Command::Nick(id, nick) => {
+                match wire::plain(nick.trim(), LONGEST_NAME) {
+                    nick if nick.is_empty() => drop(self.saved.nicks.remove(&id)),
+                    nick => drop(self.saved.nicks.insert(id, nick)),
+                }
+                self.keep_and_tell();
+            }
             Command::Enter { name, .. } if !is_username(&name) => {
                 self.refuse("A username has 3 to 20 letters, digits or _, and starts with a letter.");
             }
@@ -1019,6 +1052,7 @@ impl Hub {
             Command::Unfriend(id) => {
                 self.saved.friends.retain(|friend| friend.id() != id);
                 self.saved.asks.remove(&id);
+                self.saved.nicks.remove(&id);
                 self.saved.lists.iter_mut().for_each(|list| list.members.retain(|member| *member != id));
                 self.refused.insert(id);
                 self.let_in.remove(&id);
@@ -1178,8 +1212,8 @@ impl Hub {
             Heard::Near(id, name, addr) if id != self.me() => {
                 let new = self.nearby.insert(id, (name, addr)).is_none();
                 self.tell_nearby();
-                if new && self.saved.groups.iter().any(|group| group.has(id)) {
-                    self.owed.insert(id);
+                if new {
+                    self.owe_newcomer(id);
                 }
                 if self.is_due(id) {
                     self.visit(id);
@@ -1539,6 +1573,7 @@ impl Hub {
                 }
             }
             Message::Left { group } => self.left(id, group),
+            Message::Mood(mood) if self.saved.knows(id) => self.tell(Event::Mood(id, mood)),
             Message::Typing { room } => {
                 if let Some(place) = self.place(id, room) {
                     self.tell(Event::Typing(place, id));
@@ -1600,10 +1635,8 @@ impl Hub {
                 }
                 return;
             }
-            Place::Group(group) if !self.visit_group(group) => {
-                return self.problem("Nobody in this group is here right now.");
-            }
-            _ => {}
+            Place::Group(group) => self.visit_group(group),
+            Place::Peer(_) => {}
         }
         if let Some(place) = self.call.as_ref().map(|call| call.place) {
             self.end_call(place);

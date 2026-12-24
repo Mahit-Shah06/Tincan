@@ -142,13 +142,12 @@ impl Hub {
         }
     }
 
-    pub(super) fn visit_group(&mut self, group: u64) -> bool {
+    pub(super) fn visit_group(&mut self, group: u64) {
         let here: Vec<_> = self.people(Place::Group(group)).into_iter().filter(|id| self.is_here(*id)).collect();
-        here.iter().for_each(|id| {
-            self.owed.insert(*id);
-            self.visit(*id);
-        });
-        !here.is_empty()
+        for id in here {
+            self.owed.insert(id);
+            self.visit(id);
+        }
     }
 
     pub(super) fn read_letter(&mut self, by: EndpointId, room: Room, letter: Letter, late: bool) {
@@ -207,6 +206,9 @@ impl Hub {
     pub(super) fn catch_up(&mut self, id: EndpointId) {
         self.owed.remove(&id);
         self.say(id, Message::Profile(self.faces.get(&self.me()).cloned().unwrap_or_default()));
+        if self.saved.friend(id).is_some() {
+            self.say(id, Message::Mood(self.saved.mood));
+        }
         for letter in self.talks.waiting(id) {
             self.say(id, Message::Letter { room: Room::Direct, letter, late: true });
         }

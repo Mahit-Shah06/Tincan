@@ -167,15 +167,43 @@ impl Root {
                 .on_click(cx.listener(move |root, _, _, _| root.toggle_listed(ix, id)))
         });
         let chips: Vec<_> = chips.collect();
+        let nick = button("details-nick", "Change", Tone::Quiet, cx)
+            .on_click(cx.listener(move |root, _, window, cx| root.open_nick(id, window, cx)));
         let edit = button("details-lists", "Change the lists", Tone::Quiet, cx)
             .on_click(cx.listener(|root, _, _, cx| root.open_lists(cx)));
         div()
             .flex()
             .flex_col()
             .gap(px(20.))
+            .child(row(about("Nickname", "A name for them that only you see.", cx), nick))
             .child(row(about("Save their files", text, cx), takes))
             .child(row(about("Lists", "Family, work, a team: people who belong together.", cx), edit))
             .when(!chips.is_empty(), |el| el.child(acts().children(chips)))
+    }
+
+    fn open_nick(&mut self, id: EndpointId, window: &mut Window, cx: &mut Context<Self>) {
+        let nick = self.people.saved.nicks.get(&id).cloned().unwrap_or_default();
+        let name = cx.new(|cx| {
+            let mut field = TextField::new("Nickname", cx);
+            field.set_text(nick, window, cx);
+            field
+        });
+        window.focus(&name.focus_handle(cx), cx);
+        self.show_sheet(Sheet::Nick(id, name), cx);
+    }
+
+    pub fn nickname(&self, id: EndpointId, name: Entity<TextField>, cx: &mut Context<Self>) -> Div {
+        let field = name.clone();
+        let save = button("save-nick", "Save", Tone::Thread, cx).on_click(cx.listener(move |root, _, _, cx| {
+            root.handle.tell(Command::Nick(id, field.read(cx).text().to_owned()));
+            root.open_details(Place::Peer(id), cx);
+        }));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child("Only you see it. Leave it empty to use the name they gave themselves.")
+            .child(div().flex().gap(px(8.)).child(well(name, cx).flex_1().min_w_0()).child(save))
     }
 
     fn group_details(&self, id: u64, cx: &mut Context<Self>) -> Div {

@@ -1,6 +1,6 @@
 use crate::app::Root;
 use crate::card::{Finding, acts};
-use crate::input::{FieldEvent, TextField};
+use crate::input::{FieldEvent, TextField, command};
 use crate::linen::{patch, sampler, sewing};
 use crate::photo;
 use crate::theme::palette;
@@ -13,12 +13,13 @@ use tincan_core::{
     What, safety,
 };
 
-actions!(tincan, [Close]);
+actions!(tincan, [Close, Search]);
 
 const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. Relays run by n0 help the two devices find a way to each other, and see their IP addresses. Files, messages and calls go straight between you, never through either.";
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some("Tincan"))]);
+    let window = Some("Tincan");
+    cx.bind_keys([KeyBinding::new("escape", Close, window), KeyBinding::new(command!("k"), Search, window)]);
 }
 
 pub enum Sheet {
@@ -33,6 +34,8 @@ pub enum Sheet {
     Lists { name: Entity<TextField>, _submit: Subscription },
     Gather { name: Entity<TextField>, picked: HashSet<EndpointId> },
     Add(u64),
+    Mood,
+    Nick(EndpointId, Entity<TextField>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -240,6 +243,8 @@ impl Root {
             Sheet::Check(id, safety) => ("Is it them?", self.check(*id, *safety, cx)),
             Sheet::Gather { name, picked } => ("New group", self.gather(name.clone(), picked, cx)),
             Sheet::Add(group) => ("Add someone", self.add(*group, cx)),
+            Sheet::Mood => ("Your status", self.moods(cx)),
+            Sheet::Nick(id, name) => ("Nickname", self.nickname(*id, name.clone(), cx)),
         };
         let sheet = felt(20., cx).w(px(500.)).max_w_full().max_h_full().flex().flex_col().p(px(6.)).child(
             div()

@@ -67,7 +67,7 @@ sleep 2
 press "Only use this network"
 shoot 01-home-alone
 link=$(grep "^link " "$out/peer.log" | tail -1 | cut -d' ' -f2)
-press "Username or link"
+press "Friend or username"
 sleep 2
 shoot 02-keyboard
 grep -oE '(text|content-desc)="[^"]+"' "$out/view.xml"

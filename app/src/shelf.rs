@@ -1,25 +1,35 @@
 use crate::app::{Root, cluster};
 use crate::linen::{cloth, patch, sewn};
 use crate::people::Face;
+use crate::sheet::Sheet;
+use crate::side::presence;
 use crate::theme::palette;
 use crate::ui::*;
 use gpui::{prelude::*, *};
-use tincan_core::{Place, Reach};
+use tincan_core::{Mood, Place, Reach};
 
 const SIDE: f32 = 116.;
 
 impl Root {
     pub fn shelf_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let list = self.list.and_then(|ix| self.people.saved.lists.get(ix));
-        let listed = |face: &Face| list.is_none_or(|list| list.members.contains(&face.id));
+        let sought = self.sought(cx);
+        let list = self.list.and_then(|ix| self.people.saved.lists.get(ix)).filter(|_| sought.is_none());
+        let listed = |face: &Face| {
+            list.is_none_or(|list| list.members.contains(&face.id))
+                && sought.as_ref().is_none_or(|sought| face.is_called(sought))
+        };
         let everyone = self.people.faces();
         let alone = everyone.is_empty() && self.people.saved.groups.is_empty();
         let (own, others): (Vec<_>, Vec<_>) = everyone.into_iter().partition(|face| face.own);
-        let own: Vec<_> = own.into_iter().filter(|face| list.is_none() && (face.friend || face.is_here())).collect();
+        let own: Vec<_> =
+            own.into_iter().filter(|face| list.is_none() && (face.friend || face.is_here())).filter(&listed).collect();
         let (here, away): (Vec<_>, Vec<_>) = others.into_iter().filter(listed).partition(Face::is_here);
         let (connected, online): (Vec<_>, Vec<_>) = here.into_iter().partition(Face::is_open);
         let nobody = connected.is_empty() && online.is_empty() && own.is_empty() && away.is_empty();
-        let has_groups = list.is_none() && !self.people.saved.groups.is_empty();
+        let groups = match list {
+            None => self.groups(sought.as_deref(), window, cx),
+            Some(_) => Vec::new(),
+        };
         let shelves = div()
             .id("shelves")
             .flex_1()
@@ -33,6 +43,9 @@ impl Root {
             .gap(px(30.))
             .children(self.lists_bar(cx))
             .when(alone, |el| el.child(welcome(window, cx)))
+            .when(nobody && groups.is_empty() && sought.is_some() && !alone, |el| {
+                el.child(div().child("Nobody here is called that. Press Enter to look for that username."))
+            })
             .when(nobody && list.is_some(), |el| {
                 el.child(div().child("Nobody is on this list yet. Press the list button to add friends."))
             })
@@ -44,8 +57,8 @@ impl Root {
                     .when(!connected.is_empty(), |el| el.child(self.shelf("Connected", connected, window, cx)))
                     .when(!own.is_empty(), |el| el.child(self.shelf("Your devices", own, window, cx)))
                     .when(!online.is_empty(), |el| el.child(self.shelf("Online", online, window, cx)))
-                    .when(has_groups, |el| el.child(self.groups(window, cx)))
-                    .when(!away.is_empty(), |el| el.child(self.shelf("Away", away, window, cx))),
+                    .when(!groups.is_empty(), |el| el.child(spread("Groups", groups, cx)))
+                    .when(!away.is_empty(), |el| el.child(self.shelf("Offline", away, window, cx))),
             );
         div()
             .id("shelf")
@@ -92,7 +105,7 @@ impl Root {
         let figure = div()
             .relative()
             .child(patch(id, SIDE))
-            .children(presence(&face, cx))
+            .children(presence(&face, 22., colors.ground, colors))
             .when(!face.is_here(), |el| el.opacity(0.5))
             .with_spring(
                 "lift",
@@ -123,13 +136,13 @@ impl Root {
         .into_any_element()
     }
 
-    fn groups(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn groups(&self, sought: Option<&str>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let colors = palette(cx);
-        let groups: Vec<_> = self
-            .people
+        self.people
             .saved
             .groups
             .iter()
+            .filter(|group| sought.is_none_or(|sought| group.is_called(sought)))
             .map(|group| {
                 let place = Place::Group(group.id);
                 let faces = self.people.others(place);
@@ -157,23 +170,26 @@ impl Root {
                 }))
                 .into_any_element()
             })
-            .collect();
-        spread("Groups", groups, cx)
+            .collect()
     }
 
     fn dock(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let narrow = compact(window);
+        let tight = !narrow && window.viewport_size().width < px(1040.);
         let saved = &self.people.saved;
         let mine = self.me.map(|me| {
-            patch(me, if narrow { 60. } else { 104. }).with_spring(
-                "mine-in",
-                SpringAnimation::new(gentle()).to(0.).from(150.),
-                |el, down: f32| el.relative().top(px(down)),
-            )
+            pressable(div().id("mood"), "Change how friends see you", cx)
+                .rounded(RADIUS)
+                .child(patch(me, if narrow { 60. } else { 104. }))
+                .on_click(cx.listener(|root, _, _, cx| root.show_sheet(Sheet::Mood, cx)))
+                .with_spring("mine-in", SpringAnimation::new(gentle()).to(0.).from(150.), |el, down: f32| {
+                    el.relative().top(px(down))
+                })
         });
         let reach = match (self.people.online, &saved.username) {
-            (Reach::Online, Some(username)) => format!("@{username}"),
+            (Reach::Online, Some(username)) if saved.mood == Mood::Ready => format!("@{username}"),
+            (Reach::Online, Some(username)) => format!("@{username}, {}", self.mood_name().to_lowercase()),
             (Reach::Trying, Some(username)) => format!("@{username}, getting online"),
             (Reach::Online, None) => "Not logged in".into(),
             (Reach::Trying, None) => "Getting online".into(),
@@ -197,8 +213,10 @@ impl Root {
                 .child(icon(name, 18., colors.on_tin))
         };
         let gather = on_tin("gather", "users", "New group", cx)
-            .px(px(14.))
-            .child("New group")
+            .map(|el| match tight {
+                true => el.tooltip(|_, cx| cx.new(|_| Tip("New group")).into()),
+                false => el.px(px(14.)).child("New group"),
+            })
             .on_click(cx.listener(|root, _, window, cx| root.open_gather(window, cx)));
         let settings = on_tin("settings", "settings", "Settings", cx)
             .tooltip(|_, cx| cx.new(|_| Tip("Settings")).into())
@@ -275,7 +293,7 @@ impl Root {
                     .child(div().flex().gap(px(6.)).child(copy).child(settings)),
             )
             .child(acts)
-            .child(field.w(px(280.)))
+            .child(field.flex_none().w(px(if tight { 210. } else { 280. })))
     }
 }
 
@@ -316,16 +334,6 @@ fn welcome(window: &Window, cx: &App) -> Div {
                     "Log in with the same username, and they find each other.",
                 )),
         )
-}
-
-fn presence(face: &Face, cx: &App) -> Option<Div> {
-    let colors = palette(cx);
-    let dot = div().absolute().right(px(8.)).bottom(px(8.)).size(px(20.)).rounded(px(10.)).border_3();
-    match (face.is_open(), face.is_here()) {
-        (true, _) => Some(dot.border_color(colors.ground).bg(colors.good)),
-        (_, true) => Some(dot.border_color(colors.good).bg(colors.ground)),
-        _ => None,
-    }
 }
 
 fn each(window: &Window) -> f32 {

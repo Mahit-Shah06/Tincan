@@ -13,6 +13,7 @@ pub struct Palette {
     pub fibre: Hsla,
     pub on_thread: Hsla,
     pub good: Hsla,
+    pub dozing: Hsla,
     pub tin: Hsla,
     pub on_tin: Hsla,
     pub stage: Hsla,
@@ -43,6 +44,7 @@ fn light() -> Palette {
         fibre: color(0xFF9A86),
         on_thread: color(0xFFFFFF),
         good: color(0x1A683E),
+        dozing: color(0xA85F00),
         tin: color(0x1D3F94),
         on_tin: color(0xFFF1BE),
         stage: color(0x0B0F24),
@@ -61,11 +63,16 @@ fn dark() -> Palette {
         fibre: color(0xFFA899),
         on_thread: color(0xFFFFFF),
         good: color(0x93DE97),
+        dozing: color(0xFFC04D),
         tin: color(0x0E1535),
         on_tin: color(0xFFEFBC),
         stage: color(0x060918),
         dark: true,
     }
+}
+
+pub fn night() -> Palette {
+    dark()
 }
 
 pub fn palette(cx: &App) -> Palette {

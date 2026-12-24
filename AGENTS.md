@@ -37,6 +37,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |
 | `app/src/app.rs` | The window: events, pages, asking, calls |
 | `app/src/shelf.rs`, `talk.rs`, `screen.rs` | Its pages |
+| `app/src/side.rs` | Friends and groups beside a chat, and your status |
 | `app/src/sheet.rs`, `card.rs` | What opens over them: settings and sound, people and groups |
 | `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |
 | `app/src/stitch.rs`, `linen.rs` | Drawing patches, letters and cloth as thread, and putting them on the screen |

@@ -6,8 +6,8 @@ use std::{
 };
 use tempfile::TempDir;
 use tincan_core::{
-    Account, Command, EndpointId, Event, Flow, Handle, Link, Place, Profile, Reaction, Said, Saved, Shown, Standing,
-    TransferKey,
+    Account, Command, EndpointId, Event, Flow, Handle, Link, Mood, Place, Profile, Reaction, Said, Saved, Shown,
+    Standing, TransferKey,
 };
 
 struct Person {
@@ -228,6 +228,14 @@ async fn friends_connect_when_they_want_and_messages_find_their_way() {
     .await;
     assert_eq!(read, "read this later");
     wait(&mut ann.events, |event| matches!(event, Event::Arrived { .. }).then_some(())).await;
+
+    let mood = |event| match event {
+        Event::Mood(id, mood) => Some((id, mood)),
+        _ => None,
+    };
+    ben.handle.tell(Command::Mood(Mood::Busy));
+    let busy = |event| mood(event).filter(|(_, mood)| *mood == Mood::Busy);
+    assert_eq!(wait(&mut ann.events, busy).await, (ben.id, Mood::Busy));
 
     ben.handle.tell(Command::Meet(ann.id));
     ben.standing(Standing::Open).await;

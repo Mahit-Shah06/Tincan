@@ -12,6 +12,7 @@ mod photo;
 mod screen;
 mod sheet;
 mod shelf;
+mod side;
 mod stitch;
 mod talk;
 mod theme;

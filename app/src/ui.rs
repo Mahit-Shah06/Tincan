@@ -5,6 +5,7 @@ use std::{sync::LazyLock, time::Duration};
 
 pub const TITLEBAR: Pixels = px(36.);
 pub const RADIUS: Pixels = px(12.);
+pub const NARROWEST: Pixels = px(820.);
 
 pub fn wants_own_frame() -> bool {
     static ASKED: LazyLock<bool> = LazyLock::new(|| std::env::var("TINCAN_FRAME").is_ok_and(|frame| frame == "own"));
@@ -21,7 +22,7 @@ pub fn edges(window: &Window) -> Edges<Pixels> {
 }
 
 pub fn compact(window: &Window) -> bool {
-    window.viewport_size().width < px(820.)
+    window.viewport_size().width < NARROWEST
 }
 
 pub fn lively() -> SpringConfig {
