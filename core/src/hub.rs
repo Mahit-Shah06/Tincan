@@ -733,10 +733,18 @@ impl Hub {
     fn change_mood(&mut self, mood: Mood) {
         self.saved.mood = mood;
         self.keep_and_tell();
-        for id in self.saved.friends.iter().map(Friend::id).collect::<Vec<_>>() {
+        self.tell_friends(Message::Mood(mood));
+    }
+
+    fn tell_friends(&mut self, message: Message) {
+        let known = self.saved.friends.iter().map(Friend::id);
+        for id in known.chain(self.peers.keys().copied()).collect::<HashSet<_>>() {
+            let is_friend = self.saved.friend(id).is_some();
             if self.peers.get(&id).is_some_and(|peer| peer.open) {
-                self.say(id, Message::Mood(mood));
-            } else if self.is_here(id) {
+                if is_friend || matches!(message, Message::Profile(_)) {
+                    self.say(id, message.clone());
+                }
+            } else if is_friend && self.is_here(id) {
                 self.owed.insert(id);
                 self.visit(id);
             }
@@ -1154,10 +1162,8 @@ impl Hub {
                 self.problem("This photo or line cannot be used. Try another one.");
             }
             Command::Profile(profile) => {
-                for id in self.peers.iter().filter(|(_, peer)| peer.open).map(|(id, _)| *id) {
-                    self.say(id, Message::Profile(profile.clone()));
-                }
-                self.show_face(self.me(), profile);
+                self.show_face(self.me(), profile.clone());
+                self.tell_friends(Message::Profile(profile));
                 self.saved.unpublished = true;
                 self.keep();
                 self.publish();

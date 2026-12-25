@@ -5,6 +5,7 @@ mod assets;
 mod card;
 mod clock;
 mod cord;
+mod crop;
 mod hunt;
 mod input;
 #[cfg(target_os = "linux")]

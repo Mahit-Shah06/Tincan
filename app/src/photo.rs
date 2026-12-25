@@ -1,6 +1,6 @@
 use crate::app::Root;
 use anyhow::{Context as _, Result};
-use gpui::{App, AppContext as _, Context, RenderImage};
+use gpui::{App, AppContext as _, Context, Point, RenderImage, Size};
 use image::{
     DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
@@ -56,7 +56,7 @@ impl Root {
     }
 }
 
-fn preview(path: &Path) -> Result<RgbaImage> {
+pub fn open(path: &Path) -> Result<DynamicImage> {
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(WIDEST);
@@ -67,20 +67,28 @@ fn preview(path: &Path) -> Result<RgbaImage> {
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
-    if image.width().max(image.height()) > PREVIEW {
-        image = image.resize(PREVIEW, PREVIEW, FilterType::Triangle);
-    }
-    let mut picture = image.into_rgba8();
-    picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-    Ok(picture)
+    Ok(image)
 }
 
-pub fn choose(path: &Path) -> Result<Vec<u8>> {
-    let mut decoder = ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
-    let orientation = decoder.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    let image = image.resize_to_fill(SIDE, SIDE, FilterType::CatmullRom).to_rgb8();
+pub fn small(image: &DynamicImage) -> RgbaImage {
+    let mut picture = match image.width().max(image.height()) > PREVIEW {
+        true => image.resize(PREVIEW, PREVIEW, FilterType::Triangle).into_rgba8(),
+        false => image.to_rgba8(),
+    };
+    picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+    picture
+}
+
+fn preview(path: &Path) -> Result<RgbaImage> {
+    open(path).map(|image| small(&image))
+}
+
+pub fn cut(whole: &DynamicImage, middle: Point<f32>, sides: Size<f32>) -> Result<Vec<u8>> {
+    let (wide, tall) = (whole.width() as f32, whole.height() as f32);
+    let side = (sides.width * wide).round().max(1.) as u32;
+    let left = ((middle.x - sides.width / 2.) * wide).round().max(0.) as u32;
+    let top = ((middle.y - sides.height / 2.) * tall).round().max(0.) as u32;
+    let image = whole.crop_imm(left, top, side, side).resize_exact(SIDE, SIDE, FilterType::CatmullRom).to_rgb8();
     let smaller = [90, 80, 65, 45, 25].into_iter().map(|quality| -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         JpegEncoder::new_with_quality(&mut bytes, quality).encode_image(&image)?;
@@ -112,7 +120,7 @@ mod tests {
         RgbaImage::from_fn(1200, 800, |x, y| image::Rgba([noise(x, y)[0], noise(x, y)[1], 90, 255]))
             .save(&path)
             .unwrap();
-        let jpeg = choose(&path).unwrap();
+        let jpeg = cut(&open(&path).unwrap(), gpui::point(0.5, 0.5), gpui::size(2. / 3., 1.)).unwrap();
         assert!(jpeg.len() <= LARGEST_PHOTO);
         assert_eq!(show(&jpeg).unwrap().dimensions(), (SIDE, SIDE));
         assert!(show(b"not a photo").is_none());
