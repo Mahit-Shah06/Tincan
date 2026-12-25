@@ -108,11 +108,11 @@ impl Hub {
                 self.drop_fetches(id);
             }
         }
-        let voices = self.folder.join("voices");
+        let ours = ["voices", "pasted"].map(|name| self.folder.join(name));
         self.talks
             .paths(place)
             .into_iter()
-            .filter(|path| path.starts_with(&voices))
+            .filter(|path| ours.iter().any(|folder| path.starts_with(folder)))
             .for_each(|path| self.disk.remove(path));
         self.talks.clear(place);
         self.told.remove(&place);

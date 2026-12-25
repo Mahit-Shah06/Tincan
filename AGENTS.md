@@ -25,20 +25,28 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | --- | --- |
 | `core/src/hub.rs` | The one task that owns all state. Takes a `Command`, gives an `Event` |
 | `core/src/hub/post.rs` | Messages, groups, and catching up whoever was away |
+| `core/src/hub/moves.rs` | Files that wait, and going on with them after a restart |
 | `core/src/talks.rs` | Signed messages, and keeping them on disk |
 | `core/src/node.rs` | Finding people, calling them, and the path between them |
 | `core/src/desk.rs` | Talking to the username server |
 | `core/src/safety.rs` | The number both sides compare |
 | `core/src/wire.rs` | What two Tincans say to each other |
 | `core/src/files.rs` | Sending and keeping files |
+| `core/src/disk.rs` | The one thread that writes |
 | `core/src/voice.rs` | A call: microphone, echo, Opus, lost packets, speaker |
 | `core/src/overhear.rs` | The sound of a window or of the computer, on Windows |
+| `core/src/tape.rs` | Voice messages |
 | `core/src/screen.rs` | Recording, encoding and watching a screen |
 | `core/src/graphics.rs` | Recording and encoding on the graphics card, on Windows |
+| `core/src/graphics/watch.rs` | Watching a screen on the graphics card, on Windows |
+| `core/src/newer.rs` | Whether GitHub has a newer version |
 | `core/src/saved.rs` | Name, key, friends, groups and settings on disk |
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |
 | `app/src/app.rs` | The window: events, pages, asking, calls |
 | `app/src/shelf.rs`, `talk.rs`, `screen.rs` | Its pages |
+| `app/src/pane.rs` | Parts of the window that are drawn only when they change |
+| `app/src/writing.rs`, `input.rs` | Writing, pasting and recording a message, and every field for text |
+| `app/src/hunt.rs`, `links.rs` | Searching a chat, and links in messages |
 | `app/src/side.rs` | Friends and groups beside a chat, and your status |
 | `app/src/sheet.rs`, `card.rs` | What opens over them: settings and sound, people and groups |
 | `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |

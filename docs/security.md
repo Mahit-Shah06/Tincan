@@ -9,6 +9,7 @@ What Tincan protects, how, and where it stops. Last reviewed on 25 December 2026
 | The person you are connected to | Your name, your IP addresses, what you send them, and your status if you are friends | Anything you send to someone else |
 | The username server (`server/`, on Cloudflare) | Your username, name, line and photo, the public keys of your devices, when you are online, your IP address, and whose devices look for whom | Your password, files, messages, calls, screens |
 | The relays run by n0 | The IP addresses and keys of two devices that look for each other. When their networks allow no direct path, also when and how much they send | Anything readable: messages, files, calls and screens are encrypted on your device, and only the other person can open them |
+| GitHub | Your IP address, when Tincan starts and once a day, to ask which version is the newest | Who you are: nothing else is sent, and nothing at all while you are set to be offline |
 | Someone on the same Wi-Fi | Your name, key and local address, unless **Hide on this network** is on | Anything readable |
 | Someone who only knows your username | Your name, your line and your photo | Your key, your IP address, or whether you are online, until you let them in |
 
@@ -30,7 +31,8 @@ themselves only to hand over a message that waited, to catch up a group, or to t
 Messages, and where files were saved, are kept on each device in files only your account can read, not encrypted with a
 password. **Clear the chat** removes them on yours, not on theirs. **Delete for everyone** also removes your message from
 their devices when Tincan runs there next, but nobody can take back what was already read or copied. A message for a friend who is away waits on your
-device, never on the server.
+device, never on the server. So does a file: Tincan remembers where it is on your disk, and sends it from there. A
+picture you paste and what you say in a voice message are kept beside your messages, and go when you clear the chat.
 
 ## Keys inside games
 
