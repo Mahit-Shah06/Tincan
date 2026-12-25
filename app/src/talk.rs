@@ -1005,7 +1005,8 @@ impl Root {
             .children(picture.map(|image| {
                 let size = image.size(0);
                 let tall = 364. * size.height.0 as f32 / size.width.0.max(1) as f32;
-                let picture = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(px(8.));
+                let picture =
+                    img(ImageSource::Render(image)).id("picture").object_fit(ObjectFit::Contain).rounded(px(8.));
                 let picture = picture.absolute().inset_0().size_full();
                 div().relative().w_full().h(px(tall.min(320.))).child(picture)
             }))
