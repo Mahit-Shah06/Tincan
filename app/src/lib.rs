@@ -28,6 +28,7 @@ mod stitch;
 mod talk;
 mod theme;
 mod ui;
+mod unfold;
 mod writing;
 
 use futures::channel::mpsc::UnboundedReceiver;
