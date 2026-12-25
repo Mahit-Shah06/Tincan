@@ -56,5 +56,6 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare |
 | `packaging/seal.sh` | Signs the list of a release's files. Its output goes into every release as `tincan.seal`, or nobody can update to it |
+| `packaging/install.sh` | Installs the newest release on Linux, with what it needs |
 | `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |
 | `tests/screenshots.sh` | Uses the app with real peers: files, a call that must be heard, screens that must arrive |

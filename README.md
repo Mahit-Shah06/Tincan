@@ -102,6 +102,24 @@ files, messages or calls. [`docs/security.md`](docs/security.md) says who sees w
 | [**macOS**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-macos-arm64.zip) | Apple silicon. Right-click and Open the first time |
 | [**Android**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-android-arm64.apk) | 11 or newer, 64-bit ARM |
 
+### Install on Linux
+
+Paste this into a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SpreadSheets600/Tincan/main/packaging/install.sh | sh
+```
+
+It installs the libraries Tincan needs if some are missing, gets the newest version, checks that it is ours, and puts
+Tincan among your apps. It works with `apt`, `dnf`, `pacman` and `zypper`, on Ubuntu 24.04, Debian 13, Fedora 40 or newer.
+Only the libraries need your password. Run it again at any time to get the newest version.
+
+To remove it, and keep your chats and friends:
+
+```sh
+rm -r ~/.local/lib/tincan ~/.local/bin/tincan ~/.local/share/applications/tincan.desktop ~/.local/share/icons/hicolor/scalable/apps/tincan.svg
+```
+
 What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/releases).
 
 ## Good to know
