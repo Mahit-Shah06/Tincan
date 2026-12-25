@@ -59,7 +59,7 @@ pub enum Sheet {
 pub enum Tab {
     You,
     Sound,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Shortcuts,
     Files,
     Network,
@@ -69,7 +69,7 @@ pub enum Tab {
 const TABS: &[(Tab, &str)] = &[
     (Tab::You, "You"),
     (Tab::Sound, "Sound"),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     (Tab::Shortcuts, "Shortcuts"),
     (Tab::Files, "Files"),
     (Tab::Network, "Network"),
@@ -104,6 +104,8 @@ impl Root {
             self.pc.picking = None;
             self.watch_keys();
         }
+        #[cfg(target_os = "linux")]
+        self.stop_picking();
         match self.sheet.take() {
             Some(Sheet::Share(Some(shown))) => {
                 shown.into_iter().filter_map(|shown| shown.image).for_each(|image| cx.drop_image(image, None));
@@ -221,6 +223,12 @@ impl Root {
             self.pc.picking = None;
             self.watch_keys();
         }
+        #[cfg(target_os = "linux")]
+        self.stop_picking();
+        #[cfg(target_os = "linux")]
+        if to == Tab::Shortcuts {
+            self.look_up_keys(cx);
+        }
         self.test_mic(false, cx);
         if let Some(Sheet::Settings { tab, .. }) = &mut self.sheet {
             *tab = to;
@@ -286,7 +294,7 @@ impl Root {
                 let page = match tab {
                     Tab::You => self.about_me(name.clone(), line.clone(), cx),
                     Tab::Sound => self.sound(microphones, speakers, *testing, cx),
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     Tab::Shortcuts => self.shortcuts(cx),
                     Tab::Files => self.files(cx),
                     Tab::Network => self.network(cx),

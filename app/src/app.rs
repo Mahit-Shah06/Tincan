@@ -53,6 +53,8 @@ pub struct Root {
     pub deaf: bool,
     #[cfg(windows)]
     pub pc: crate::pc::Pc,
+    #[cfg(target_os = "linux")]
+    pub keys: crate::keys::Keys,
     pub sharing: Option<What>,
     pub unseen: bool,
     pub screens: Screens,
@@ -146,6 +148,8 @@ impl Root {
                 shown.update(cx, |_, window, _| crate::pc::show(window)).ok();
             });
         }
+        #[cfg(target_os = "linux")]
+        Self::hear_keys(&home, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -169,6 +173,8 @@ impl Root {
             deaf: false,
             #[cfg(windows)]
             pc,
+            #[cfg(target_os = "linux")]
+            keys: crate::keys::Keys::default(),
             sharing: None,
             unseen: false,
             screens: Screens::default(),
