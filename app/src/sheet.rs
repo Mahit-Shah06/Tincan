@@ -66,7 +66,7 @@ pub enum Tab {
     App,
 }
 
-const TABS: &[(Tab, &str)] = &[
+pub const TABS: &[(Tab, &str)] = &[
     (Tab::You, "You"),
     (Tab::Sound, "Sound"),
     #[cfg(windows)]
@@ -98,6 +98,7 @@ pub struct Preview {
 
 impl Root {
     pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        self.unfolded = false;
         self.sure = None;
         #[cfg(windows)]
         {
@@ -215,7 +216,8 @@ impl Root {
         self.handle.tell(Command::Devices);
     }
 
-    fn turn_to(&mut self, to: Tab, cx: &mut Context<Self>) {
+    pub fn turn_to(&mut self, to: Tab, cx: &mut Context<Self>) {
+        self.fold(cx);
         #[cfg(windows)]
         {
             self.pc.picking = None;
@@ -308,7 +310,7 @@ impl Root {
             Sheet::Nick(id, name) => ("Nickname", self.nickname(*id, name.clone(), cx)),
         };
         let tabs = match &self.sheet {
-            Some(Sheet::Settings { tab, .. }) => Some(self.tabs(*tab, cx)),
+            Some(Sheet::Settings { tab, .. }) => Some(self.contents(*tab, window, cx)),
             _ => None,
         };
         let page = match &self.sheet {
@@ -695,22 +697,6 @@ impl Root {
                     .children(numbers),
             )
             .child(div().w_full().text_color(colors.soft).child(about))
-    }
-
-    fn tabs(&self, open: Tab, cx: &mut Context<Self>) -> Div {
-        let tabs = TABS.iter().enumerate().map(|(ix, (tab, name))| {
-            chip(("tab", ix), *name, *tab == open, cx).on_click(cx.listener(|root, _, _, cx| root.turn_to(*tab, cx)))
-        });
-        let tabs: Vec<_> = tabs.collect();
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .pb(px(16.))
-            .border_b_1()
-            .border_dashed()
-            .border_color(palette(cx).ink.opacity(0.25))
-            .children(tabs)
     }
 
     fn about_me(&self, name: Entity<TextField>, line: Entity<TextField>, cx: &mut Context<Self>) -> Div {

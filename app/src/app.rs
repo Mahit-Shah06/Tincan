@@ -47,6 +47,7 @@ pub struct Root {
     pub composer: Entity<TextField>,
     pub find_field: Entity<TextField>,
     pub sheet: Option<Sheet>,
+    pub unfolded: bool,
     pub hovered: Option<EndpointId>,
     pub focus: FocusHandle,
     pub muted: bool,
@@ -163,6 +164,7 @@ impl Root {
             composer,
             find_field,
             sheet: None,
+            unfolded: false,
             hovered: None,
             focus,
             muted: false,
@@ -1064,6 +1066,8 @@ impl Render for Root {
                     window.focus(&root.focus, cx);
                 } else if root.filling {
                     root.fill(false, window, cx);
+                } else if root.unfolded {
+                    root.fold(cx);
                 } else if root.sheet.is_some() {
                     root.close_sheet(cx);
                 } else if root.hunt.is_some() {
