@@ -11,6 +11,7 @@ mod overhear;
 mod safety;
 mod saved;
 mod screen;
+pub mod sticker;
 mod talks;
 mod tape;
 mod voice;

@@ -46,6 +46,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/shelf.rs`, `talk.rs`, `screen.rs` | Its pages |
 | `app/src/pane.rs` | Parts of the window that are drawn only when they change |
 | `app/src/smile.rs` | Choosing an emoji. `app/assets/emoji.txt` has them all, with their names in Unicode |
+| `app/src/sticker.rs` | Keeping stickers, and sending and showing them. They travel as files with a name from `core/src/sticker.rs` |
 | `app/src/writing.rs`, `input.rs` | Writing, pasting and recording a message, and every field for text |
 | `app/src/hunt.rs`, `links.rs` | Searching a chat, and links in messages |
 | `app/src/side.rs` | Friends and groups beside a chat, and your status |

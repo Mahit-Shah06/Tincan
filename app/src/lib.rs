@@ -24,6 +24,7 @@ mod side;
 #[cfg(windows)]
 mod small;
 mod smile;
+mod sticker;
 mod stitch;
 mod talk;
 mod theme;

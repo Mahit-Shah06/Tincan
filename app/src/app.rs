@@ -46,6 +46,7 @@ pub struct Root {
     pub cords: Option<Entity<Cords>>,
     pub composer: Entity<TextField>,
     pub tray: Option<crate::smile::Tray>,
+    pub held: Option<TransferKey>,
     pub find_field: Entity<TextField>,
     pub sheet: Option<Sheet>,
     pub hovered: Option<EndpointId>,
@@ -163,6 +164,7 @@ impl Root {
             cords: None,
             composer,
             tray: None,
+            held: None,
             find_field,
             sheet: None,
             hovered: None,
@@ -278,10 +280,12 @@ impl Root {
                 let name = self.people.face(transfer.key.peer).name;
                 let about = match transfer.voice() {
                     Some(lasted) => clock::lasted(lasted),
+                    None if transfer.is_sticker() => "Sticker".into(),
                     None => format!("{} ({})", transfer.names.join(", "), size_text(transfer.bytes)),
                 };
                 let title = match self.people.saved.takes(transfer.key.peer) {
                     _ if transfer.voice().is_some() => format!("{name} sent you a voice message"),
+                    _ if transfer.is_sticker() => format!("{name} sent you a sticker"),
                     true => format!("{name} sends you files"),
                     false => format!("{name} wants to send you files"),
                 };
@@ -289,7 +293,7 @@ impl Root {
                 self.pop(transfer.place, transfer.key.peer, title, &about, cx);
             }
             #[cfg(target_os = "android")]
-            Event::Transfer(transfer) if !transfer.mine && transfer.voice().is_none() => {
+            Event::Transfer(transfer) if !transfer.mine && transfer.voice().is_none() && !transfer.is_sticker() => {
                 if let Flow::Kept(paths) = &transfer.flow {
                     crate::android::show(paths);
                 }
@@ -499,7 +503,8 @@ impl Root {
             self.find_field.update(cx, |field, cx| field.set_text("", window, cx));
         }
         self.page = page;
-        self.tray = None;
+        self.drop_tray(cx);
+        self.held = None;
         self.picked = None;
         self.hunt = None;
         self.wanted = None;

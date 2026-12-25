@@ -762,10 +762,14 @@ impl Root {
         let group = matches!(transfer.place, Place::Group(_));
         let look = paint(if transfer.mine { self.me.unwrap_or(key.peer) } else { key.peer });
         let voice = transfer.voice();
+        if let Some(picture) = picture.clone().filter(|_| transfer.is_sticker()) {
+            return self.stuck(transfer, picture, cx);
+        }
         let plays = voice.is_some() && (transfer.mine || matches!(transfer.flow, Flow::Kept(_)));
         let heard = self.listening.filter(|(listened, _)| *listened == key).map(|(_, part)| part);
         let name = match transfer.names.as_slice() {
             _ if voice.is_some() => "Voice message".into(),
+            _ if transfer.is_sticker() => "Sticker".into(),
             [one] => one.clone(),
             [first, rest @ ..] => format!("{first} and {} more", rest.len()),
             [] => "Files".into(),

@@ -74,7 +74,7 @@ On Windows, Tincan stays out of the way of a game:
   and `Shift+Enter` starts a new line.
 - **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. One switch
   turns them off.
-- **Emojis** are next to the field, and found by name.
+- **Emojis and stickers** are next to the field. Any picture or GIF can be a sticker, and you can keep the ones you get.
 - **Say it instead.** A voice message takes one press, up to five minutes.
 - **GIFs move** right in the chat.
 - **Find what was said.** `Ctrl+F` searches the whole chat and takes you to the message.
