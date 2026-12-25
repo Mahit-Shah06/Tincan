@@ -5,8 +5,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tincan_core::{
-    EndpointId, Event, Flow, Group, Link, Mood, Nearby, Place, Profile, Reach as Online, Said, Saved, Shown, Standing,
-    Transfer, TransferKey,
+    EndpointId, Event, Flow, Group, Link, Mood, Nearby, Place, Profile, Reach as Online, Said, Saved, Shown, Signal,
+    Standing, Transfer, TransferKey, Way,
 };
 
 const MOMENT: u64 = 3000;
@@ -110,7 +110,7 @@ pub struct Face {
     pub username: Option<String>,
     pub changed: bool,
     pub mood: Mood,
-    pub relayed: bool,
+    pub signal: Option<Signal>,
 }
 
 impl Face {
@@ -135,12 +135,35 @@ impl Face {
         is_sought(&self.name) || self.username.as_deref().is_some_and(is_sought)
     }
 
+    fn is_relayed(&self) -> bool {
+        self.signal.is_some_and(|signal| matches!(signal.way, Way::Relay(_)))
+    }
+
+    pub fn route(&self) -> Option<String> {
+        let signal = self.signal?;
+        let way = match signal.way {
+            Way::Near => "Straight to them on this network".into(),
+            Way::Direct => "Straight to them over the internet".into(),
+            Way::Relay(Some(region)) => format!("Through a public relay in {region}"),
+            Way::Relay(None) => "Through a public relay".into(),
+        };
+        let delay = match signal.delay {
+            0 => "under 10 ms".into(),
+            delay => format!("{delay} ms"),
+        };
+        Some(format!("{way}. {}, {delay}", signal_name(signal.strength)))
+    }
+
     pub fn status(&self) -> &'static str {
         match self.standing {
-            Standing::Open if self.relayed => "Through a relay",
+            Standing::Open if self.is_relayed() => "Through a relay",
             Standing::Open if self.mood == Mood::Busy => "Connected, busy",
             Standing::Open if self.mood == Mood::Away => "Connected, away",
-            Standing::Open => "Connected",
+            Standing::Open => match self.signal.map(|signal| signal.way) {
+                Some(Way::Near) => "Connected on this network",
+                Some(Way::Direct) => "Connected directly",
+                _ => "Connected",
+            },
             Standing::Calling => "Connecting",
             Standing::Waiting => "Waiting for an answer",
             Standing::Asking => "Wants to connect",
@@ -150,6 +173,15 @@ impl Face {
             Standing::Away(_) if self.near => "On this network",
             Standing::Away(_) => "Offline",
         }
+    }
+}
+
+pub fn signal_name(strength: u8) -> &'static str {
+    match strength {
+        4.. => "Strong signal",
+        3 => "Good signal",
+        2 => "Fair signal",
+        _ => "Weak signal",
     }
 }
 
@@ -178,7 +210,7 @@ pub struct People {
     pub usernames: HashMap<EndpointId, (String, bool)>,
     pub typing: HashMap<(Place, EndpointId), Instant>,
     pub moods: HashMap<EndpointId, Mood>,
-    pub relayed: HashSet<EndpointId>,
+    pub signals: HashMap<EndpointId, Signal>,
 }
 
 impl People {
@@ -203,6 +235,8 @@ impl People {
         let own = !me && username.is_some() && username == self.saved.username.as_ref();
         let phone = self.saved.phones.contains(&id);
         let named = names.into_iter().flatten().find(|name| !name.is_empty()).cloned().unwrap_or("Someone".into());
+        let connected = met.is_some_and(|(_, standing)| *standing == Standing::Open)
+            || self.calls.values().flatten().any(|other| *other == id);
         let met_before = known.is_some() || met.is_some_and(|(_, standing)| *standing == Standing::Open);
         Face {
             id,
@@ -222,7 +256,7 @@ impl People {
             username: username.cloned(),
             changed: heard.is_some_and(|(_, changed)| *changed),
             mood: self.moods.get(&id).copied().unwrap_or_default(),
-            relayed: self.relayed.contains(&id),
+            signal: self.signals.get(&id).copied().filter(|_| connected),
         }
     }
 
@@ -406,8 +440,7 @@ impl People {
                 }
             }
             Event::Mood(id, mood) => drop(self.moods.insert(*id, *mood)),
-            Event::Relayed(id, true) => drop(self.relayed.insert(*id)),
-            Event::Relayed(id, false) => drop(self.relayed.remove(id)),
+            Event::Signal(id, signal) => drop(self.signals.insert(*id, *signal)),
             Event::Reach(online) => self.online = *online,
             Event::Known { id, username, changed } => {
                 self.usernames.insert(*id, (username.clone(), *changed));

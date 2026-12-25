@@ -7,7 +7,7 @@ use crate::{
     files::{self, End, Intake, Item, Mark, Taken},
     link::Link,
     newer,
-    node::{self, Heard, Net, Opened, Welcome},
+    node::{self, Heard, Net, Opened, Signal, Way, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
     screen::{self, SCREEN, Share, Source, View, What},
@@ -220,7 +220,7 @@ pub enum Event {
     Nearby(Vec<Nearby>),
     Online(HashSet<EndpointId>),
     Person { id: EndpointId, name: String, standing: Standing },
-    Relayed(EndpointId, bool),
+    Signal(EndpointId, Signal),
     WantsFriend(EndpointId),
     Mood(EndpointId, Mood),
     Said(Said),
@@ -1454,9 +1454,9 @@ impl Hub {
         tokio::spawn(read_all(conn.clone(), recv, self.news.clone()));
         let (events, relayed) = (self.events.clone(), Arc::<AtomicBool>::default());
         let tells = relayed.clone();
-        tokio::spawn(node::follow_path(conn.clone(), move |relayed| {
-            tells.store(relayed, Ordering::Relaxed);
-            events.unbounded_send(Event::Relayed(id, relayed)).ok();
+        tokio::spawn(node::follow_path(conn.clone(), move |signal| {
+            tells.store(matches!(signal.way, Way::Relay(_)), Ordering::Relaxed);
+            events.unbounded_send(Event::Signal(id, signal)).ok();
         }));
         let peer = Peer {
             conn,
@@ -1870,6 +1870,7 @@ impl Hub {
             Place::Group(group) => self.visit_group(group),
             Place::Peer(_) => {}
         }
+        self.ringing = None;
         if let Some(place) = self.call.as_ref().map(|call| call.place) {
             self.end_call(place);
         }

@@ -9,7 +9,7 @@ use crate::ui::*;
 use gpui::{prelude::*, *};
 use image::Frame;
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
-use tincan_core::{Command, EndpointId, List, MOST_MEMBERS, Place, Profile, Standing};
+use tincan_core::{Command, EndpointId, Kind, List, MOST_MEMBERS, Place, Profile, Standing};
 
 pub struct Finding {
     username: String,
@@ -102,8 +102,9 @@ impl Root {
             Some(handle) => format!("{handle}, {}", face.status().to_lowercase()),
             None => face.status().into(),
         };
-        let call = (face.is_here() && self.people.on_call.is_none()).then(|| {
-            button("details-call", "Call", Tone::Quiet, cx)
+        let call = (face.is_here() && self.people.on_call != Some(place)).then(|| {
+            let label = if self.people.on_call.is_some() { "Hang up and call" } else { "Call" };
+            button("details-call", label, Tone::Quiet, cx)
                 .on_click(cx.listener(move |root, _, window, cx| root.call(place, window, cx)))
         });
         let send = (face.is_here() || self.can_wait(place)).then(|| {
@@ -119,6 +120,18 @@ impl Root {
                     root.close_sheet(cx);
                 },
             ))
+        });
+        let loud = self.people.saved.volumes.get(&id).copied().unwrap_or(1.);
+        let route = face.signal.zip(face.route()).map(|(route, text)| {
+            div()
+                .flex()
+                .max_w_full()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(14.))
+                .text_color(colors.soft)
+                .child(signal(route.strength, cx))
+                .child(div().min_w_0().child(text))
         });
         let check = button("details-check", "Check it is them", Tone::Quiet, cx)
             .on_click(cx.listener(move |root, _, _, cx| root.open_check(id, cx)));
@@ -138,6 +151,7 @@ impl Root {
                     .child(patch(id, 132.))
                     .child(title(face.name.clone(), 26.).max_w_full().truncate())
                     .child(div().text_color(if face.is_open() { colors.good } else { colors.soft }).child(status))
+                    .children(route)
                     .children(line.map(|line| div().text_center().child(line)))
                     .child(
                         acts()
@@ -148,6 +162,7 @@ impl Root {
                             .children(befriend),
                     ),
             )
+            .child(self.volume(id, Kind::Voice, loud, cx))
             .when(face.friend, |el| el.child(self.trust(&face, cx)))
             .when(self.can_wait(place), |el| el.child(self.quiet_row(place, cx)))
             .child(acts().child(check).child(clear).children(remove))

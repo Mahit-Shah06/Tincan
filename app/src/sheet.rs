@@ -509,10 +509,10 @@ impl Root {
         cx.notify();
     }
 
-    fn volume(&self, id: EndpointId, kind: Kind, volume: f32, cx: &mut Context<Self>) -> Div {
+    pub fn volume(&self, id: EndpointId, kind: Kind, volume: f32, cx: &mut Context<Self>) -> Div {
         let name = self.people.face(id).name;
         let (heading, key) = match kind {
-            Kind::Voice => (name, "voice"),
+            Kind::Voice => (format!("{name}'s voice"), "voice"),
             Kind::Film => (format!("What {name} shares"), "film"),
         };
         let step = |name: &'static str, label: &'static str, by: f32| {
@@ -526,11 +526,19 @@ impl Root {
                 cx.notify();
             }))
         };
+        let silence = (kind == Kind::Voice).then(|| {
+            let (icon, label, by) = match volume == 0. {
+                true => ("headphone-off", "Hear them again", 1.),
+                false => ("headphones", "Do not hear them", -volume),
+            };
+            step(icon, label, by)
+        });
         let steps = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(4.))
+            .children(silence)
             .child(step("minus", "Quieter", -0.25))
             .child(
                 div()

@@ -15,11 +15,11 @@ connect, and nothing else.
 | Apart, without the server | With a link, when one of them can be reached from outside |
 
 The relays are the free public ones of [iroh](https://docs.iroh.computer/concepts/relays). Tincan waits five seconds for
-a direct connection. Without one it goes on through a relay, says **Through a relay** in the chat, and moves to a direct
-path as soon as there is one. The relays are shared by many and let about 50 KB a second through (measured in December
-2026). A screen shared through one stays at the lowest quality, and sound takes half the usual room or less, so that voices
-get through. Whoever has a direct path gets a picture and sound of their own, as good as that path allows.
-[`security.md`](security.md) says who sees what.
+a direct connection. Without one it goes on through a relay, says **Through a relay** in the chat, with its region and
+delay in the details, and moves to a direct path as soon as there is one. The relays are shared by many and let about 50
+KB a second through (measured in December 2026). A screen shared through one stays at the lowest quality, and sound
+takes half the usual room or less, so that voices get through. Whoever has a direct path gets a picture and sound of
+their own, as good as that path allows. [`security.md`](security.md) says who sees what.
 
 ## The server
 

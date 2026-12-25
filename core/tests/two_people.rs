@@ -364,6 +364,23 @@ async fn a_call_begins_and_ends_for_both() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_call_ends_the_first() {
+    let (mut asha, mut ben, mut chidi) =
+        (Person::new("Asha").await, Person::new("Ben").await, Person::new("Chidi").await);
+    connect(&mut asha, &mut ben).await;
+    connect(&mut asha, &mut chidi).await;
+    let (to_ben, to_chidi, to_asha) = (Place::Peer(ben.id), Place::Peer(chidi.id), Place::Peer(asha.id));
+
+    asha.handle.tell(Command::Call(to_ben));
+    ben.call(to_asha, &[asha.id], false).await;
+    asha.handle.tell(Command::Call(to_chidi));
+    asha.call(to_ben, &[], false).await;
+    asha.call(to_chidi, &[], true).await;
+    ben.call(to_asha, &[], false).await;
+    chidi.call(to_asha, &[asha.id], false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_paused_folder_goes_on_and_arrives_whole() {
     let (mut ann, mut ben) = (Person::new("Ann").await, Person::new("Ben").await);
     connect(&mut ann, &mut ben).await;

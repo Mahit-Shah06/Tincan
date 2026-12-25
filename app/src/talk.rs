@@ -3,13 +3,13 @@ use crate::clock;
 use crate::linen::{cloth, medal, patch, placed, seam, sewing};
 use crate::links::{linked, links, open_link};
 use crate::pane::kept;
-use crate::people::{Entry, Face, Moving, What};
+use crate::people::{Entry, Face, Moving, What, signal_name};
 use crate::sheet::SearchHere;
 use crate::theme::{paint, palette};
 use crate::ui::*;
 use gpui::{prelude::*, *};
 use std::{sync::Arc, time::Duration};
-use tincan_core::{Command, EndpointId, Flow, Place, Reaction, Said, Standing, TransferKey};
+use tincan_core::{Command, EndpointId, Flow, Place, Reaction, Said, Standing, TransferKey, may_run};
 
 const BAR: f32 = 64.;
 const WIDEST: Pixels = px(560.);
@@ -252,6 +252,10 @@ impl Root {
             _ => format!("{there} of {} online", faces.len()),
         };
         let open = faces.iter().any(Face::is_open);
+        let strength = match (place, faces) {
+            (Place::Peer(_), [face]) => face.signal.map(|signal| signal.strength),
+            _ => None,
+        };
         pressable(div().id("about"), "Details", cx)
             .flex_1()
             .min_w_0()
@@ -262,11 +266,14 @@ impl Root {
             .child(title(self.people.title(place), if narrow { 19. } else { 23. }).truncate())
             .child(
                 div()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
                     .text_size(px(14.))
                     .line_height(px(18.))
                     .text_color(if open { colors.good } else { colors.soft })
-                    .child(status),
+                    .children(strength.map(|strength| signal(strength, cx)))
+                    .child(div().min_w_0().truncate().child(status)),
             )
             .on_click(cx.listener(move |root, _, _, cx| root.open_details(place, cx)))
     }
@@ -277,7 +284,10 @@ impl Root {
             .on_click(cx.listener(|root, _, window, cx| root.search_here(&SearchHere, window, cx)));
         let mut acts = vec![hunt.into_any_element()];
         if self.people.on_call != Some(place) {
+            let busy = self.people.on_call.is_some();
             let (name, label) = match place {
+                Place::Group(_) if busy => ("headphones", "Leave your call and join the voice room"),
+                Place::Peer(_) if here && busy => ("phone", "Hang up and call"),
                 Place::Group(_) => ("headphones", "Join the voice room"),
                 Place::Peer(_) if here => ("phone", "Call"),
                 Place::Peer(_) => ("phone", "Nobody is there to call"),
@@ -339,9 +349,19 @@ impl Root {
                 (_, true) => format!("{name}, speaking"),
                 _ => name.clone(),
             };
-            div()
-                .id(ElementId::Name(format!("speaker-{id}").into()))
-                .aria_label(label)
+            let strength = self.people.face(id).signal.map(|signal| signal.strength);
+            let label = match strength {
+                Some(strength) => format!("{label}. {}", signal_name(strength)),
+                None => label,
+            };
+            let speaker = div().id(ElementId::Name(format!("speaker-{id}").into()));
+            let speaker = match self.me == Some(id) {
+                true => speaker.aria_label(label).border_2(),
+                false => pressable(speaker, label, cx)
+                    .hover(|s| s.bg(colors.ink.opacity(0.08)))
+                    .on_click(cx.listener(move |root, _, _, cx| root.open_details(Place::Peer(id), cx))),
+            };
+            speaker
                 .flex()
                 .flex_none()
                 .items_center()
@@ -349,11 +369,11 @@ impl Root {
                 .p(px(3.))
                 .pr(px(12.))
                 .rounded(px(24.))
-                .border_2()
                 .border_color(if speaking { colors.good } else { transparent_black() })
                 .child(patch(id, 38.))
                 .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(name))
                 .when(muted, |el| el.child(icon("mic-off", 15., colors.soft)))
+                .children(strength.map(|strength| signal(strength, cx)))
         });
         let people: Vec<_> = people.collect();
         let lasted = self
@@ -800,13 +820,18 @@ impl Root {
             }
             Flow::Kept(paths) if !paths.is_empty() && !transfer.mine && voice.is_none() => {
                 let path = paths[0].clone();
-                let label = match transfer.files {
-                    _ if !cfg!(target_os = "android") => "Show in folder",
-                    1 => "Open",
-                    _ => "Open downloads",
+                let phone = cfg!(target_os = "android");
+                let opens = transfer.files == 1 && (phone || !may_run(&path));
+                let label = match opens {
+                    true => "Open",
+                    false if phone => "Open downloads",
+                    false => "Show in folder",
                 };
                 let show = button("show", label, Tone::Quiet, cx);
-                Some(div().flex().child(show.on_click(move |_, _, cx| reveal(&path, cx))))
+                Some(div().flex().child(show.on_click(move |_, _, cx| match opens && !phone {
+                    true => cx.open_with_system(&path),
+                    false => reveal(&path, cx),
+                })))
             }
             _ => None,
         };

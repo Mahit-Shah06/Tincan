@@ -17,10 +17,12 @@ mod voice;
 mod wire;
 
 pub use desk::{Whom, is_password, is_username};
+pub use files::may_run;
 pub use hub::{Account, Command, Event, Flow, Handle, Nearby, Place, Reach, Standing, Transfer, TransferKey, Update};
 pub use iroh::EndpointId;
 pub use link::Link;
 pub use newer::CAN_UPDATE;
+pub use node::{Signal, Way};
 pub use overhear::CAN_OVERHEAR;
 pub use safety::{Safety, safety};
 pub use saved::{

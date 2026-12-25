@@ -107,7 +107,8 @@ impl Over {
         let row = div().flex().flex_none().items_center().gap(px(6.)).min_h(px(40.)).px(px(16.)).pb(px(8.));
         if let Some((at, by)) = people.ringing() {
             let about = about(format!("{} is calling", people.face(by).name));
-            let answer = pill("answer", "Answer", night.thread, night.on_thread, cx).on_click(press(
+            let label = if people.on_call.is_some() { "Switch calls" } else { "Answer" };
+            let answer = pill("answer", label, night.thread, night.on_thread, cx).on_click(press(
                 move |root, cx| {
                     root.people.hushed.insert(at);
                     root.chat_with(at, cx);
