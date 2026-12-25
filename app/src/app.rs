@@ -51,7 +51,7 @@ pub struct Root {
     pub previews: Previews,
     typed: Option<Instant>,
     pub sure: Option<&'static str>,
-    said: Option<SharedString>,
+    pub said: Option<SharedString>,
     silence: Task<()>,
     _watching: Vec<Subscription>,
 }
@@ -280,7 +280,10 @@ impl Root {
                     self.fill(false, window, cx);
                 }
             }
-            Event::Drawn(id) => self.screens.draw(*id, window, cx),
+            Event::Drawn(id) => {
+                self.screens.draw(*id, window, cx);
+                return cx.notify();
+            }
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
         }
@@ -475,14 +478,21 @@ impl Root {
         .detach();
     }
 
-    pub fn call(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        let people = self.people.others(place);
-        if matches!(place, Place::Peer(_)) && !people.iter().any(|face| face.is_here()) {
+    pub fn may_call(&mut self, place: Place, cx: &mut Context<Self>) -> bool {
+        if matches!(place, Place::Peer(id) if !self.people.face(id).is_here()) {
             let name = self.people.title(place);
-            return self.say(format!("{name} is offline and cannot pick up."), cx);
+            self.say(format!("{name} is offline and cannot pick up."), cx);
+            return false;
         }
         self.muted = false;
         self.deaf = false;
+        true
+    }
+
+    pub fn call(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_call(place, cx) {
+            return;
+        }
         self.go(Some(place), window, cx);
         #[cfg(target_os = "android")]
         if !crate::android::may_record() {
@@ -612,7 +622,7 @@ impl Root {
                 ("ask", cards.len()),
                 by,
                 format!("{name} is calling you"),
-                ("Answer", "Not now"),
+                ("Answer", "Not now", None),
                 move |root, yes, window, cx| {
                     root.people.hushed.insert(place);
                     if yes {
@@ -632,15 +642,23 @@ impl Root {
                 None => face.name.clone(),
             };
             let text = match face.changed {
-                _ if face.own => "Another device that is logged in as you wants to connect. Is it yours?".into(),
                 true => format!("{who} wants to connect from a device that is new to you. Ask them about it first."),
                 false => format!("{who} wants to connect"),
             };
+            let befriend = button("friend", "Let in and be friends", Tone::Quiet, cx).on_click(cx.listener(
+                move |root, _, _, _| {
+                    root.handle.tell(Command::Befriend(id));
+                    root.handle.tell(Command::Admit(id, true));
+                },
+            ));
+            let note = "Friends connect without asking, and save each other's files by themselves.";
+            let note = div().text_size(px(13.)).line_height(px(17.)).text_color(palette(cx).soft).child(note);
+            let more = div().flex().flex_col().items_start().gap(px(8.)).child(befriend).child(note);
             cards.push(self.ask(
                 ("ask", cards.len()),
                 id,
                 text,
-                ("Let in", "Not now"),
+                ("Let in", "Not now", Some(more)),
                 move |root, yes, _, _| root.handle.tell(Command::Admit(id, yes)),
                 cx,
             ));
@@ -653,7 +671,7 @@ impl Root {
                     "{} wants to be friends. Friends connect without asking, and save each other's files by themselves.",
                     self.people.face(id).name
                 ),
-                ("Be friends", "Not now"),
+                ("Be friends", "Not now", None),
                 move |root, yes, _, _| {
                     root.people.wants.retain(|wants| *wants != id);
                     if yes {
@@ -671,7 +689,7 @@ impl Root {
                 ("ask", cards.len()),
                 *by,
                 format!("{} invites you to {}, with {people}", self.people.face(*by).name, group.name),
-                ("Join", "Not now"),
+                ("Join", "Not now", None),
                 move |root, yes, _, _| {
                     root.people.invites.retain(|(group, _)| group.id != id);
                     root.handle.tell(Command::Join(id, yes));
@@ -696,7 +714,7 @@ impl Root {
         id: (&'static str, usize),
         from: EndpointId,
         text: String,
-        (yes, no): (&'static str, &'static str),
+        (yes, no, more): (&'static str, &'static str, Option<Div>),
         answer: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -731,7 +749,8 @@ impl Root {
                             .gap(px(8.))
                             .child(button("yes", yes, Tone::Thread, cx).on_click(accept))
                             .child(button("no", no, Tone::Quiet, cx).on_click(refuse)),
-                    ),
+                    )
+                    .children(more),
             );
         let key = ElementId::Name(format!("card-{from}-{}", id.1).into());
         arriving(key, card).into_any_element()

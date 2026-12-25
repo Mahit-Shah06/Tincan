@@ -457,6 +457,7 @@ async fn a_username_is_enough_to_connect() {
     wait(&mut ann.events, |event| matches!(event, Event::Sought { exists: false, .. }).then_some(())).await;
     ann.handle.tell(Command::Find(theirs.clone()));
     ben.standing(Standing::Asking).await;
+    ben.handle.tell(Command::Befriend(ann.id));
     ben.handle.tell(Command::Admit(ann.id, true));
     ben.standing(Standing::Open).await;
     let known = |event| match event {
@@ -465,6 +466,9 @@ async fn a_username_is_enough_to_connect() {
     };
     assert_eq!(wait(&mut ann.events, known).await, (ben.id, theirs, false));
     ann.standing(Standing::Open).await;
+    let friends = |event| matches!(event, Event::Saved(saved) if !saved.friends.is_empty()).then_some(());
+    wait(&mut ann.events, friends).await;
+    wait(&mut ben.events, friends).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -489,9 +493,23 @@ async fn a_phone_and_a_computer_share_a_username() {
     let online = |event| matches!(event, Event::Online(there) if there.contains(&other)).then_some(());
     wait(&mut phone.events, online).await;
     phone.handle.tell(Command::Meet(computer.id));
-    computer.standing(Standing::Asking).await;
-    computer.handle.tell(Command::Admit(phone.id, true));
+    wait(&mut computer.events, |event| match event {
+        Event::Person { standing: Standing::Asking, .. } => panic!("it asks about a device of its own"),
+        Event::Person { standing: Standing::Open, .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    phone.standing(Standing::Open).await;
     let friends = |event| matches!(event, Event::Saved(saved) if !saved.friends.is_empty()).then_some(());
     wait(&mut phone.events, friends).await;
     wait(&mut computer.events, friends).await;
+    let file = phone.home.path().join("photo.jpg");
+    let photo = fill(&file, 300_000);
+    phone.handle.tell(Command::Send(Place::Peer(computer.id), vec![file]));
+    computer.transfer(|flow| matches!(flow, Flow::Kept(_))).await;
+    assert!(fs::read(computer.downloads().join("photo.jpg")).unwrap() == photo);
+
+    phone.handle.tell(Command::Password("a much better one".into()));
+    let alone = |event| matches!(event, Event::Saved(saved) if saved.friends.is_empty()).then_some(());
+    wait(&mut phone.events, alone).await;
 }

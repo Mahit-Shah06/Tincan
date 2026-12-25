@@ -82,6 +82,7 @@ impl fmt::Debug for Picture {
 pub enum What {
     Screen(u32),
     Window(u32),
+    Game(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -153,24 +154,36 @@ struct Viewer {
     frames: mpsc::UnboundedSender<Bytes>,
     waiting: usize,
     behind: bool,
+    small: bool,
     relayed: Arc<AtomicBool>,
+}
+
+impl Viewer {
+    fn wants_small(&self, split: bool) -> bool {
+        split && self.relayed.load(Relaxed)
+    }
 }
 
 #[derive(Default)]
 struct Viewers(Mutex<Vec<Viewer>>);
 
 impl Viewers {
-    fn use_a_relay(&self) -> bool {
-        self.0.lock().unwrap().iter().any(|viewer| viewer.relayed.load(Relaxed))
+    fn any(&self, relayed: bool) -> bool {
+        self.0.lock().unwrap().iter().any(|viewer| viewer.relayed.load(Relaxed) == relayed)
     }
 
-    fn need_whole(&self) -> bool {
-        self.0.lock().unwrap().iter().any(|viewer| viewer.behind && viewer.waiting <= MOST_WAITING / 2)
+    fn need_whole(&self, small: bool, split: bool) -> bool {
+        self.0.lock().unwrap().iter().any(|viewer| {
+            let is_new = viewer.behind || viewer.small != small;
+            viewer.wants_small(split) == small && is_new && viewer.waiting <= MOST_WAITING / 2
+        })
     }
 
-    fn show(&self, frame: &Bytes, whole: bool) -> bool {
+    fn show(&self, frame: &Bytes, whole: bool, small: bool, split: bool) -> bool {
         let mut fell_behind = false;
-        for viewer in self.0.lock().unwrap().iter_mut() {
+        for viewer in self.0.lock().unwrap().iter_mut().filter(|viewer| viewer.wants_small(split) == small) {
+            viewer.behind |= viewer.small != small;
+            viewer.small = small;
             if viewer.waiting >= MOST_WAITING {
                 fell_behind |= !viewer.behind;
                 viewer.behind = true;
@@ -211,7 +224,14 @@ impl Share {
             if viewers.iter().all(|viewer| viewer.id != *id) {
                 let (frames, outgoing) = mpsc::unbounded_channel();
                 tokio::spawn(send(conn.clone(), outgoing));
-                viewers.push(Viewer { id: *id, frames, waiting: 0, behind: true, relayed: relayed.clone() });
+                viewers.push(Viewer {
+                    id: *id,
+                    frames,
+                    waiting: 0,
+                    behind: true,
+                    small: false,
+                    relayed: relayed.clone(),
+                });
             }
         }
     }
@@ -261,7 +281,7 @@ impl Film {
     }
 
     fn rung(&self) -> Rung {
-        if self.smooth { SMOOTH[self.at] } else { SHARP[self.at] }
+        ladder(self.smooth)[self.at]
     }
 
     fn took(&mut self, spent: Duration) {
@@ -291,6 +311,10 @@ impl Film {
         (self.changed, self.climbed, self.slow) = (Instant::now(), climbs, 0);
         true
     }
+}
+
+fn ladder(smooth: bool) -> &'static [Rung] {
+    if smooth { &SMOOTH } else { &SHARP }
 }
 
 pub(crate) fn rate(smooth: bool) -> u32 {
@@ -338,7 +362,7 @@ impl Feed {
                 recorder.start()?;
                 Ok(Self::Screen(recorder, frames))
             }
-            What::Window(id) => {
+            What::Window(id) | What::Game(id) => {
                 let chosen = Window::all()?.into_iter().find(|window| window.id().is_ok_and(|other| other == id));
                 Ok(Self::Window(chosen.context("That window is closed.")?, Vec::new()))
             }
@@ -383,23 +407,64 @@ impl Drop for Feed {
 pub(crate) trait Studio {
     fn look(&mut self) -> Result<bool>;
     fn print(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>>;
+    fn print_small(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>>;
+    fn add_small(&mut self, rung: Option<Rung>) -> Result<()>;
     fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()>;
     fn can_fail(&self) -> bool;
 }
 
-struct Plain {
-    feed: Feed,
+struct Sheet {
     encoder: Encoder,
     widest: usize,
+    picture: Option<YUVBuffer>,
+    fresh: bool,
+}
+
+impl Sheet {
+    fn new(smooth: bool, rung: Rung) -> Result<Self> {
+        Ok(Self { encoder: encoder(smooth, rung)?, widest: rung.widest, picture: None, fresh: true })
+    }
+
+    fn draw(&mut self, pixels: &[u8], size: (usize, usize)) {
+        let pixels = RgbaSliceU8::new(pixels, size);
+        match self.picture.as_mut().filter(|picture| picture.dimensions() == size) {
+            Some(picture) => picture.read_rgba8(pixels),
+            None => {
+                self.picture = Some(YUVBuffer::from_rgba8_source(pixels));
+                self.fresh = true;
+            }
+        }
+    }
+
+    fn print(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
+        let Some(picture) = &self.picture else { return Ok(None) };
+        let whole = std::mem::take(&mut self.fresh) || whole;
+        let printed = print(&mut self.encoder, picture, whole)?;
+        Ok((!printed.is_empty()).then_some((printed, whole)))
+    }
+}
+
+struct Plain {
+    feed: Feed,
+    smooth: bool,
+    sheet: Sheet,
+    small: Option<Sheet>,
     resizer: Resizer,
     seen: Option<(Vec<u8>, usize, usize)>,
-    last: Option<YUVBuffer>,
+    drawn: Option<(Vec<u8>, (usize, usize))>,
 }
 
 impl Plain {
     fn open(what: What, smooth: bool, rung: Rung) -> Result<Self> {
-        let (feed, encoder) = (Feed::open(what)?, encoder(smooth, rung)?);
-        Ok(Self { feed, encoder, widest: rung.widest, resizer: Resizer::new(), seen: None, last: None })
+        let (feed, sheet) = (Feed::open(what)?, Sheet::new(smooth, rung)?);
+        Ok(Self { feed, smooth, sheet, small: None, resizer: Resizer::new(), seen: None, drawn: None })
+    }
+
+    fn draw_small(&mut self) -> Result<()> {
+        let (Some(small), Some((pixels, (width, height)))) = (&mut self.small, &self.drawn) else { return Ok(()) };
+        let (pixels, size) = fit(&mut self.resizer, pixels.clone(), *width, *height, small.widest)?;
+        small.draw(&pixels, size);
+        Ok(())
     }
 }
 
@@ -411,26 +476,29 @@ impl Studio for Plain {
         Ok(is_new)
     }
 
-    fn print(&mut self, mut whole: bool) -> Result<Option<(Bytes, bool)>> {
+    fn print(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
         if let Some((pixels, width, height)) = self.seen.take() {
-            let (pixels, size) = fit(&mut self.resizer, pixels, width, height, self.widest)?;
-            let pixels = RgbaSliceU8::new(&pixels, size);
-            match self.last.as_mut().filter(|last| last.dimensions() == size) {
-                Some(last) => last.read_rgba8(pixels),
-                None => {
-                    self.last = Some(YUVBuffer::from_rgba8_source(pixels));
-                    whole = true;
-                }
-            }
+            let (pixels, size) = fit(&mut self.resizer, pixels, width, height, self.sheet.widest)?;
+            self.sheet.draw(&pixels, size);
+            self.drawn = Some((pixels, size));
+            self.draw_small()?;
         }
-        let Some(picture) = &self.last else { return Ok(None) };
-        let printed = print(&mut self.encoder, picture, whole)?;
-        Ok((!printed.is_empty()).then_some((printed, whole)))
+        self.sheet.print(whole)
+    }
+
+    fn print_small(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
+        self.small.as_mut().context("nothing small to draw on")?.print(whole)
+    }
+
+    fn add_small(&mut self, rung: Option<Rung>) -> Result<()> {
+        self.small = rung.map(|rung| Sheet::new(self.smooth, rung)).transpose()?;
+        self.draw_small()
     }
 
     fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()> {
-        self.encoder = encoder(smooth, rung)?;
-        self.widest = rung.widest;
+        self.smooth = smooth;
+        self.sheet.encoder = encoder(smooth, rung)?;
+        self.sheet.widest = rung.widest;
         Ok(())
     }
 
@@ -463,29 +531,58 @@ struct Recording<'a> {
     fresh: bool,
     fell_behind: bool,
     still: usize,
+    split: bool,
+    can_split: bool,
 }
 
 impl Recording<'_> {
+    fn divide(&mut self) {
+        let split = self.can_split && self.viewers.any(true) && self.viewers.any(false);
+        if split == self.split {
+            return;
+        }
+        let rung = split.then(|| ladder(self.film.smooth)[THROUGH_A_RELAY]);
+        self.split = split;
+        if let Err(error) = self.studio.add_small(rung) {
+            log::warn!("everyone gets the same picture: {error:#}");
+            (self.split, self.can_split) = (false, false);
+        }
+    }
+
     fn next(&mut self) -> Result<()> {
-        if self.studio.look()? {
+        self.divide();
+        let split = self.split;
+        let is_new = self.studio.look()?;
+        if !self.viewers.any(true) && !self.viewers.any(false) {
+            return Ok(());
+        }
+        if is_new {
             self.still = 0;
-        } else if self.viewers.need_whole() || self.still < SETTLING {
+        } else if self.viewers.need_whole(false, split) || self.viewers.need_whole(true, split) || self.still < SETTLING
+        {
             self.still += 1;
         } else {
             return Ok(());
         }
-        if self.film.adapt(std::mem::take(&mut self.fell_behind), self.viewers.use_a_relay()) {
+        if self.film.adapt(std::mem::take(&mut self.fell_behind), !split && self.viewers.any(true)) {
             self.studio.tune(self.film.smooth, self.film.rung())?;
             self.fresh = true;
         }
         let began = Instant::now();
-        let Some((printed, whole)) = self.studio.print(self.viewers.need_whole() || self.fresh)? else {
-            return Ok(());
-        };
-        self.fresh &= !whole;
-        self.film.took(began.elapsed());
-        self.fell_behind = self.viewers.show(&printed, whole);
+        if let Some((printed, whole)) = self.studio.print(self.viewers.need_whole(false, split) || self.fresh)? {
+            self.fresh &= !whole;
+            self.film.took(began.elapsed());
+            self.fell_behind = self.viewers.show(&printed, whole, false, split);
+        }
+        if split && let Some((printed, whole)) = self.studio.print_small(self.viewers.need_whole(true, split))? {
+            self.viewers.show(&printed, whole, true, split);
+        }
         Ok(())
+    }
+
+    fn use_studio(&mut self, studio: Box<dyn Studio>) {
+        self.studio = studio;
+        (self.fresh, self.split, self.can_split) = (true, false, true);
     }
 
     fn change(&mut self, what: What, smooth: bool) -> Result<()> {
@@ -493,8 +590,7 @@ impl Recording<'_> {
             self.film = Film::new(smooth);
         }
         self.what = what;
-        self.studio = studio(what, smooth, self.film.rung())?;
-        self.fresh = true;
+        self.use_studio(studio(what, smooth, self.film.rung())?);
         Ok(())
     }
 }
@@ -508,7 +604,17 @@ fn record(
 ) -> Result<()> {
     let film = Film::new(smooth);
     let studio = studio(what, smooth, film.rung())?;
-    let mut recording = Recording { what, film, studio, viewers, fresh: true, fell_behind: false, still: 0 };
+    let mut recording = Recording {
+        what,
+        film,
+        studio,
+        viewers,
+        fresh: true,
+        fell_behind: false,
+        still: 0,
+        split: false,
+        can_split: true,
+    };
     let mut due = Instant::now();
     while !stop.load(Relaxed) {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
@@ -521,8 +627,7 @@ fn record(
             Err(error) if recording.studio.can_fail() => {
                 log::warn!("the graphics card stopped recording: {error:#}");
                 let (smooth, rung) = (recording.film.smooth, recording.film.rung());
-                recording.studio = Box::new(Plain::open(recording.what, smooth, rung)?);
-                recording.fresh = true;
+                recording.use_studio(Box::new(Plain::open(recording.what, smooth, rung)?));
             }
             went => went?,
         }
@@ -702,6 +807,7 @@ mod tests {
             frames,
             waiting: 0,
             behind: true,
+            small: false,
             relayed: Arc::default(),
         };
         let share = Share {
@@ -711,10 +817,10 @@ mod tests {
         };
         let id = share.viewers.0.lock().unwrap()[0].id;
         let mut show = |whole| {
-            let fell_behind = share.viewers.show(&Bytes::from_static(b"picture"), whole);
+            let fell_behind = share.viewers.show(&Bytes::from_static(b"picture"), whole, false, false);
             (std::iter::from_fn(|| sent.try_recv().ok()).count(), fell_behind)
         };
-        assert!(share.viewers.need_whole());
+        assert!(share.viewers.need_whole(false, false));
         assert_eq!(show(false), (0, false));
         assert_eq!(show(true), (1, false));
         for _ in 1..MOST_WAITING {
@@ -722,10 +828,48 @@ mod tests {
         }
         assert_eq!(show(false), (0, true));
         assert_eq!(show(false), (0, false));
-        assert!(!share.viewers.need_whole());
+        assert!(!share.viewers.need_whole(false, false));
         (0..MOST_WAITING).for_each(|_| share.seen_by(id));
-        assert!(share.viewers.need_whole());
+        assert!(share.viewers.need_whole(false, false));
         assert_eq!(show(false), (0, false));
         assert_eq!(show(true), (1, false));
+    }
+
+    #[test]
+    fn only_who_is_behind_a_relay_gets_the_small_picture() {
+        let (mut sent, mut viewers) = (Vec::new(), Vec::new());
+        for relayed in [false, true] {
+            let (frames, shown) = mpsc::unbounded_channel();
+            sent.push(shown);
+            let (id, relayed) = (iroh::SecretKey::generate().public(), Arc::new(AtomicBool::new(relayed)));
+            viewers.push(Viewer { id, frames, waiting: 0, behind: true, small: false, relayed });
+        }
+        let path = viewers[1].relayed.clone();
+        let viewers = Viewers(Mutex::new(viewers));
+        let mut show = |whole, small, split| {
+            viewers.show(&Bytes::from_static(b"picture"), whole, small, split);
+            let mut count = |n: usize| std::iter::from_fn(|| sent[n].try_recv().ok()).count();
+            (count(0), count(1))
+        };
+        assert!(viewers.any(true) && viewers.any(false));
+        assert_eq!((show(true, false, true), show(true, true, true)), ((1, 0), (0, 1)));
+        assert!(!viewers.need_whole(false, true) && !viewers.need_whole(true, true));
+        path.store(false, Relaxed);
+        assert!(viewers.need_whole(false, false));
+        assert_eq!((show(false, false, false), show(true, false, false)), ((1, 0), (1, 1)));
+        assert_eq!(show(false, false, false), (1, 1));
+    }
+
+    #[test]
+    fn a_small_picture_is_the_same_picture() {
+        let relay = ladder(true)[THROUGH_A_RELAY];
+        let (pixels, size) = fit(&mut Resizer::new(), stripes(1920, 1080), 1920, 1080, relay.widest).unwrap();
+        let mut sheet = Sheet::new(true, relay).unwrap();
+        assert!(sheet.print(true).unwrap().is_none());
+        sheet.draw(&pixels, size);
+        let (printed, whole) = sheet.print(false).unwrap().unwrap();
+        let shown = decode(&mut Decoder::new().unwrap(), &printed).unwrap().unwrap();
+        assert!(whole && (shown.width, shown.height) == (480, 270));
+        assert!(!sheet.print(false).unwrap().unwrap().1);
     }
 }

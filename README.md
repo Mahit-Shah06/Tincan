@@ -36,8 +36,9 @@ On Windows, Tincan stays out of the way of a game:
 
 - **Push to talk, mute and hear nobody** with any key or mouse button, inside the game.
 - **Who is talking** shows over games that run borderless. Clicks go through it.
-- **Chat inside the game** with `Shift+~`, or keys of your own. Write, press Enter, and Escape takes you back. While it is
-  open, drag the chat and the voices to where you like them.
+- **Chat and calls inside the game** with `Shift+~`, or keys of your own. Write, answer or start a call, mute yourself,
+  show the game at 60 pictures a second, and hang up. Escape takes you back. While it is open, drag the chat and the
+  voices to where you like them.
 - **Your screen is recorded and packed on the graphics card**, by the part made for video, so the processor is left to
   the game. Without such a card, the processor does it.
 - **A big file does not drown a voice.** Files take what the line has to spare, and calls stay without delay.
@@ -54,14 +55,15 @@ On Windows, Tincan stays out of the way of a game:
 - **Reply, react, change or delete** a message, also in groups. Pictures are shown in the chat.
 - **Messages stay** on your device. One for a friend who is offline waits there, and goes out when you are both online.
 - **Groups catch up.** Whoever was away gets the messages and files from anyone who was there, signed by who wrote them.
-- **All your devices** share one username, and find each other.
+- **All your devices** share one username, find each other, and connect without asking. What you send from your phone is
+  saved on your computer right away.
 
 ## Find each other
 
 | Where they are | What to do |
 | --- | --- |
 | On the same network | Nothing. They appear by themselves |
-| Anywhere else | Type their username, and they let you in |
+| Anywhere else | Type their username, press **Add friend**, and they let you in |
 | Without any server | Give them the link from your settings |
 
 The username server introduces people. It knows your username, name, line and photo, and never sees your password,
@@ -82,7 +84,8 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
 
 - Some networks allow no direct connection, mostly mobile ones. Then a free public relay passes everything on, locked so
   that it cannot read it, and the chat says **Through a relay**. It carries about 50 KB a second: enough to write and
-  talk, but a shared screen is small and coarse, and big files take hours.
+  talk, but a shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the
+  whole picture.
 - A paused file goes on as long as both have Tincan open. Closing it starts the file over.
 - Android shows screens and plays their sound, but does not share its own.
 - On Wayland, the system chooses what can be shared.

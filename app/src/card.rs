@@ -59,7 +59,7 @@ impl Root {
         let ask = match known {
             Some(face) => button("ask", "Open the chat", Tone::Thread, cx)
                 .on_click(cx.listener(move |root, _, window, cx| root.go(Some(Place::Peer(face.id)), window, cx))),
-            None => button("ask", "Ask to connect", Tone::Thread, cx).on_click(cx.listener(move |root, _, _, cx| {
+            None => button("ask", "Add friend", Tone::Thread, cx).on_click(cx.listener(move |root, _, _, cx| {
                 root.handle.tell(Command::Find(username.clone()));
                 root.close_sheet(cx);
             })),
