@@ -368,7 +368,7 @@ impl Mixer {
 
     fn mix(&self) -> Stereo {
         let mut block = [[0.; BLOCK]; 2];
-        let Heard { tape, cue, voices, volumes } = &mut *self.0.lock().unwrap();
+        let Heard { tape, cue, voices, volumes, .. } = &mut *self.0.lock().unwrap();
         for (who, voice) in voices {
             voice.add_to(&mut block, volumes.get(who).copied().unwrap_or(1.));
         }
