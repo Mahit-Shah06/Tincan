@@ -422,7 +422,7 @@ impl Root {
                 root.open_share(cx);
             },
         ));
-        let stop = icon_button("stop-sharing", "monitor-x", "Stop sharing", cx)
+        let stop = raised_button("stop-sharing", "monitor-x", "Stop sharing", cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Share(None))));
         let sound = icon_button("sound", "volume-2", "Sound", cx).on_click(cx.listener(|root, _, window, cx| {
             if root.filling {
