@@ -10,7 +10,7 @@ use crate::{
     node::{self, Heard, Net, Opened, Road, Signal, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
-    screen::{self, SCREEN, Share, Source, Style, View, What},
+    screen::{self, Preview, SCREEN, Share, Source, Style, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Stamp, Talks, now},
     tape::{self, Recorder},
     voice::{self, Cue, Device, Kind, Listeners, Mixer, Sound},
@@ -190,7 +190,7 @@ pub enum Command {
     Listen(Option<TransferKey>),
     Sources,
     Share(Option<What>),
-    Preview(bool),
+    Preview(Preview),
     Silent(bool),
     Smooth(bool),
     Pace(u32),
@@ -1336,9 +1336,9 @@ impl Hub {
                 tokio::task::spawn_blocking(move || events.unbounded_send(Event::Sources(screen::sources())).ok());
             }
             Command::Share(what) => self.share(what),
-            Command::Preview(on) => {
+            Command::Preview(preview) => {
                 if let Some((share, _)) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
-                    share.mirror(on);
+                    share.mirror(preview);
                 }
             }
             Command::Silent(silent) => {

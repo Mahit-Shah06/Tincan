@@ -2,7 +2,7 @@ mod watch;
 
 pub use watch::Reader;
 
-use crate::screen::{Picture, QUIET, Rung, SMALL, Studio, What, fitted};
+use crate::screen::{Picture, QUIET, Rung, Studio, What, fitted};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use std::{
@@ -72,7 +72,7 @@ pub struct Card {
     rung: Rung,
     press: Option<Press>,
     small: Option<(Press, Rung)>,
-    easel: Option<Easel>,
+    easel: Option<(Easel, usize)>,
 }
 
 fn device() -> Result<ID3D11Device> {
@@ -227,15 +227,16 @@ impl Studio for Card {
         Ok(())
     }
 
-    fn glimpse(&mut self) -> Result<Option<Picture>> {
+    fn glimpse(&mut self, widest: usize) -> Result<Option<Picture>> {
         let Some(press) = self.press.as_ref().filter(|press| press.is_drawn) else { return Ok(None) };
-        if self.easel.is_none() {
+        if self.easel.as_ref().is_none_or(|(_, made_for)| *made_for != widest) {
             let (wide, tall) = (self.size.Width as u32, self.size.Height as u32);
-            let (_, (across, down)) = fitted(wide as usize, tall as usize, SMALL);
+            let (_, (across, down)) = fitted(wide as usize, tall as usize, widest);
             let onto = (across as u32, down as u32);
-            self.easel = Some(Easel::new(&self.device, &press.from, (wide, tall), onto, ALL_LEVELS)?);
+            let easel = Easel::new(&self.device, &press.from, (wide, tall), onto, ALL_LEVELS)?;
+            self.easel = Some((easel, widest));
         }
-        self.easel.as_ref().context("nothing to draw on")?.draw(&press.from, 0).map(Some)
+        self.easel.as_ref().context("nothing to draw on")?.0.draw(&press.from, 0).map(Some)
     }
 
     fn can_fail(&self) -> bool {
@@ -713,6 +714,6 @@ mod tests {
         card.add_small(Some(Rung { widest: 480, bitrate: 250_000, pace: 15 })).unwrap();
         let (small, _) = card.print_small(true).unwrap().unwrap();
         assert_eq!(decode(&mut Decoder::new().unwrap(), &small, true).unwrap().unwrap().width, 480);
-        assert_eq!(card.glimpse().unwrap().unwrap().width, 480);
+        assert_eq!(card.glimpse(480).unwrap().unwrap().width, 480);
     }
 }

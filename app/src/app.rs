@@ -57,6 +57,7 @@ pub struct Root {
     pub unseen: bool,
     pub screens: Screens,
     pub filling: bool,
+    pub own_fills: bool,
     pub pops: Vec<Pop>,
     pub popped: usize,
     pub controls: bool,
@@ -173,6 +174,7 @@ impl Root {
             unseen: false,
             screens: Screens::default(),
             filling: false,
+            own_fills: false,
             pops: Vec::new(),
             popped: 0,
             controls: true,
@@ -298,6 +300,7 @@ impl Root {
                 if self.people.on_call.is_none() {
                     self.sharing = None;
                     self.screens.change_own(None, cx);
+                    self.stop_filling_nothing(window, cx);
                 }
                 match self.people.in_room(*place) {
                     after if was_on && after > before => self.handle.tell(Command::Chime(Cue::Joined)),
@@ -352,15 +355,14 @@ impl Root {
                 (self.sharing, self.unseen) = (*what, false);
                 if what.is_none() {
                     self.screens.change_own(None, cx);
+                    self.stop_filling_nothing(window, cx);
                 }
                 self.preview_own(window);
             }
             Event::Screen(id, view) if Some(*id) == self.me => self.screens.change_own(view.clone(), cx),
             Event::Screen(id, view) => {
                 self.screens.change(*id, view.clone(), cx);
-                if self.screens.is_empty() && self.filling {
-                    self.fill(false, window, cx);
-                }
+                self.stop_filling_nothing(window, cx);
             }
             Event::Drawn(id) if Some(*id) == self.me => return self.own_pane.update(cx, |_, cx| cx.notify()),
             Event::Drawn(_) => return self.pictures_pane.update(cx, |_, cx| cx.notify()),

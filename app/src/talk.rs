@@ -434,8 +434,12 @@ impl Root {
             true => ("minimize", "Back to the window"),
             false => ("maximize", "Fill the screen"),
         };
-        let fill = icon_button("fill", name, label, cx)
-            .on_click(cx.listener(|root, _, window, cx| root.fill(!root.filling, window, cx)));
+        let fill = icon_button("fill", name, label, cx).on_click(cx.listener(|root, _, window, cx| {
+            match root.filling || !root.screens.is_empty() {
+                true => root.fill(!root.filling, window, cx),
+                false => root.fill_own(window, cx),
+            }
+        }));
         div()
             .flex()
             .flex_none()
@@ -445,7 +449,7 @@ impl Root {
             .when(!cfg!(target_os = "android"), |el| el.child(share))
             .when(sharing, |el| el.child(stop))
             .child(sound)
-            .when(!self.screens.is_empty(), |el| el.child(fill))
+            .when(self.screens.any(), |el| el.child(fill))
             .child(self.end_button(place, cx))
     }
 
