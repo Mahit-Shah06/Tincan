@@ -367,6 +367,15 @@ struct Keeper {
     fresh: Vec<PathBuf>,
 }
 
+#[cfg(windows)]
+fn mark_as_foreign(path: &Path) {
+    let mut mark = path.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    if let Err(error) = fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+        log::info!("a file is not marked as someone else's: {error}");
+    }
+}
+
 impl Keeper {
     fn keep(&mut self, into: &Path, mark: &mut Mark, items: &mut Vec<Item>) -> Result<()> {
         fs::create_dir_all(into).with_context(|| format!("{} could not be made", into.display()))?;

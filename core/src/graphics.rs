@@ -603,7 +603,7 @@ fn has_parameters(printed: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::{Reader, decode};
+    use crate::screen::decode;
     use openh264::decoder::Decoder;
 
     pub(super) fn painted(device: &ID3D11Device, (wide, tall): (u32, u32), shift: usize) -> ID3D11Texture2D {

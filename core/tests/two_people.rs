@@ -32,12 +32,12 @@ impl Person {
             _ => None,
         })
         .await;
-        let past = wait(&mut events, |event| match event {
-            Event::Past(past) => Some(past),
-            _ => None,
-        })
-        .await;
+        let mut past = Vec::new();
         let link = wait(&mut events, |event| match event {
+            Event::Older { shown, .. } => {
+                past.extend(shown);
+                None
+            }
             Event::Link(link) if !link.addr.is_empty() => Some(link),
             _ => None,
         })
@@ -84,7 +84,7 @@ impl Person {
 
     async fn call(&mut self, wanted: Place, with: &[EndpointId], ours: bool) {
         wait(&mut self.events, |event| match event {
-            Event::Call { place, people, mine } if place == wanted && people == with && mine == ours => Some(()),
+            Event::Call { place, people, mine, .. } if place == wanted && people == with && mine == ours => Some(()),
             _ => None,
         })
         .await;
