@@ -41,7 +41,16 @@ impl Root {
             .gap(px(6.))
             .child(pick("files", "paperclip", "Send files", false))
             .when(!cfg!(target_os = "android"), |el| el.child(pick("folders", "folder", "Send a folder", true)))
-            .child(div().flex_1().min_w_0().px(px(8.)).py(px(7.)).child(self.composer.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.))
+                    .py(px(7.))
+                    .children(self.mention_list(place, cx))
+                    .child(self.composer.clone()),
+            )
             .child(self.emojis(cx))
             .child(send)
     }

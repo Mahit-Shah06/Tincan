@@ -1,3 +1,4 @@
+use crate::mention::mentions;
 use gpui::{prelude::*, *};
 use std::ops::Range;
 
@@ -36,15 +37,24 @@ fn without_the_end(mut link: &str) -> &str {
     link
 }
 
-pub fn linked(mark: u64, text: SharedString) -> AnyElement {
+pub fn linked(mark: u64, text: SharedString, names: &[String], ink: Hsla) -> AnyElement {
     let found = links(&text);
-    if found.is_empty() {
+    let mut called = mentions(&text, names);
+    called.retain(|(at, _)| found.iter().all(|link| link.end <= at.start || at.end <= link.start));
+    if found.is_empty() && called.is_empty() {
         return text.into_any_element();
     }
     let urls: Vec<_> = found.iter().map(|at| text[at.clone()].to_owned()).collect();
     let line = UnderlineStyle { thickness: px(1.), ..Default::default() };
     let line = HighlightStyle { underline: Some(line), ..Default::default() };
-    let lines: Vec<_> = found.iter().map(|at| (at.clone(), line)).collect();
+    let mut lines: Vec<_> = found.iter().map(|at| (at.clone(), line)).collect();
+    lines.extend(called.into_iter().map(|(at, who)| {
+        let ground = (who == 0).then(|| ink.opacity(0.16));
+        let name =
+            HighlightStyle { font_weight: Some(FontWeight::BOLD), background_color: ground, ..Default::default() };
+        (at, name)
+    }));
+    lines.sort_by_key(|(at, _)| at.start);
     InteractiveText::new(("links", mark), StyledText::new(text).with_highlights(lines))
         .on_click(found, move |ix, _, cx| {
             cx.stop_propagation();

@@ -276,6 +276,13 @@ impl People {
         faces
     }
 
+    pub fn own_name(&self, id: EndpointId) -> String {
+        let met = self.met.get(&id).map(|(name, _)| name);
+        let known = self.saved.known().find(|person| person.id() == id).map(|person| &person.name);
+        let names = [met, known, self.saved.names.get(&id)];
+        names.into_iter().flatten().find(|name| !name.is_empty()).cloned().unwrap_or_else(|| self.face(id).name)
+    }
+
     pub fn others(&self, place: Place) -> Vec<Face> {
         match place {
             Place::Peer(id) => vec![self.face(id)],

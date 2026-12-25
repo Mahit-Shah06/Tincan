@@ -15,6 +15,7 @@ mod linen;
 mod links;
 #[cfg(target_os = "linux")]
 mod login;
+mod mention;
 mod offline;
 #[cfg(windows)]
 mod over;

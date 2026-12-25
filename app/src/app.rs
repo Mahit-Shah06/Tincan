@@ -51,6 +51,7 @@ pub struct Root {
     pub cords: Option<Entity<Cords>>,
     pub composer: Entity<TextField>,
     pub tray: Option<crate::smile::Tray>,
+    pub mention: Option<crate::mention::Mention>,
     pub held: Option<TransferKey>,
     pub find_field: Entity<TextField>,
     pub sheet: Option<Sheet>,
@@ -95,7 +96,7 @@ pub struct Root {
     pub sure: Option<&'static str>,
     pub said: Option<SharedString>,
     silence: Task<()>,
-    missed: HashMap<Place, EndpointId>,
+    missed: HashMap<Place, (EndpointId, bool)>,
     settling: Task<()>,
     _watching: Vec<Subscription>,
 }
@@ -126,8 +127,13 @@ impl Root {
         let find_field = cx.new(|cx| TextField::new("Friend or username", cx));
         let watching = vec![
             cx.subscribe_in(&composer, window, |root: &mut Self, _, event, window, cx| match event {
+                FieldEvent::Submitted if root.put_mention(window, cx) => cx.notify(),
                 FieldEvent::Submitted => root.say_it(window, cx),
-                FieldEvent::Changed => root.tell_typing(cx),
+                FieldEvent::Changed => {
+                    root.look_for_mention(cx);
+                    root.tell_typing(cx);
+                }
+                FieldEvent::Steered(by) => root.steer_mention(*by, cx),
                 FieldEvent::Pasted(item) => root.paste(item, cx),
             }),
             cx.subscribe_in(&find_field, window, |root: &mut Self, field, event, window, cx| {
@@ -186,6 +192,7 @@ impl Root {
             cords: None,
             composer,
             tray: None,
+            mention: None,
             held: None,
             find_field,
             sheet: None,
@@ -284,10 +291,15 @@ impl Root {
             }
             Event::Said(said) => {
                 let mine = Some(said.from) == self.me;
-                if !mine && !self.people.is_quiet(said.place) && is_missed(said.at) {
-                    self.miss(said.place, said.from, window, cx);
-                } else if !mine && !self.people.is_quiet(said.place) {
-                    let name = self.people.face(said.from).name;
+                let calls_me = !mine && self.mentions_me(said.place, &said.text);
+                let is_heard = !mine && (calls_me || !self.people.is_quiet(said.place));
+                if is_heard && is_missed(said.at) {
+                    self.miss(said.place, said.from, calls_me, window, cx);
+                } else if is_heard {
+                    let name = match calls_me {
+                        true => format!("{} mentioned you", self.people.face(said.from).name),
+                        false => self.people.face(said.from).name,
+                    };
                     self.alert(format!("text-{}", said.from), name.clone(), &said.text, window, cx);
                     self.pop(said.place, said.from, name, &said.text, cx);
                 }
@@ -315,7 +327,7 @@ impl Root {
                     && !self.people.is_quiet(transfer.place)
                     && is_missed(transfer.at) =>
             {
-                self.miss(transfer.place, transfer.key.peer, window, cx);
+                self.miss(transfer.place, transfer.key.peer, false, window, cx);
             }
             Event::Transfer(transfer)
                 if !transfer.mine && transfer.flow == Flow::Offered && !self.people.is_quiet(transfer.place) =>
@@ -476,8 +488,11 @@ impl Root {
         }
     }
 
-    fn miss(&mut self, place: Place, from: EndpointId, window: &Window, cx: &mut Context<Self>) {
-        self.missed.insert(place, from);
+    fn miss(&mut self, place: Place, from: EndpointId, calls_me: bool, window: &Window, cx: &mut Context<Self>) {
+        let missed = self.missed.entry(place).or_insert((from, calls_me));
+        if calls_me || !missed.1 {
+            *missed = (from, calls_me);
+        }
         self.settling = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SETTLES).await;
             this.update_in(cx, |root, window, cx| root.tell_missed(window, cx)).ok();
@@ -485,19 +500,23 @@ impl Root {
     }
 
     fn tell_missed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        for (place, from) in std::mem::take(&mut self.missed) {
+        for (place, (from, calls_me)) in std::mem::take(&mut self.missed) {
             let unread = self.people.unread(place);
             if unread == 0 {
                 continue;
             }
             let title = self.people.title(place);
-            let text = if unread == 1 { "1 new message".into() } else { format!("{unread} new messages") };
+            let name = self.people.face(from).name;
+            let text = match unread {
+                _ if calls_me => format!("{name} mentioned you"),
+                1 => "1 new message".into(),
+                _ => format!("{unread} new messages"),
+            };
             let tag = match place {
                 Place::Peer(id) => format!("missed-{id}"),
                 Place::Group(id) => format!("missed-{id}"),
             };
             self.alert(tag, title, &text, window, cx);
-            let name = self.people.face(from).name;
             self.pop(place, from, name, &text, cx);
         }
     }
@@ -1172,6 +1191,7 @@ impl Render for Root {
                     root.fold(cx);
                 } else if root.sheet.is_some() {
                     root.close_sheet(cx);
+                } else if root.drop_mention(cx) {
                 } else if root.tray.is_some() {
                     root.close_tray(window, cx);
                 } else if root.hunt.is_some() {

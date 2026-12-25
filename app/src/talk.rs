@@ -581,7 +581,7 @@ impl Root {
                     .text_color(ink)
                     .cursor_pointer()
                     .children(quote)
-                    .child(linked(mark, text.clone()))
+                    .child(linked(mark, text.clone(), &self.callable(place), ink))
                     .on_click(cx.listener(move |root, _, _, cx| {
                         if root.was_swiped(mark) {
                             return;
