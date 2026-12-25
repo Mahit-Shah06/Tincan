@@ -1,5 +1,12 @@
 use futures::{StreamExt, executor::block_on_stream};
-use std::{collections::HashMap, env, path::PathBuf, time::Instant};
+use std::{
+    collections::HashMap,
+    env, fs,
+    path::PathBuf,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 use tincan_core::{Account, Command, Event, Flow, Handle, Place, Saved, Standing};
 
 fn main() -> anyhow::Result<()> {
@@ -11,7 +18,9 @@ fn main() -> anyhow::Result<()> {
     let files: Vec<PathBuf> = words.map(PathBuf::from).collect();
     let home = PathBuf::from(home);
     let first = Saved { name, downloads: home.join("downloads"), ..Saved::default() };
+    let mut later = Some(home.join("say"));
     let (handle, events) = Handle::start(home, first)?;
+    let handle = Arc::new(handle);
     let began = Instant::now();
     let mut views = HashMap::new();
     let shares = env::var_os("PEER_SHARES").is_some();
@@ -38,7 +47,20 @@ fn main() -> anyhow::Result<()> {
                     handle.tell(Command::Send(Place::Peer(id), files.clone()));
                 }
             }
-            Event::Call { people, mine: true, .. } if shares && !people.is_empty() => handle.tell(Command::Sources),
+            Event::Call { place, people, mine: true, .. } if shares && !people.is_empty() => {
+                handle.tell(Command::Sources);
+                let Some(later) = later.take() else { continue };
+                let handle = handle.clone();
+                thread::spawn(move || {
+                    loop {
+                        if let Ok(text) = fs::read_to_string(&later) {
+                            fs::remove_file(&later).ok();
+                            handle.tell(Command::Say(place, text));
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                });
+            }
             Event::Sources(sources) => handle.tell(Command::Share(sources.first().map(|source| source.what))),
             Event::WantsFriend(id) => handle.tell(Command::Befriend(id)),
             Event::Call { place, people, mine: false, .. } if !people.is_empty() => handle.tell(Command::Call(place)),
