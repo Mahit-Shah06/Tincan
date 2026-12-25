@@ -1,4 +1,4 @@
-use crate::app::{Root, UPDATES};
+use crate::app::{RENEWS, Root, UPDATES};
 use crate::card::{Finding, acts};
 use crate::input::{FieldEvent, TextField, command};
 use crate::linen::{patch, sampler, sewing};
@@ -509,18 +509,32 @@ impl Root {
 
     fn version(&self, cx: &mut Context<Self>) -> Div {
         let ours = format!("Tincan {}", env!("CARGO_PKG_VERSION"));
-        let Some(version) = &self.newer else {
-            return div().text_color(palette(cx).soft).text_size(px(14.)).child(ours);
+        let version = match &self.newer {
+            None => div().text_color(palette(cx).soft).text_size(px(14.)).child(ours),
+            Some(version) => {
+                let news = match self.coming {
+                    None => format!("Tincan {version} is out."),
+                    Some(100) => format!("Tincan {version} is here. It starts when you quit and open Tincan again."),
+                    Some(part) => format!("Getting Tincan {version}: {part}%"),
+                };
+                let update = self.coming.is_none().then(|| {
+                    button("update", UPDATES, Tone::Thread, cx)
+                        .on_click(cx.listener(|root, _, _, cx| root.get_newer(cx)))
+                });
+                row(about(ours, news, cx), div().children(update))
+            }
         };
-        let news = match self.coming {
-            None => format!("Tincan {version} is out."),
-            Some(100) => format!("Tincan {version} is here. It starts when you quit and open Tincan again."),
-            Some(part) => format!("Getting Tincan {version}: {part}%"),
-        };
-        let update = self.coming.is_none().then(|| {
-            button("update", UPDATES, Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.get_newer(cx)))
+        let renews = self.people.saved.renews;
+        let renew = RENEWS.then(|| {
+            let turn = switch("renew", "Update by itself", renews, cx).on_click(cx.listener(move |root, _, _, cx| {
+                root.handle.tell(Command::Renew(!renews));
+                root.people.saved.renews = !renews;
+                root.renew(cx);
+            }));
+            let says = "Gets a new version when there is one, and uses it the next time Tincan opens.";
+            row(about("Update by itself", says, cx), turn).items_start()
         });
-        row(about(ours, news, cx), div().children(update))
+        div().flex().flex_col().gap(px(24.)).children(renew).child(version)
     }
 
     fn test_mic(&mut self, on: bool, cx: &mut Context<Self>) {
