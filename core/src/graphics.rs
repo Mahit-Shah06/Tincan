@@ -2,7 +2,7 @@ mod watch;
 
 pub use watch::Reader;
 
-use crate::screen::{Picture, QUIET, Rung, SMALL, Studio, What, fitted, rate};
+use crate::screen::{Picture, QUIET, Rung, SMALL, Studio, What, fitted};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use std::{
@@ -69,7 +69,6 @@ pub struct Card {
     _item: GraphicsCaptureItem,
     sights: Receiver<Sight>,
     size: SizeInt32,
-    smooth: bool,
     rung: Rung,
     press: Option<Press>,
     small: Option<(Press, Rung)>,
@@ -108,7 +107,7 @@ fn started() -> Result<()> {
 }
 
 impl Card {
-    pub fn open(what: What, smooth: bool, rung: Rung) -> Result<Self> {
+    pub fn open(what: What, rung: Rung) -> Result<Self> {
         started()?;
         let device = device()?;
         let handed = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? };
@@ -143,7 +142,6 @@ impl Card {
             _item: item,
             sights,
             size,
-            smooth,
             rung,
             press: None,
             small: None,
@@ -156,7 +154,7 @@ impl Card {
 
     fn press_for(&self, from: SizeInt32, rung: Rung) -> Result<Press> {
         ensure!(from.Width >= 16 && from.Height >= 16, "The window is too small.");
-        Press::new(&self.device, (from.Width as u32, from.Height as u32), self.smooth, rung)
+        Press::new(&self.device, (from.Width as u32, from.Height as u32), rung)
     }
 }
 
@@ -218,8 +216,8 @@ impl Studio for Card {
         Ok(())
     }
 
-    fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()> {
-        (self.smooth, self.rung) = (smooth, rung);
+    fn tune(&mut self, _: bool, rung: Rung) -> Result<()> {
+        self.rung = rung;
         let before = self.press.take();
         let mut press = self.press_for(self.size, rung)?;
         if let Some(before) = before {
@@ -271,12 +269,12 @@ fn texture(device: &ID3D11Device, about: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11
 }
 
 impl Press {
-    fn new(device: &ID3D11Device, (wide, tall): (u32, u32), smooth: bool, rung: Rung) -> Result<Self> {
+    fn new(device: &ID3D11Device, (wide, tall): (u32, u32), rung: Rung) -> Result<Self> {
         let (share, (across, down)) = fitted(wide as usize, tall as usize, rung.widest);
         let (across, down) = (across as u32, down as u32);
         let (video, context) = unsafe { (device.cast::<ID3D11VideoDevice>()?, device.GetImmediateContext()?.cast()?) };
         let context: ID3D11VideoContext = context;
-        let pace = DXGI_RATIONAL { Numerator: rate(smooth), Denominator: 1 };
+        let pace = DXGI_RATIONAL { Numerator: rung.pace, Denominator: 1 };
         let plan = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: pace,
@@ -320,7 +318,7 @@ impl Press {
         };
         Ok(Self {
             from: texture(device, &from)?,
-            encoder: Encoder::new(device, (across, down), smooth, rung.bitrate)?,
+            encoder: Encoder::new(device, (across, down), rung)?,
             video,
             context,
             plan,
@@ -432,11 +430,11 @@ fn sides(wide: u32, tall: u32) -> u64 {
 }
 
 impl Encoder {
-    fn new(device: &ID3D11Device, size: (u32, u32), smooth: bool, bitrate: u32) -> Result<Self> {
+    fn new(device: &ID3D11Device, size: (u32, u32), rung: Rung) -> Result<Self> {
         let manager = share(device)?;
         let kind = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
         for offer in offers(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, None, Some(&kind))? {
-            match Self::set_up(&offer, manager.clone(), size, rate(smooth), bitrate) {
+            match Self::set_up(&offer, manager.clone(), size, rung.pace, rung.bitrate) {
                 Ok(encoder) => return Ok(encoder),
                 Err(error) => log::info!("one encoder cannot be used: {error:#}"),
             }
@@ -660,12 +658,12 @@ mod tests {
     fn the_card_keeps_colours_and_is_quick() {
         started().unwrap();
         let device = device().unwrap();
-        for (size, smooth, rung) in [
-            ((1920, 1080), true, Rung { widest: 1920, bitrate: 12_000_000 }),
-            ((2560, 1440), false, Rung { widest: 2560, bitrate: 12_000_000 }),
-            ((1919, 1079), true, Rung { widest: 1280, bitrate: 4_000_000 }),
+        for (size, rung) in [
+            ((1920, 1080), Rung { widest: 1920, bitrate: 12_000_000, pace: 60 }),
+            ((2560, 1440), Rung { widest: 2560, bitrate: 12_000_000, pace: 30 }),
+            ((1919, 1079), Rung { widest: 1280, bitrate: 4_000_000, pace: 60 }),
         ] {
-            let mut press = Press::new(&device, size, smooth, rung).unwrap();
+            let mut press = Press::new(&device, size, rung).unwrap();
             let mut decoder = Decoder::new().unwrap();
             let pictures: Vec<_> = (0..8).map(|n| painted(&device, size, n * 16)).collect();
             let (mut spent, mut bytes, mut shown, mut wholes) = (Duration::ZERO, 0, None, 0);
@@ -696,8 +694,8 @@ mod tests {
     #[ignore = "needs a graphics card and a screen"]
     fn a_screen_is_seen() {
         let monitor = xcap::Monitor::all().unwrap().remove(0).id().unwrap();
-        let rung = Rung { widest: 1920, bitrate: 12_000_000 };
-        let mut card = Card::open(What::Screen(monitor), true, rung).unwrap();
+        let rung = Rung { widest: 1920, bitrate: 12_000_000, pace: 60 };
+        let mut card = Card::open(What::Screen(monitor), rung).unwrap();
         let mut decoder = Decoder::new().unwrap();
         let (mut seen, mut shown, mut spent) = (0, 0, Duration::ZERO);
         let began = Instant::now();
@@ -710,9 +708,9 @@ mod tests {
             shown += 1;
         }
         println!("{seen} seen, {shown} printed, {:?} each", spent / shown.max(1));
-        card.tune(false, Rung { widest: 1280, bitrate: 2_000_000 }).unwrap();
+        card.tune(false, Rung { widest: 1280, bitrate: 2_000_000, pace: 30 }).unwrap();
         assert!(shown > 0 && card.print(true).unwrap().is_some());
-        card.add_small(Some(Rung { widest: 480, bitrate: 250_000 })).unwrap();
+        card.add_small(Some(Rung { widest: 480, bitrate: 250_000, pace: 15 })).unwrap();
         let (small, _) = card.print_small(true).unwrap().unwrap();
         assert_eq!(decode(&mut Decoder::new().unwrap(), &small, true).unwrap().unwrap().width, 480);
         assert_eq!(card.glimpse().unwrap().unwrap().width, 480);

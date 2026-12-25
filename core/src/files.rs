@@ -13,10 +13,12 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::{sync::mpsc, task::JoinHandle, time::sleep};
 
 const PIECE: usize = 1024 * 1024;
 const AHEAD: usize = 4;
+const TRICKLE: usize = 16 * 1024;
+const TRICKLES_EVERY: Duration = Duration::from_millis(500);
 const NOTED_EVERY: Duration = Duration::from_secs(10);
 const RUNS: &str = "exe com scr pif bat cmd ps1 psm1 psd1 ps1xml vb vbs vbe js jse ws wsf wsh wsc sct hta chm hlp reg inf scf \
     msi msp mst msc msix msixbundle appx appxbundle appinstaller application appref-ms cpl lnk url library-ms \
@@ -102,7 +104,14 @@ impl Drop for Outgoing {
     }
 }
 
-pub async fn send(conn: Connection, id: u64, items: Arc<Vec<Item>>, from: u64, done: Arc<AtomicU64>) -> Result<End> {
+pub async fn send(
+    conn: Connection,
+    id: u64,
+    items: Arc<Vec<Item>>,
+    from: u64,
+    done: Arc<AtomicU64>,
+    gives_way: impl Fn() -> bool,
+) -> Result<End> {
     let Ok(stream) = conn.open_uni().await else { return Ok(End::Cut) };
     let mut outgoing = Outgoing { stream, whole: false };
     let mut head = vec![wire::FILES];
@@ -120,12 +129,20 @@ pub async fn send(conn: Connection, id: u64, items: Arc<Vec<Item>>, from: u64, d
         }
         outlet.pass_on()
     });
-    while let Some(piece) = rx.recv().await {
-        let length = piece.len() as u64;
-        if outgoing.stream.write_chunk(piece).await.is_err() {
-            return Ok(End::Cut);
+    while let Some(mut piece) = rx.recv().await {
+        while !piece.is_empty() {
+            let part = if gives_way() {
+                sleep(TRICKLES_EVERY).await;
+                piece.split_to(piece.len().min(TRICKLE))
+            } else {
+                std::mem::take(&mut piece)
+            };
+            let length = part.len() as u64;
+            if outgoing.stream.write_chunk(part).await.is_err() {
+                return Ok(End::Cut);
+            }
+            done.fetch_add(length, Ordering::Relaxed);
         }
-        done.fetch_add(length, Ordering::Relaxed);
     }
     reading.await??;
     outgoing.stream.finish()?;

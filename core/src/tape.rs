@@ -1,6 +1,6 @@
 use crate::{
     saved::Choice,
-    voice::{Line, Sound},
+    voice::{Grade, Kind, Line, Sound},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -25,13 +25,13 @@ type Reel = Arc<Mutex<Vec<Vec<u8>>>>;
 struct Collects(Reel);
 
 impl Line for Collects {
-    fn has(&self, relayed: bool) -> bool {
-        relayed
+    fn has(&self, _: Kind, grade: Grade) -> bool {
+        grade == Grade::Relayed
     }
 
-    fn send(&self, _: bool, mut packet: Vec<u8>) {
+    fn send(&self, _: Kind, _: Grade, newer: bool, mut packet: Vec<u8>) {
         let mut reel = self.0.lock().unwrap();
-        if reel.len() < MOST_PACKETS {
+        if !newer && reel.len() < MOST_PACKETS {
             reel.push(packet.split_off(5));
         }
     }

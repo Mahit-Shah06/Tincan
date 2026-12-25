@@ -39,6 +39,11 @@ time: answering or joining another one ends the first. Noise stays out of your v
 you call. A small picture shows you what you share, and messages appear over a screen you watch in full. When the
 network drops for a moment, the call holds on and comes back by itself.
 
+**The voice comes first.** When a line gets weak, the picture falls at once to what fits, down to a small one, and files
+in a call wait their turn. Whoever has the weak line gets a smaller picture of their own, everybody else keeps the good
+one. A picture nobody looks at is not sent. Press the **x** on a screen to stop its picture and sound and stay in the
+call, and **Watch** to have it back. With someone whose Tincan is older, that only hides it.
+
 A group has a **voice room**: walk in when you like, leave when you like. Nobody's device rings, and the group sees who is
 in it.
 

@@ -38,12 +38,28 @@ fn renew((view, shown): &mut Shown, window: &mut Window, cx: &mut App) {
 }
 
 impl Screens {
+    fn open(&self) -> impl Iterator<Item = (EndpointId, Option<&Arc<RenderImage>>)> {
+        self.others.iter().filter(|(_, (view, _))| !view.is_closed()).map(|(id, (_, image))| (*id, image.as_ref()))
+    }
+
+    fn closed(&self) -> impl Iterator<Item = EndpointId> {
+        self.others.iter().filter(|(_, (view, _))| view.is_closed()).map(|(id, _)| *id)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.others.is_empty()
+        self.open().next().is_none()
     }
 
     pub fn has(&self, id: EndpointId) -> bool {
-        self.others.contains_key(&id)
+        self.open().any(|(open, _)| open == id)
+    }
+
+    fn close(&mut self, id: EndpointId, closed: bool, cx: &mut App) {
+        let Some((view, image)) = self.others.get_mut(&id) else { return };
+        view.close(closed);
+        if let Some(image) = image.take() {
+            cx.drop_image(image, None);
+        }
     }
 
     pub fn change(&mut self, id: EndpointId, view: Option<View>, cx: &mut App) {
@@ -70,11 +86,11 @@ impl Screens {
     }
 
     fn shape(&self) -> f32 {
-        let tall = self.others.values().filter_map(|(_, image)| image.as_ref()).map(|image| {
+        let tall = self.open().filter_map(|(_, image)| image).map(|image| {
             let size = image.size(0);
             size.height.0 as f32 / size.width.0.max(1) as f32
         });
-        tall.reduce(f32::max).unwrap_or(0.5625) / self.others.len().max(1) as f32
+        tall.reduce(f32::max).unwrap_or(0.5625) / self.open().count().max(1) as f32
     }
 
     fn height(&self, wide: Pixels, most: Pixels) -> Pixels {
@@ -152,12 +168,48 @@ impl Root {
             window.on_next_frame(move |_, cx| drop(root.update(cx, |_, cx| cx.notify())));
         }
         let rim = if self.filling { Pixels::ZERO } else { RIM };
-        let images = self.screens.others.values().filter_map(|(_, image)| image.clone());
-        let images = images.map(|image| {
-            let picture = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(rim);
-            div().relative().flex_1().min_w_0().child(picture.absolute().inset_0().size_full())
+        let shows_close = !self.filling || self.controls;
+        let images = self.screens.open().enumerate().map(|(n, (id, image))| {
+            let picture = image.map(|image| {
+                let picture = img(ImageSource::Render(image.clone())).object_fit(ObjectFit::Contain).rounded(rim);
+                picture.absolute().inset_0().size_full()
+            });
+            let close = shows_close.then(|| {
+                icon_button(("close-screen", n), "x", "Close this screen", cx)
+                    .occlude()
+                    .absolute()
+                    .top(px(6.))
+                    .left(px(6.))
+                    .size(px(30.))
+                    .bg(palette(cx).paper)
+                    .on_click(cx.listener(move |root, _, window, cx| root.close_screen(id, true, window, cx)))
+            });
+            div().relative().flex_1().min_w_0().children(picture).children(close)
         });
+        let images: Vec<_> = images.collect();
         div().absolute().inset(rim).flex().gap(px(4.)).children(images)
+    }
+
+    fn close_screen(&mut self, id: EndpointId, closed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.screens.close(id, closed, cx);
+        if self.screens.is_empty() && self.filling {
+            self.fill(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn closed_screens(&self, place: Place, cx: &mut Context<Self>) -> Vec<Div> {
+        if self.people.on_call != Some(place) {
+            return Vec::new();
+        }
+        let cards = self.screens.closed().enumerate().map(|(n, id)| {
+            let title = format!("{} is sharing", self.people.title(Place::Peer(id)));
+            let watch = button(("watch-screen", n), "Watch", Tone::Quiet, cx)
+                .on_click(cx.listener(move |root, _, window, cx| root.close_screen(id, false, window, cx)));
+            let card = felt(16., cx).flex_none().mx(px(12.)).mb(px(10.)).p(px(10.)).flex().gap(px(14.)).items_center();
+            card.child(about(title, "You closed the picture and its sound. The call goes on.", cx)).child(watch)
+        });
+        cards.collect()
     }
 
     pub fn own_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

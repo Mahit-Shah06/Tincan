@@ -17,7 +17,7 @@ connect, and nothing else.
 The relays are the free public ones of [iroh](https://docs.iroh.computer/concepts/relays). Tincan waits five seconds for
 a direct connection. Without one it goes on through a relay, says **Through a relay** in the chat, with its region and
 delay in the details, and moves to a direct path as soon as there is one. The relays are shared by many and let about 50
-KB a second through (measured in December 2026). A screen shared through one stays at the lowest quality, and sound
+KB a second through (measured in December 2026). A screen shared through one stays small and coarse, and sound
 takes half the usual room or less, so that voices get through. Whoever has a direct path gets a picture and sound of
 their own, as good as that path allows. [`security.md`](security.md) says who sees what.
 
@@ -80,8 +80,9 @@ Reading, sending and writing overlap, in pieces of 1 MiB.
 
 1. Connecting, files, chat, friends, groups
 2. The window
-3. Calls: Opus, 20 ms at a time, in datagrams
-4. Screens: H.264, newest picture first, as sharp as the line allows or 60 a second
+3. Calls: Opus, 20 ms at a time, or 40 on a weak line, in datagrams. Silence is not sent
+4. Screens: H.264, newest picture first, as sharp as the line allows or up to 60 a second. They start at 2 Mbit/s, fall
+   to what the line was seen to carry, 150 kbit/s at the least, and climb back one step at a time
 5. Android, with `gpui-mobile`
 
 ## Left out

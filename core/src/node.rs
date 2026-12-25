@@ -1,7 +1,7 @@
 use crate::{
     desk::Note,
     saved::Saved,
-    wire::{self, ALPN, Message},
+    wire::{self, ALPN, BEFORE, Message},
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use futures::StreamExt;
@@ -9,7 +9,8 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr, Watcher,
     address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item as Found},
     endpoint::{
-        BindOpts, Builder, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream, SendStream, presets,
+        BindOpts, Builder, ConnectOptions, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream,
+        SendStream, presets,
     },
 };
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
@@ -18,7 +19,10 @@ use noq_proto::congestion::Bbr3Config;
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    },
     time::Duration,
 };
 use tokio::{sync::mpsc, task::JoinSet, time::timeout};
@@ -31,6 +35,10 @@ const SILENCE: Duration = Duration::from_secs(15);
 const WINDOW: u32 = 16 * 1024 * 1024;
 const LOOKS: Duration = Duration::from_secs(2);
 const ENOUGH: u64 = 50;
+const LOSING: u64 = 5;
+const LATE: u32 = 150;
+const STAYS_WEAK: u32 = 5;
+const VOICE_WAITING: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
@@ -46,12 +54,47 @@ pub struct Signal {
     pub strength: u8,
 }
 
+#[derive(Debug)]
+pub struct Road {
+    pub newer: bool,
+    pub relayed: AtomicBool,
+    pub weak: AtomicBool,
+    pub crowded: AtomicBool,
+    pub looks: AtomicBool,
+    pub hears: AtomicBool,
+    pub delay: AtomicU32,
+}
+
+impl Road {
+    pub fn new(newer: bool) -> Self {
+        Self {
+            newer,
+            relayed: AtomicBool::default(),
+            weak: AtomicBool::default(),
+            crowded: AtomicBool::default(),
+            looks: AtomicBool::new(true),
+            hears: AtomicBool::new(true),
+            delay: AtomicU32::default(),
+        }
+    }
+
+    pub fn to(conn: &Connection) -> Self {
+        Self::new(conn.alpn() == ALPN)
+    }
+
+    pub fn struggles(&self) -> bool {
+        self.weak.load(Relaxed) || self.crowded.load(Relaxed)
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     addr: Option<TransportAddr>,
     sent: u64,
     lost: u64,
     loss: u64,
+    quickest: Option<u32>,
+    weak_for: u32,
 }
 
 pub struct Opened {
@@ -110,7 +153,7 @@ impl Net {
         let relays = if saved.online { RelayMode::Default } else { RelayMode::Disabled };
         let builder = || {
             let builder = Endpoint::builder(presets::Minimal).relay_mode(relays.clone());
-            builder.secret_key(key.clone()).alpns(vec![ALPN.to_vec()]).transport_config(transport())
+            builder.secret_key(key.clone()).alpns(vec![ALPN.to_vec(), BEFORE.to_vec()]).transport_config(transport())
         };
         let same = |builder: Builder| -> Result<Builder> {
             let optional = BindOpts::default().set_is_required(false);
@@ -156,6 +199,7 @@ fn transport() -> QuicTransportConfig {
         .stream_receive_window(WINDOW.into())
         .receive_window((WINDOW * 2).into())
         .send_window(u64::from(WINDOW))
+        .datagram_send_buffer_size(VOICE_WAITING)
         .max_idle_timeout(Some(SILENCE.try_into().expect("the silence is short")))
         .build()
 }
@@ -227,7 +271,9 @@ pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String, quie
     let relays = RelayMode::Default.relay_map();
     addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(url) if !relays.contains(url)));
     let calling = async {
-        let conn = endpoint.connect(addr, ALPN).await.map_err(|error| match format!("{error:#}") {
+        let both = ConnectOptions::new().with_additional_alpns(vec![BEFORE.to_vec()]);
+        let conn = endpoint.connect_with_opts(addr, ALPN, both).await?.await;
+        let conn = conn.map_err(|error| match format!("{error:#}") {
             why if why.contains(NOTHING_IN_COMMON) => {
                 anyhow!("One of the two Tincans is too old for the other. Install the newest version on both.")
             }
@@ -262,11 +308,11 @@ async fn find_direct(conn: &Connection) {
     timeout(PUNCH, direct).await.ok();
 }
 
-pub async fn follow_path(conn: Connection, changed: impl Fn(Signal)) {
+pub async fn follow_path(conn: Connection, road: Arc<Road>, changed: impl Fn(Signal)) {
     let mut paths = conn.paths_stream();
     let (mut before, mut tally) = (None, Tally::default());
     while !matches!(timeout(LOOKS, paths.next()).await, Ok(None)) {
-        let now = signal(&conn, &mut tally);
+        let now = signal(&conn, &road, &mut tally);
         if let Some(signal) = now.filter(|_| now != before) {
             before = now;
             changed(signal);
@@ -274,12 +320,13 @@ pub async fn follow_path(conn: Connection, changed: impl Fn(Signal)) {
     }
 }
 
-fn signal(conn: &Connection, tally: &mut Tally) -> Option<Signal> {
+fn signal(conn: &Connection, road: &Road, tally: &mut Tally) -> Option<Signal> {
     let paths = conn.paths();
     let path = paths.iter().find(|path| path.is_selected())?;
     let (addr, stats) = (path.remote_addr(), path.stats());
     if tally.addr.as_ref() != Some(addr) {
-        *tally = Tally { addr: Some(addr.clone()), sent: stats.sent_packets, lost: stats.lost_packets, loss: 0 };
+        *tally =
+            Tally { addr: Some(addr.clone()), sent: stats.sent_packets, lost: stats.lost_packets, ..Tally::default() };
     }
     let sent = stats.sent_packets.saturating_sub(tally.sent);
     if sent >= ENOUGH {
@@ -287,7 +334,22 @@ fn signal(conn: &Connection, tally: &mut Tally) -> Option<Signal> {
         (tally.sent, tally.lost) = (stats.sent_packets, stats.lost_packets);
     }
     let delay = stats.rtt.as_millis() as u32;
+    road.relayed.store(!path.is_ip(), Relaxed);
+    road.weak.store(tally.is_weak(delay), Relaxed);
+    road.delay.store(tally.quickest.unwrap_or(delay), Relaxed);
     Some(Signal { way: way(addr), delay: delay / 10 * 10, strength: strength(delay, tally.loss) })
+}
+
+impl Tally {
+    fn is_weak(&mut self, delay: u32) -> bool {
+        let quickest = self.quickest.map_or(delay, |quickest| delay.min(quickest + 5));
+        self.quickest = Some(quickest);
+        self.weak_for = match self.loss >= LOSING || delay > quickest + LATE {
+            true => STAYS_WEAK,
+            false => self.weak_for.saturating_sub(1),
+        };
+        self.weak_for > 0
+    }
 }
 
 fn way(addr: &TransportAddr) -> Way {
@@ -341,6 +403,39 @@ mod tests {
             [(20, 0), (150, 0), (20, 7), (900, 0), (20, 40)].map(|(ms, loss)| strength(ms, loss)),
             [4, 3, 2, 1, 1]
         );
+    }
+
+    #[test]
+    fn a_line_is_weak_until_it_has_been_good_for_a_while() {
+        let mut tally = Tally::default();
+        assert!(!tally.is_weak(300));
+        assert!(!tally.is_weak(40));
+        assert!(tally.is_weak(300));
+        for _ in 1..STAYS_WEAK {
+            assert!(tally.is_weak(40));
+        }
+        assert!(!tally.is_weak(40));
+        tally.loss = LOSING;
+        assert!(tally.is_weak(40));
+    }
+
+    #[tokio::test]
+    async fn an_older_tincan_is_still_reached() {
+        let open = |alpns: Vec<Vec<u8>>| async {
+            let builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).alpns(alpns);
+            builder.bind_addr((Ipv4Addr::LOCALHOST, 0)).unwrap().bind().await.unwrap()
+        };
+        let caller = open(vec![ALPN.to_vec(), BEFORE.to_vec()]).await;
+        for (alpns, newer) in [(vec![BEFORE.to_vec()], false), (vec![ALPN.to_vec(), BEFORE.to_vec()], true)] {
+            let called = open(alpns).await;
+            let to = called.bound_sockets().into_iter().map(TransportAddr::Ip);
+            let to = EndpointAddr::from_parts(called.id(), to);
+            let both = ConnectOptions::new().with_additional_alpns(vec![BEFORE.to_vec()]);
+            let calling = async { caller.connect_with_opts(to, ALPN, both).await.unwrap().await.unwrap() };
+            let answering = async { called.accept().await.unwrap().await.unwrap() };
+            let (ours, theirs) = tokio::join!(calling, answering);
+            assert_eq!([Road::to(&ours).newer, Road::to(&theirs).newer], [newer; 2]);
+        }
     }
 
     #[test]

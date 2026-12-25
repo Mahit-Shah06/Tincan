@@ -7,7 +7,7 @@ use crate::{
     files::{self, End, Intake, Item, Mark, Taken},
     link::Link,
     newer,
-    node::{self, Heard, Net, Opened, Signal, Way, Welcome},
+    node::{self, Heard, Net, Opened, Road, Signal, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
     screen::{self, SCREEN, Share, Source, View, What},
@@ -30,14 +30,14 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
 use tokio::{
     sync::{mpsc, oneshot},
     task::{AbortHandle, JoinHandle},
-    time::{MissedTickBehavior, interval, timeout},
+    time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
 const MOST_OFFERS: usize = 32;
@@ -56,6 +56,7 @@ const GIVES_UP: Duration = Duration::from_secs(45);
 const GLANCE: Duration = Duration::from_secs(5);
 const ASLEEP: Duration = Duration::from_secs(30);
 const KEPT_WITHIN: Duration = Duration::from_secs(5);
+const WATCHING: Duration = Duration::from_millis(200);
 const LINGERS: Duration = Duration::from_secs(10);
 const GOODBYE: &[u8] = b"bye";
 
@@ -292,7 +293,7 @@ struct Peer {
     mine: bool,
     open: bool,
     quiet: bool,
-    relayed: Arc<AtomicBool>,
+    road: Arc<Road>,
     last: Cell<Instant>,
     wants_friend: bool,
     asked_friend: bool,
@@ -611,7 +612,7 @@ impl Hub {
     async fn close(mut self) {
         if let Some(place) = self.call.as_ref().map(|call| call.place) {
             self.end_call(place);
-            tokio::time::sleep(TICK).await;
+            sleep(TICK).await;
         }
         let mut keeping = Vec::new();
         for (_, mut job) in self.jobs.drain() {
@@ -1452,10 +1453,8 @@ impl Hub {
         let (out, outgoing) = mpsc::unbounded_channel();
         tokio::spawn(write_all(send, outgoing));
         tokio::spawn(read_all(conn.clone(), recv, self.news.clone()));
-        let (events, relayed) = (self.events.clone(), Arc::<AtomicBool>::default());
-        let tells = relayed.clone();
-        tokio::spawn(node::follow_path(conn.clone(), move |signal| {
-            tells.store(matches!(signal.way, Way::Relay(_)), Ordering::Relaxed);
+        let (events, road) = (self.events.clone(), Arc::new(Road::to(&conn)));
+        tokio::spawn(node::follow_path(conn.clone(), road.clone(), move |signal| {
             events.unbounded_send(Event::Signal(id, signal)).ok();
         }));
         let peer = Peer {
@@ -1466,7 +1465,7 @@ impl Hub {
             mine,
             open: false,
             quiet,
-            relayed,
+            road,
             last: Cell::new(Instant::now()),
             wants_friend: false,
             asked_friend: false,
@@ -1533,7 +1532,7 @@ impl Hub {
         let Some(peer) = self.peers.remove(&id) else { return };
         let (conn, out) = (peer.conn, peer.out);
         tokio::spawn(async move {
-            tokio::time::sleep(TICK).await;
+            sleep(TICK).await;
             conn.close(VarInt::from_u32(0), GOODBYE);
             drop(out);
         });
@@ -1800,6 +1799,12 @@ impl Hub {
             Message::Seen => {
                 if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
                     share.0.seen_by(id);
+                }
+            }
+            Message::Watch { picture, sound } => {
+                if let Some(peer) = self.peers.get(&id) {
+                    peer.road.looks.store(picture, Ordering::Relaxed);
+                    peer.road.hears.store(sound, Ordering::Relaxed);
                 }
             }
             Message::Left { group } => self.left(id, group),
@@ -2093,12 +2098,12 @@ impl Hub {
             self.problem(format!("The call has no sound: {error:#}"));
         }
         let with = with.iter().filter_map(|id| Some((*id, self.peers.get(id)?)));
-        let with = with.map(|(id, peer)| (id, peer.conn.clone(), peer.relayed.clone()));
+        let with = with.map(|(id, peer)| (id, peer.conn.clone(), peer.road.clone()));
         let with: Vec<_> = with.collect();
         if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
             share.0.show_to(&with);
         }
-        self.listeners.set(with.into_iter().map(|(_, conn, relayed)| (conn, relayed)).collect());
+        self.listeners.set(with.into_iter().map(|(_, conn, road)| (conn, road)).collect());
         let lost = matches!(place, Place::Peer(id) if self.dropped.contains_key(&id));
         self.tell(Event::Call { place, people, mine: ours == Some(place), lost });
     }
@@ -2160,8 +2165,23 @@ impl Hub {
             return;
         };
         let (view, out, events) = (View::default(), peer.out.clone(), self.events.clone());
-        let drawn = events.clone();
+        let (drawn, mixer) = (events.clone(), self.mixer.clone());
+        let (shown, answers) = (view.clone(), peer.road.newer.then(|| peer.out.clone()));
         self.tell(Event::Screen(id, Some(view.clone())));
+        let telling = async move {
+            let mut told = None;
+            loop {
+                let wanted @ (picture, sound) = (shown.wants_picture(), !shown.is_closed());
+                if told.replace(wanted) != Some(wanted) {
+                    mixer.leave_out(id, !sound);
+                    if let Some(out) = &answers {
+                        out.send(Message::Watch { picture, sound }).ok();
+                    }
+                }
+                sleep(WATCHING).await;
+            }
+        };
+        let mixer = self.mixer.clone();
         tokio::spawn(async move {
             let drew = move |fresh| {
                 out.send(Message::Seen).ok();
@@ -2169,9 +2189,13 @@ impl Hub {
                     drawn.unbounded_send(Event::Drawn(id)).ok();
                 }
             };
-            if let Err(error) = screen::watch(stream, view, drew).await {
-                log::info!("a screen went away: {error:#}");
+            tokio::select! {
+                watched = screen::watch(stream, view, drew) => if let Err(error) = watched {
+                    log::info!("a screen went away: {error:#}");
+                },
+                () = telling => {}
             }
+            mixer.leave_out(id, false);
             events.unbounded_send(Event::Screen(id, None)).ok();
         });
     }
@@ -2251,8 +2275,9 @@ impl Hub {
         job.halt(Flow::Going);
         job.done.store(from, Ordering::Relaxed);
         let (items, done, news, run) = (job.items.clone(), job.done.clone(), self.news.clone(), job.run);
+        let listeners = self.listeners.clone();
         let task = tokio::spawn(async move {
-            let sent = files::send(conn, key.id, items, from, done).await;
+            let sent = files::send(conn, key.id, items, from, done, || listeners.struggle()).await;
             news.send(News::Sent(key, run, sent)).await.ok();
         });
         job.task = Some(task.abort_handle());
