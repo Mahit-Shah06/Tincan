@@ -10,7 +10,7 @@ use crate::{
     node::{self, Heard, Net, Opened, Road, Signal, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
-    screen::{self, SCREEN, Share, Source, View, What},
+    screen::{self, SCREEN, Share, Source, Style, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Stamp, Talks, now},
     tape::{self, Recorder},
     voice::{self, Cue, Device, Kind, Listeners, Mixer, Sound},
@@ -193,6 +193,7 @@ pub enum Command {
     Preview(bool),
     Silent(bool),
     Smooth(bool),
+    Pace(u32),
     Update(String),
     Quit(oneshot::Sender<()>),
 }
@@ -1346,11 +1347,12 @@ impl Hub {
                 self.overhear();
             }
             Command::Smooth(smooth) => {
-                self.saved.smooth = smooth;
-                self.keep_and_tell();
-                if let Some((share, what)) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
-                    share.change(*what, self.is_smooth(*what));
-                }
+                (self.saved.smooth, self.saved.pace) = (smooth, None);
+                self.restyle();
+            }
+            Command::Pace(pace) => {
+                self.saved.pace = Some(pace);
+                self.restyle();
             }
             Command::Update(version) => self.update(version),
             Command::Quit(_) => {}
@@ -2108,34 +2110,41 @@ impl Hub {
         self.tell(Event::Call { place, people, mine: ours == Some(place), lost });
     }
 
-    fn is_smooth(&self, what: What) -> bool {
-        self.saved.smooth || matches!(what, What::Game(_))
+    fn style(&self, what: What) -> Style {
+        Style::new(self.saved.smooth || matches!(what, What::Game(_)), self.saved.pace)
+    }
+
+    fn restyle(&mut self) {
+        self.keep_and_tell();
+        if let Some((share, what)) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
+            share.change(*what, self.style(*what));
+        }
     }
 
     fn share(&mut self, what: Option<What>) {
-        let smooth = what.is_some_and(|what| self.is_smooth(what));
+        let what = what.map(|what| (what, self.style(what)));
         let (me, mut own) = (self.me(), None);
         let Some(call) = &mut self.call else { return };
         let place = call.place;
         match (what, &mut call.share) {
             (None, None) => return,
             (None, share) => *share = None,
-            (Some(what), Some((share, now))) => {
-                share.change(what, smooth);
+            (Some((what, style)), Some((share, now))) => {
+                share.change(what, style);
                 *now = what;
             }
-            (Some(what), share) => {
+            (Some((what, style)), share) => {
                 let (view, news, events) = (View::default(), self.news.clone(), self.events.clone());
                 let drew = move || drop(events.unbounded_send(Event::Drawn(me)));
                 let ended = move |ended| drop(news.blocking_send(News::ShareEnded(ended)));
-                match Share::start(what, smooth, view.clone(), drew, ended) {
+                match Share::start(what, style, view.clone(), drew, ended) {
                     Ok(started) => (*share, own) = (Some((started, what)), Some(view)),
                     Err(error) => return self.problem(format!("Your screen is not shared. {error:#}")),
                 }
             }
         }
         self.overhear();
-        self.tell(Event::Sharing(what));
+        self.tell(Event::Sharing(what.map(|(what, _)| what)));
         if let Some(view) = own {
             self.tell(Event::Screen(me, Some(view)));
         }

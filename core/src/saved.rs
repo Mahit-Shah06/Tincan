@@ -71,6 +71,7 @@ pub enum Mood {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Written")]
 pub struct Shortcut {
     pub key: u16,
     pub shift: bool,
@@ -78,13 +79,29 @@ pub struct Shortcut {
     pub alt: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Key(u16),
+    Whole { key: u16, shift: bool, control: bool, alt: bool },
+}
+
+impl From<Written> for Shortcut {
+    fn from(written: Written) -> Self {
+        match written {
+            Written::Key(key) => Self { key, shift: false, control: false, alt: false },
+            Written::Whole { key, shift, control, alt } => Self { key, shift, control, alt },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Play {
     pub push: bool,
     pub talk: Option<u16>,
-    pub mute: Option<u16>,
-    pub deafen: Option<u16>,
+    pub mute: Option<Shortcut>,
+    pub deafen: Option<Shortcut>,
     pub bare: bool,
     pub closes: bool,
     pub told: bool,
@@ -172,6 +189,7 @@ pub struct Saved {
     pub silent: bool,
     pub hushed: bool,
     pub smooth: bool,
+    pub pace: Option<u32>,
     pub unpublished: bool,
     pub phones: HashSet<EndpointId>,
     pub mood: Mood,
@@ -260,4 +278,18 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     file.sync_all()?;
     drop(file);
     Ok(fs::rename(fresh, path)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_from_before_shortcuts_are_still_read() {
+        let play: Play = serde_json::from_str(r#"{"mute": 77, "talk": 6}"#).unwrap();
+        let mute = Shortcut { key: 77, shift: false, control: false, alt: false };
+        assert_eq!((play.mute, play.talk, play.deafen), (Some(mute), Some(6), None));
+        let play = Play { deafen: Some(Shortcut { control: true, ..mute }), ..play };
+        assert_eq!(serde_json::from_str::<Play>(&serde_json::to_string(&play).unwrap()).unwrap(), play);
+    }
 }

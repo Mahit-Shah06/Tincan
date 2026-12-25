@@ -29,15 +29,30 @@ pub fn bind_keys(cx: &mut App) {
 
 pub enum Sheet {
     Account(LogIn),
-    Settings { name: Entity<TextField>, line: Entity<TextField> },
+    Settings {
+        name: Entity<TextField>,
+        line: Entity<TextField>,
+    },
     Share(Option<Vec<Preview>>),
-    Sound { microphones: Vec<Device>, speakers: Vec<Device>, testing: bool },
+    Sound {
+        microphones: Vec<Device>,
+        speakers: Vec<Device>,
+        testing: bool,
+    },
+    #[cfg(windows)]
+    Shortcuts,
     Check(EndpointId, Safety),
     Details(Place),
     Send(Vec<PathBuf>),
     Found(Finding),
-    Lists { name: Entity<TextField>, _submit: Subscription },
-    Gather { name: Entity<TextField>, picked: HashSet<EndpointId> },
+    Lists {
+        name: Entity<TextField>,
+        _submit: Subscription,
+    },
+    Gather {
+        name: Entity<TextField>,
+        picked: HashSet<EndpointId>,
+    },
     Add(u64),
     Mood,
     Nick(EndpointId, Entity<TextField>),
@@ -243,6 +258,8 @@ impl Root {
             Sheet::Sound { microphones, speakers, testing } => {
                 ("Sound", self.sound(microphones, speakers, *testing, cx))
             }
+            #[cfg(windows)]
+            Sheet::Shortcuts => ("Shortcuts", self.shortcuts(cx)),
             Sheet::Details(place) => {
                 (if matches!(place, Place::Peer(_)) { "Person" } else { "Group" }, self.details(*place, cx))
             }
@@ -395,7 +412,14 @@ impl Root {
         };
         let styles = div().flex().flex_none().gap(px(6.));
         let styles = styles.child(style("sharp", "Sharp", false)).child(style("smooth", "Smooth", true));
-        let text = if smooth { "60 pictures a second, for films and games." } else { "Every letter clear, for work." };
+        let text = if smooth { "Moves well, for films and games." } else { "Every letter clear, for work." };
+        let pace = self.people.saved.pace.unwrap_or(if smooth { 60 } else { 30 });
+        let paces = [15, 30, 60].map(|to| {
+            chip(("pace", to as usize), to.to_string(), pace == to, cx)
+                .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Pace(to))))
+        });
+        let paces = div().flex().flex_none().gap(px(6.)).children(paces);
+        let paced = "Fewer need less of your line and your computer. A weak line lowers them by itself.";
         let silent = self.people.saved.silent;
         let sound = CAN_OVERHEAR.then(|| {
             let sound = switch("with-sound", "Share the sound", !silent, cx)
@@ -407,6 +431,7 @@ impl Root {
             .flex_col()
             .gap(px(20.))
             .child(row(about("Picture", text, cx), styles))
+            .child(row(about("Frames a second", paced, cx), paces))
             .children(sound)
             .child(acts().children(choices))
     }
@@ -458,16 +483,17 @@ impl Root {
             .child(row(about("Quieten noise", "Fans, keys and streets are left out of your voice.", cx), noise))
             .child(row(about("Sounds for messages", heard, cx), sounds))
             .children(test)
-            .children(self.while_playing(cx))
     }
 
     #[cfg(windows)]
-    fn while_playing(&self, cx: &mut Context<Self>) -> Option<Div> {
-        Some(self.play(cx))
+    fn choose_shortcuts(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let choose = button("open-shortcuts", "Set up", Tone::Quiet, cx)
+            .on_click(cx.listener(|root, _, _, cx| root.show_sheet(Sheet::Shortcuts, cx)));
+        Some(row(about("Shortcuts", "Keys to talk, mute and chat from any window or game.", cx), choose))
     }
 
     #[cfg(not(windows))]
-    fn while_playing(&self, _: &mut Context<Self>) -> Option<Div> {
+    fn choose_shortcuts(&self, _: &mut Context<Self>) -> Option<Div> {
         None
     }
 
@@ -704,18 +730,8 @@ impl Root {
             .gap(px(24.))
             .child(me)
             .child(account)
-            .child(row(
-                about(
-                    "Sound",
-                    if cfg!(windows) {
-                        "Microphone, speaker, noise, and keys for games."
-                    } else {
-                        "Microphone, speaker and noise."
-                    },
-                    cx,
-                ),
-                sound,
-            ))
+            .child(row(about("Sound", "Microphone, speaker and noise.", cx), sound))
+            .children(self.choose_shortcuts(cx))
             .child(row(
                 about("Friend lists", "Who belongs together, and whose files are saved by themselves.", cx),
                 lists,

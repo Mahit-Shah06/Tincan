@@ -244,6 +244,8 @@ pub enum Cue {
     Received,
     Joined,
     Left,
+    On,
+    Off,
 }
 
 impl Cue {
@@ -253,6 +255,8 @@ impl Cue {
             Self::Received => &[(0., 528., 0.24), (0.06, 1056., 0.2)],
             Self::Joined => &[(0., 528., 0.2), (0.1, 704., 0.2)],
             Self::Left => &[(0., 704., 0.2), (0.1, 528., 0.2)],
+            Self::On => &[(0., 880., 0.2)],
+            Self::Off => &[(0., 440., 0.24)],
         }
     }
 
@@ -828,7 +832,7 @@ mod tests {
     #[test]
     fn a_cue_is_heard_and_ends() {
         let loudest = |mixer: &Mixer| mixer.mix()[0].iter().fold(0_f32, |most, sample| most.max(sample.abs()));
-        for cue in [Cue::Sent, Cue::Received, Cue::Joined, Cue::Left] {
+        for cue in [Cue::Sent, Cue::Received, Cue::Joined, Cue::Left, Cue::On, Cue::Off] {
             let mixer = Mixer::default();
             mixer.ring(cue);
             let blocks: Vec<_> = (0..CUE_LASTS / BLOCK).map(|_| loudest(&mixer)).collect();
