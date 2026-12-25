@@ -561,12 +561,12 @@ impl Root {
             .children(test)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn while_closed(&self, cx: &mut Context<Self>) -> Option<Div> {
         Some(self.staying(cx))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn while_closed(&self, _: &mut Context<Self>) -> Option<Div> {
         None
     }

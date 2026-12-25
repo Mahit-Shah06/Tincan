@@ -19,6 +19,7 @@ const SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const FOLDER: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings";
 const PATIENCE: Duration = Duration::from_millis(500);
 const LONGEST_WORD: u64 = 16;
+const OPEN: &str = "open";
 const SHIFTED: [&str; 11] = ["<", ">", "?", ":", "\"", "{", "}", "|", "~", "_", "+"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,10 +55,11 @@ pub struct Keys {
     trouble: Option<String>,
 }
 
-pub fn pressed_elsewhere(home: &Path) -> bool {
-    let Some(word) = std::env::args().nth(1).filter(|word| Does::named(word).is_some()) else { return false };
-    let told = door(home).and_then(|door| Ok(UnixStream::connect(door)?.write_all(word.as_bytes())?));
-    if let Err(error) = told {
+pub fn is_told_elsewhere(home: &Path) -> bool {
+    let word = std::env::args().nth(1).filter(|word| Does::named(word).is_some());
+    let tell = |word: &str| door(home).and_then(|door| Ok(UnixStream::connect(door)?.write_all(word.as_bytes())?));
+    let Some(word) = word else { return tell(OPEN).is_ok() };
+    if let Err(error) = tell(&word) {
         log::warn!("Tincan does not run: {error:#}");
     }
     true
@@ -70,7 +72,7 @@ fn door(home: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(folder).join(format!("tincan-{:x}", name.finish())))
 }
 
-fn listen(home: &Path) -> Result<mpsc::UnboundedReceiver<Does>> {
+fn listen(home: &Path) -> Result<mpsc::UnboundedReceiver<Option<Does>>> {
     let door = door(home)?;
     ensure!(UnixStream::connect(&door).is_err(), "another Tincan listens already");
     fs::remove_file(&door).ok();
@@ -81,9 +83,8 @@ fn listen(home: &Path) -> Result<mpsc::UnboundedReceiver<Does>> {
             let mut word = String::new();
             stream.set_read_timeout(Some(PATIENCE)).ok();
             stream.take(LONGEST_WORD).read_to_string(&mut word).ok();
-            if let Some(does) = Does::named(&word)
-                && told.unbounded_send(does).is_err()
-            {
+            let does = Does::named(&word);
+            if (does.is_some() || word == OPEN) && told.unbounded_send(does).is_err() {
                 return;
             }
         }
@@ -228,14 +229,19 @@ fn shown(keys: &str) -> String {
 }
 
 impl Root {
-    pub fn hear_keys(home: &Path, cx: &mut Context<Self>) {
+    pub fn hear_keys(home: &Path, window: &Window, cx: &mut Context<Self>) {
         let mut hears = match listen(home) {
             Ok(hears) => hears,
             Err(error) => return log::warn!("shortcuts do not work: {error:#}"),
         };
+        let window = window.window_handle();
         cx.spawn(async move |this, cx| {
             while let Some(does) = hears.next().await {
-                if this.update(cx, |root, cx| root.press(does, cx)).is_err() {
+                let heard = match does {
+                    Some(does) => this.update(cx, |root, cx| root.press(does, cx)),
+                    None => window.update(cx, |_, window, _| window.activate_window()),
+                };
+                if heard.is_err() {
                     return;
                 }
             }

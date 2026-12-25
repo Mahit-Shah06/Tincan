@@ -13,6 +13,8 @@ mod input;
 mod keys;
 mod linen;
 mod links;
+#[cfg(target_os = "linux")]
+mod login;
 mod offline;
 #[cfg(windows)]
 mod over;
@@ -61,7 +63,7 @@ pub fn run() -> anyhow::Result<()> {
         }
     };
     #[cfg(target_os = "linux")]
-    if keys::pressed_elsewhere(&home) {
+    if keys::is_told_elsewhere(&home) {
         return Ok(());
     }
     #[cfg(windows)]
@@ -138,6 +140,10 @@ fn start(
     };
     cx.open_window(options, |window, cx| {
         cx.new(|cx| {
+            #[cfg(target_os = "linux")]
+            if login::starts_hidden() {
+                window.on_next_frame(|window, _| window.minimize_window());
+            }
             app::Root::new(
                 home,
                 handle,

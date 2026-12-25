@@ -126,12 +126,13 @@ curl -fsSL https://raw.githubusercontent.com/SpreadSheets600/Tincan/main/packagi
 
 It installs the libraries Tincan needs if some are missing, gets the newest version, checks that it is ours, and puts
 Tincan among your apps. It works with `apt`, `dnf`, `pacman` and `zypper`, on Ubuntu 24.04, Debian 13, Fedora 40 or newer.
-Only the libraries need your password. Run it again at any time to get the newest version.
+Only the libraries need your password. Run it again at any time to get the newest version. In the settings, Tincan can
+start with the computer.
 
 To remove it, and keep your chats and friends:
 
 ```sh
-rm -r ~/.local/lib/tincan ~/.local/bin/tincan ~/.local/share/applications/tincan.desktop ~/.local/share/icons/hicolor/scalable/apps/tincan.svg
+rm -rf ~/.local/lib/tincan ~/.local/bin/tincan ~/.local/share/applications/tincan.desktop ~/.local/share/icons/hicolor/scalable/apps/tincan.svg ~/.config/autostart/tincan.desktop
 ```
 
 What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/releases).

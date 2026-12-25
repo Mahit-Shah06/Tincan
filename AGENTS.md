@@ -59,7 +59,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/cord.rs` | The thread to someone in a conversation |
 | `app/src/reel.rs`, `gaze.rs` | Pictures that move, and looking at one up close |
 | `app/src/pc.rs`, `small.rs`, `over.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game, and the chat over it |
-| `app/src/keys.rs` | What only Linux does: keys that work from any window |
+| `app/src/keys.rs`, `login.rs` | What only Linux does: keys that work from any window, opening the one that runs, and starting with the computer |
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare, together with the website |
 | `site/index.html`, `landing.ts` | The front page of the website |

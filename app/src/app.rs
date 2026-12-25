@@ -169,7 +169,7 @@ impl Root {
             });
         }
         #[cfg(target_os = "linux")]
-        Self::hear_keys(&home, cx);
+        Self::hear_keys(&home, window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
