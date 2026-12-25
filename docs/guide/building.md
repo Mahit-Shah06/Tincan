@@ -28,6 +28,8 @@ The whole thing: The app is opened, and used.
 
 The last one is the most useful. [`screenshots.sh`](../../tests/screenshots.sh) opens the real app with real peers. A machine voice speaks into a pretend microphone. At the other end, the loudspeaker is recorded and has to be loud enough. A screen is shared, and at least 30 pictures of it have to arrive within a few seconds. At the end there are screenshots of everything, for a person to look at.
 
+![A machine speaks into a pretend microphone. One Tincan calls another. Its pretend loudspeaker is recorded, and the recording has to be loud enough.](drawings/ear.excalidraw.svg)
+
 ## Finding your way
 
 [`AGENTS.md`](../../AGENTS.md) says which file does what. Good places to begin:
@@ -41,6 +43,8 @@ There are no comments in the code. Names have to say what a thing does, and each
 ## This guide and this site
 
 The chapters are Markdown in [`docs/guide`](../../docs/guide), so they can be read on GitHub as well. A small script in [`site`](../../site) turns them into pages, and stops if a link leads nowhere.
+
+The drawings in [`drawings`](drawings) are made with [Excalidraw](https://excalidraw.com). Each is a picture that also holds its own drawing. Open one there, change it, and export it as SVG with **Embed scene** on, over the old one. Keep to the colors it has, because the page swaps those for others in the dark.
 
 ```
 cd server

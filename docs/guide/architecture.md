@@ -11,6 +11,10 @@ The code is split into two crates, and the line between them is strict.
 
 They speak through two lists. The window sends a **command**, such as "say this to Chidi". The hub sends an **event**, such as "this was said". That is the whole border, and it is why the tests can run a complete Tincan without any window.
 
+![The window sends commands to the hub, and the hub sends events back. Between them runs the border of the two crates, app and core. Below the hub are five workers: network, server, disk, sound and screens.](drawings/parts.excalidraw.svg)
+
+Here is one message on its way through them.
+
 ```thread
 Window, Hub, Network
 Window -> Hub: `Command::Say(Chidi, "Hello")`

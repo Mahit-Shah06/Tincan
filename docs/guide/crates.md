@@ -38,6 +38,8 @@ A task in **tokio** is a function that can pause. When it has to wait for a pack
 
 **serde** knows the types and no format. **postcard** and **serde_json** know a format and no types. Both meet in the middle, so one definition of a letter is enough for line and disk.
 
+![A letter, a friend and a setting go into serde, and come out either as postcard for the line or as JSON for the disk. The types know no format, and the formats know no types.](drawings/serde.excalidraw.svg)
+
 ## Secrets
 
 | Crate | What it does |

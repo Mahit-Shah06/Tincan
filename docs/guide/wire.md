@@ -6,6 +6,8 @@ Two Tincans speak a small language with 24 kinds of message. Each is a few bytes
 
 One connection carries three things that need different care.
 
+![One sealed connection with three lanes: a long stream with messages in order, one stream each for a film and a screen, and numbered voice packets of which the seventh is lost.](drawings/cable.excalidraw.svg)
+
 | Kind | Used for | If a packet is lost |
 | --- | --- | --- |
 | One long stream | Messages, and arranging everything else | It is sent again, and order is kept |

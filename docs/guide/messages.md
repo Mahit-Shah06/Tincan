@@ -44,6 +44,10 @@ A group has no owner and no home. It is a number, a name and a list of members, 
 
 Suppose Ben writes while you are asleep, and then goes to sleep too. How do you ever get it? From Chidi, who was there.
 
+![In the evening Ben sends Chidi a letter with a seal and goes to sleep. In the morning you ask Chidi what you missed, and get the same letter with the same seal.](drawings/gossip.excalidraw.svg)
+
+In the words of the two programs:
+
 ```thread
 You, Chidi, Ben
 Ben -> Chidi: A letter to the group, sealed by Ben

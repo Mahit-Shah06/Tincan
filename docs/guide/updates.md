@@ -8,6 +8,8 @@ Releases of Tincan are on GitHub. Suppose somebody steals the password to that a
 
 So where the file comes from proves nothing. The proof has to travel with it.
 
+![Whoever makes Tincan has the secret key, and puts the file and its seal on GitHub. Your Tincan gets both, and checks them with the public key. A thief with the GitHub password can swap the file, but cannot make a seal that fits it.](drawings/seal.excalidraw.svg)
+
 ## The seal
 
 Each release has a small text file, `tincan.seal`.

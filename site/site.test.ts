@@ -24,3 +24,13 @@ test("a drawing keeps text as text and refuses a stranger", () => {
   expect(blocks("```thread\nYou, Chidi\nYou -> Chidi: <b> `Offer`\n```")).toContain("&lt;b&gt; <code>Offer</code>")
   expect(() => blocks("```thread\nYou, Chidi\nBen: Hi\n```")).toThrow("Ben")
 })
+
+test("every drawing can be opened again and has a color for the dark", async () => {
+  const folder = `${import.meta.dir}/../docs/guide/drawings`
+  const style = await Bun.file(`${import.meta.dir}/style.css`).text()
+  for (const name of new Bun.Glob("*.svg").scanSync(folder)) {
+    const svg = await Bun.file(`${folder}/${name}`).text()
+    expect(svg, name).toContain("payload-type:application/vnd.excalidraw+json")
+    for (const [paint] of svg.matchAll(/(fill|stroke)="#\w+"/g)) expect(style, name).toContain(`.drawing [${paint}]`)
+  }
+})

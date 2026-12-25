@@ -45,6 +45,8 @@ The thread between you and a friend is not a film. [`cord.rs`](../../app/src/cor
 
 A string swings in simple shapes: one arch, two halves, three thirds. Those are its **modes**, the same ones that make the notes of a guitar. Tincan adds up the first five. Each is a little spring with its own speed, and the higher ones calm down sooner. If you pull the thread, each spring gets a push according to where you held it.
 
+![A string that swings as one arch, as two halves and as three thirds. Added together they make the shape of the thread.](drawings/modes.excalidraw.svg)
+
 It also tells you things. A message is a pulse that runs along it. A file is a button on its way, at the place that matches the progress. During a call the thread hums with the voices. If the line breaks, it hangs down in two pieces. And if you told your system that you want less movement, it keeps still.
 
 ## The same on a phone

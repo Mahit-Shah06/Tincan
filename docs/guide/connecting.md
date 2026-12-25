@@ -12,6 +12,10 @@ That protects you. It also means that two people who both sit behind routers are
 
 The way out is called **hole punching**. If both send a packet to each other at about the same time, each router notes that its own computer was the one who asked. Each then takes the other's packet for an answer, and lets it in.
 
+![Two houses, each with a router in its wall, and a relay above. First both computers ask the relay where the other is. Then both knock at the same moment. Then a straight line runs between the routers.](drawings/knock.excalidraw.svg)
+
+The same again, packet by packet:
+
 ```thread
 You, Relay, Chidi
 You -> Relay: I am here. Which address do you see me at?
@@ -26,6 +30,8 @@ You -> Chidi: From here on, straight
 The relay is needed for the introduction only. Relays are run by n0, who make the library [iroh](https://github.com/n0-computer/iroh) that does all of this for Tincan. They see two addresses and sealed packets.
 
 ## Three ways to arrive
+
+![Two tins in one house with a thread between them. Two tins in two houses with a thread between the houses. Two tins in two houses whose thread goes up to a relay and down again.](drawings/ways.excalidraw.svg)
 
 1. **On the same network.** Tincan calls out "I am here" on the local network with a method called mDNS, the one that printers use. Two that hear each other connect at once, without the internet.
 2. **Straight, through two routers.** The knocking above.
