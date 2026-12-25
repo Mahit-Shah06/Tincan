@@ -39,6 +39,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/screen.rs` | Recording, encoding and watching a screen |
 | `core/src/graphics.rs` | Recording and encoding on the graphics card, on Windows |
 | `core/src/graphics/watch.rs` | Watching a screen on the graphics card, on Windows |
+| `core/src/vaapi.rs` | Encoding on the graphics card, on Linux |
 | `core/src/newer.rs` | Whether GitHub has a newer version, getting it, checking its seal and putting it in place |
 | `core/src/saved.rs` | Name, key, friends, groups and settings on disk |
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |

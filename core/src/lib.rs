@@ -13,6 +13,8 @@ mod saved;
 mod screen;
 mod talks;
 mod tape;
+#[cfg(target_os = "linux")]
+mod vaapi;
 mod voice;
 mod wire;
 
