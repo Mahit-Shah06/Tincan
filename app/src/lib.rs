@@ -27,6 +27,7 @@ mod side;
 #[cfg(windows)]
 mod small;
 mod stitch;
+mod swipe;
 mod talk;
 mod theme;
 mod ui;
