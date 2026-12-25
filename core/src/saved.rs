@@ -184,6 +184,7 @@ pub struct Saved {
     pub asks: HashSet<EndpointId>,
     pub gone: Vec<Gone>,
     pub cleared: HashMap<u64, u64>,
+    pub named: HashMap<u64, u64>,
     pub choice: Choice,
     pub volumes: HashMap<EndpointId, f32>,
     pub silent: bool,

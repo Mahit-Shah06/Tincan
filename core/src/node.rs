@@ -1,7 +1,7 @@
 use crate::{
     desk::Note,
     saved::Saved,
-    wire::{self, ALPN, BEFORE, Message},
+    wire::{self, ALPN, BEFORE, Message, OLDEST},
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use futures::StreamExt;
@@ -57,6 +57,7 @@ pub struct Signal {
 #[derive(Debug)]
 pub struct Road {
     pub newer: bool,
+    pub renames: bool,
     pub relayed: AtomicBool,
     pub weak: AtomicBool,
     pub crowded: AtomicBool,
@@ -65,10 +66,15 @@ pub struct Road {
     pub delay: AtomicU32,
 }
 
+fn alpns() -> Vec<Vec<u8>> {
+    [ALPN].into_iter().chain(BEFORE).map(<[u8]>::to_vec).collect()
+}
+
 impl Road {
     pub fn new(newer: bool) -> Self {
         Self {
             newer,
+            renames: newer,
             relayed: AtomicBool::default(),
             weak: AtomicBool::default(),
             crowded: AtomicBool::default(),
@@ -79,7 +85,7 @@ impl Road {
     }
 
     pub fn to(conn: &Connection) -> Self {
-        Self::new(conn.alpn() == ALPN)
+        Self { renames: conn.alpn() == ALPN, ..Self::new(conn.alpn() != OLDEST) }
     }
 
     pub fn struggles(&self) -> bool {
@@ -153,7 +159,7 @@ impl Net {
         let relays = if saved.online { RelayMode::Default } else { RelayMode::Disabled };
         let builder = || {
             let builder = Endpoint::builder(presets::Minimal).relay_mode(relays.clone());
-            builder.secret_key(key.clone()).alpns(vec![ALPN.to_vec(), BEFORE.to_vec()]).transport_config(transport())
+            builder.secret_key(key.clone()).alpns(alpns()).transport_config(transport())
         };
         let same = |builder: Builder| -> Result<Builder> {
             let optional = BindOpts::default().set_is_required(false);
@@ -271,8 +277,8 @@ pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String, quie
     let relays = RelayMode::Default.relay_map();
     addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(url) if !relays.contains(url)));
     let calling = async {
-        let both = ConnectOptions::new().with_additional_alpns(vec![BEFORE.to_vec()]);
-        let conn = endpoint.connect_with_opts(addr, ALPN, both).await?.await;
+        let older = ConnectOptions::new().with_additional_alpns(alpns().split_off(1));
+        let conn = endpoint.connect_with_opts(addr, ALPN, older).await?.await;
         let conn = conn.map_err(|error| match format!("{error:#}") {
             why if why.contains(NOTHING_IN_COMMON) => {
                 anyhow!("One of the two Tincans is too old for the other. Install the newest version on both.")
@@ -425,16 +431,18 @@ mod tests {
             let builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).alpns(alpns);
             builder.bind_addr((Ipv4Addr::LOCALHOST, 0)).unwrap().bind().await.unwrap()
         };
-        let caller = open(vec![ALPN.to_vec(), BEFORE.to_vec()]).await;
-        for (alpns, newer) in [(vec![BEFORE.to_vec()], false), (vec![ALPN.to_vec(), BEFORE.to_vec()], true)] {
-            let called = open(alpns).await;
+        let caller = open(alpns()).await;
+        for (skipped, newer, renames) in [(2, false, false), (1, true, false), (0, true, true)] {
+            let called = open(alpns().split_off(skipped)).await;
             let to = called.bound_sockets().into_iter().map(TransportAddr::Ip);
             let to = EndpointAddr::from_parts(called.id(), to);
-            let both = ConnectOptions::new().with_additional_alpns(vec![BEFORE.to_vec()]);
-            let calling = async { caller.connect_with_opts(to, ALPN, both).await.unwrap().await.unwrap() };
+            let older = ConnectOptions::new().with_additional_alpns(alpns().split_off(1));
+            let calling = async { caller.connect_with_opts(to, ALPN, older).await.unwrap().await.unwrap() };
             let answering = async { called.accept().await.unwrap().await.unwrap() };
             let (ours, theirs) = tokio::join!(calling, answering);
-            assert_eq!([Road::to(&ours).newer, Road::to(&theirs).newer], [newer; 2]);
+            for road in [Road::to(&ours), Road::to(&theirs)] {
+                assert_eq!((road.newer, road.renames), (newer, renames));
+            }
         }
     }
 

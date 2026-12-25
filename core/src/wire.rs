@@ -9,8 +9,9 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const ALPN: &[u8] = b"tincan/4";
-pub const BEFORE: &[u8] = b"tincan/3";
+pub const ALPN: &[u8] = b"tincan/5";
+pub const BEFORE: [&[u8]; 2] = [b"tincan/4", OLDEST];
+pub const OLDEST: &[u8] = b"tincan/3";
 pub const LONGEST: usize = 256 * 1024;
 pub const LONGEST_NAME: usize = 40;
 pub const LONGEST_TEXT: usize = 32 * 1024;
@@ -49,6 +50,7 @@ pub enum Message {
     Typing { room: Room },
     Mood(Mood),
     Watch { picture: bool, sound: bool },
+    Named { group: u64, name: String, at: u64 },
 }
 
 pub fn turns_text(c: char) -> bool {
