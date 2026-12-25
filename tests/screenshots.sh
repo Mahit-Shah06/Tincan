@@ -176,6 +176,23 @@ shoot 08-not-connected
 click 724 160
 sleep 2
 shoot 08-connected
+click 1144 747
+sleep 3
+shoot 08-recording
+click 1144 747
+click 640 747
+act type --delay 15 "The songs from Sunday are here:"
+act key shift+Return
+act type --delay 15 "https://example.org/harvest/songs"
+shoot 08-two-lines
+act key Return
+sleep 1
+shoot 08-voice-and-link
+act key ctrl+f
+act type --delay 15 "film"
+sleep 1
+shoot 08-search
+act key Escape
 click 1070 68
 sleep 0.2
 shoot 08-calling
