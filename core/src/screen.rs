@@ -846,6 +846,11 @@ impl<'a> Recording<'a> {
             return Ok(());
         }
         if self.film.adapt(now, all.strain, all.relayed) {
+            let Rung { widest, bitrate, pace } = self.film.rung();
+            let affords = all.strain.map(|strain| strain.affords);
+            log::info!(
+                "the screen goes at {widest} wide, {bitrate} bit/s, {pace} a second; the line affords {affords:?}"
+            );
             self.studio.tune(self.film.style.smooth, self.film.rung())?;
         }
         if !self.fit_small(now, split, &few) {
