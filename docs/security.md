@@ -75,7 +75,7 @@ A **link** holds the key itself, so it needs no such check when it reached you s
 - Except for your own devices, nobody gets a message, a file or a call to you before you press **Let in**. At most eight can wait at once.
 - Through a relay, a device you do not know is dropped before it gets any reply. Without that, knowing your key would be
   enough to learn your IP address.
-- The server takes 60 requests a minute from one person, passes on 60 a minute to one person, and takes 30 connections a
+- The server takes 200 requests a minute from one device, passes on 60 a minute to one person, and takes 30 connections a
   minute from one address. A request needs a signature made in the last minute for this server only.
 - Asking for a username says the same whether its owner is online or not.
 

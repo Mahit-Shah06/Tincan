@@ -13,7 +13,7 @@ use crate::{
     screen::{self, SCREEN, Share, Source, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Stamp, Talks, now},
     tape::{self, Recorder},
-    voice::{self, Device, Kind, Listeners, Mixer, Sound},
+    voice::{self, Cue, Device, Kind, Listeners, Mixer, Sound},
     wire::{self, FILES, LONGEST_NAME, Message, Room},
 };
 use anyhow::{Context, Result, ensure};
@@ -56,6 +56,7 @@ const GIVES_UP: Duration = Duration::from_secs(45);
 const GLANCE: Duration = Duration::from_secs(5);
 const ASLEEP: Duration = Duration::from_secs(30);
 const KEPT_WITHIN: Duration = Duration::from_secs(5);
+const LINGERS: Duration = Duration::from_secs(10);
 const GOODBYE: &[u8] = b"bye";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -177,6 +178,8 @@ pub enum Command {
     Hold(bool),
     Play(Play),
     Fold(bool),
+    Chime(Cue),
+    Hush(bool),
     Volume(EndpointId, Kind, f32),
     Devices,
     Sound(Choice),
@@ -186,6 +189,7 @@ pub enum Command {
     Listen(Option<TransferKey>),
     Sources,
     Share(Option<What>),
+    Preview(bool),
     Silent(bool),
     Smooth(bool),
     Quit(oneshot::Sender<()>),
@@ -401,6 +405,7 @@ struct Hub {
     test: Option<Sound>,
     recorder: Option<Recorder>,
     listening: Option<(TransferKey, Option<Sound>)>,
+    ringer: Option<(Sound, Instant)>,
     mixer: Arc<Mixer>,
     listeners: Arc<Listeners>,
     disk: Disk,
@@ -463,6 +468,7 @@ async fn run(
         test: None,
         recorder: None,
         listening: None,
+        ringer: None,
         mixer: Arc::default(),
         listeners: Arc::default(),
         disk,
@@ -1264,6 +1270,11 @@ impl Hub {
                 self.saved.folded = folded;
                 self.keep_and_tell();
             }
+            Command::Chime(cue) => self.chime(cue),
+            Command::Hush(hushed) => {
+                self.saved.hushed = hushed;
+                self.keep_and_tell();
+            }
             Command::Volume(id, kind, volume) => {
                 self.mixer.set_volume(id, kind, volume);
                 if kind == Kind::Voice {
@@ -1282,6 +1293,7 @@ impl Hub {
                 for sound in self.call.iter().map(|call| &call.sound).chain(&self.test) {
                     sound.choose(choice.clone());
                 }
+                self.ringer = None;
                 self.saved.choice = choice;
                 self.keep_and_tell();
             }
@@ -1300,6 +1312,11 @@ impl Hub {
                 tokio::task::spawn_blocking(move || events.unbounded_send(Event::Sources(screen::sources())).ok());
             }
             Command::Share(what) => self.share(what),
+            Command::Preview(on) => {
+                if let Some((share, _)) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
+                    share.mirror(on);
+                }
+            }
             Command::Silent(silent) => {
                 self.saved.silent = silent;
                 self.keep_and_tell();
@@ -1930,7 +1947,27 @@ impl Hub {
         }
     }
 
+    fn chime(&mut self, cue: Cue) {
+        if self.saved.hushed || self.recorder.is_some() || self.test.is_some() {
+            return;
+        }
+        self.mixer.ring(cue);
+        if self.call.is_some() || self.listening.is_some() {
+            return;
+        }
+        if let Some((_, last)) = &mut self.ringer {
+            *last = Instant::now();
+            return;
+        }
+        let silent = |trouble: String| log::info!("no sound for a message: {trouble}");
+        match Sound::open(Some(self.mixer.clone()), None, self.saved.choice.clone(), silent) {
+            Ok(sound) => self.ringer = Some((sound, Instant::now())),
+            Err(error) => log::info!("no sound for a message: {error:#}"),
+        }
+    }
+
     fn hush(&mut self) {
+        self.ringer = None;
         self.mixer.silence();
         if self.listening.take().is_some() {
             self.tell(Event::Listening(None));
@@ -1938,10 +1975,15 @@ impl Hub {
     }
 
     fn is_loud(&self) -> bool {
-        self.call.is_some() || self.test.is_some() || self.recorder.is_some() || self.listening.is_some()
+        self.call.is_some()
+            || self.test.is_some()
+            || self.recorder.is_some()
+            || self.listening.is_some()
+            || self.ringer.is_some()
     }
 
     fn tell_tapes(&mut self) {
+        self.ringer.take_if(|(_, last)| last.elapsed() > LINGERS);
         if let Some(recorder) = &self.recorder {
             self.tell(Event::Recording(Some((recorder.level(), recorder.length()))));
         }
@@ -2043,6 +2085,7 @@ impl Hub {
 
     fn share(&mut self, what: Option<What>) {
         let smooth = what.is_some_and(|what| self.is_smooth(what));
+        let (me, mut own) = (self.me(), None);
         let Some(call) = &mut self.call else { return };
         let place = call.place;
         match (what, &mut call.share) {
@@ -2053,15 +2096,20 @@ impl Hub {
                 *now = what;
             }
             (Some(what), share) => {
-                let news = self.news.clone();
-                match Share::start(what, smooth, move |ended| drop(news.blocking_send(News::ShareEnded(ended)))) {
-                    Ok(started) => *share = Some((started, what)),
+                let (view, news, events) = (View::default(), self.news.clone(), self.events.clone());
+                let drew = move || drop(events.unbounded_send(Event::Drawn(me)));
+                let ended = move |ended| drop(news.blocking_send(News::ShareEnded(ended)));
+                match Share::start(what, smooth, view.clone(), drew, ended) {
+                    Ok(started) => (*share, own) = (Some((started, what)), Some(view)),
                     Err(error) => return self.problem(format!("Your screen is not shared. {error:#}")),
                 }
             }
         }
         self.overhear();
         self.tell(Event::Sharing(what));
+        if let Some(view) = own {
+            self.tell(Event::Screen(me, Some(view)));
+        }
         self.call_changed(place);
     }
 

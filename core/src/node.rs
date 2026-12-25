@@ -205,7 +205,7 @@ pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String, quie
     let calling = async {
         let conn = endpoint.connect(addr, ALPN).await.map_err(|error| match format!("{error:#}") {
             why if why.contains(NOTHING_IN_COMMON) => {
-                anyhow!("Your versions of Tincan do not match. You both need the newest one.")
+                anyhow!("One of the two Tincans is too old for the other. Install the newest version on both.")
             }
             _ => error.into(),
         })?;

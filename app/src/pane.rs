@@ -6,6 +6,7 @@ pub enum Part {
     Side,
     Lines,
     Pictures,
+    Own,
 }
 
 pub struct Pane {
@@ -32,6 +33,7 @@ impl Render for Pane {
             Part::Side => root.list_pane(window, cx).into_any_element(),
             Part::Lines => root.lines(window, cx),
             Part::Pictures => root.pictures(window, cx).into_any_element(),
+            Part::Own => root.own_picture(window, cx).into_any_element(),
         });
         div().size_full().flex().children(within.ok())
     }

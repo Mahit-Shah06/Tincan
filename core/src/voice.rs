@@ -16,6 +16,7 @@ use sonora::{
 };
 use std::{
     collections::{BTreeMap, HashMap, VecDeque, hash_map::Entry},
+    f32::consts::TAU,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -38,6 +39,10 @@ const CALM: usize = 10;
 const PAUSE: Duration = Duration::from_secs(2);
 const LOUDEST: f32 = 2.;
 const ECHO_AFTER: usize = 50;
+const CUE_RISES: f32 = 0.004;
+const CUE_FADES: f32 = 18.;
+const CUE_ALONE: usize = RATE as usize / 5;
+const CUE_LASTS: usize = RATE as usize / 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -190,9 +195,40 @@ impl Tape {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Cue {
+    Sent,
+    Received,
+    Joined,
+    Left,
+}
+
+impl Cue {
+    fn notes(self) -> &'static [(f32, f32, f32)] {
+        match self {
+            Self::Sent => &[(0., 704., 0.16)],
+            Self::Received => &[(0., 528., 0.24), (0.06, 1056., 0.2)],
+            Self::Joined => &[(0., 528., 0.2), (0.1, 704., 0.2)],
+            Self::Left => &[(0., 704., 0.2), (0.1, 528., 0.2)],
+        }
+    }
+
+    fn at(self, sample: usize) -> f32 {
+        let now = sample as f32 / RATE as f32;
+        let begun = self.notes().iter().filter(|(starts, ..)| now >= *starts);
+        let notes = begun.map(|(starts, pitch, loud)| {
+            let (since, turns) = (now - starts, TAU * pitch * (now - starts));
+            let shape = (since / CUE_RISES).min(1.) * (-CUE_FADES * since).exp();
+            loud * shape * (turns.sin() + 0.25 * (2. * turns).sin())
+        });
+        notes.sum()
+    }
+}
+
 #[derive(Default)]
 struct Heard {
     tape: Option<Tape>,
+    cue: Option<(Cue, usize)>,
     voices: HashMap<(EndpointId, Kind), Voice>,
     volumes: HashMap<(EndpointId, Kind), f32>,
 }
@@ -245,8 +281,16 @@ impl Mixer {
         Ok(())
     }
 
+    pub fn ring(&self, cue: Cue) {
+        let mut heard = self.0.lock().unwrap();
+        if heard.cue.is_none_or(|(_, at)| at >= CUE_ALONE) {
+            heard.cue = Some((cue, 0));
+        }
+    }
+
     pub fn silence(&self) {
-        self.0.lock().unwrap().tape = None;
+        let mut heard = self.0.lock().unwrap();
+        (heard.tape, heard.cue) = (None, None);
     }
 
     pub fn played(&self) -> Option<f32> {
@@ -255,7 +299,7 @@ impl Mixer {
 
     fn mix(&self) -> Stereo {
         let mut block = [[0.; BLOCK]; 2];
-        let Heard { tape, voices, volumes } = &mut *self.0.lock().unwrap();
+        let Heard { tape, cue, voices, volumes } = &mut *self.0.lock().unwrap();
         for (who, voice) in voices {
             voice.add_to(&mut block, volumes.get(who).copied().unwrap_or(1.));
         }
@@ -265,6 +309,16 @@ impl Mixer {
         if tape.as_mut().is_some_and(|tape| !tape.add_to(&mut block)) {
             *tape = None;
         }
+        if let Some((which, at)) = cue {
+            let [left, right] = &mut block;
+            for (n, (left, right)) in left.iter_mut().zip(right).enumerate() {
+                let sample = which.at(*at + n);
+                *left += sample;
+                *right += sample;
+            }
+            *at += BLOCK;
+        }
+        cue.take_if(|(_, at)| *at >= CUE_LASTS);
         block.map(|side| side.map(|sample| sample.clamp(-1., 1.)))
     }
 }
@@ -657,6 +711,19 @@ mod tests {
     use super::*;
     use iroh::SecretKey;
     use std::cell::RefCell;
+
+    #[test]
+    fn a_cue_is_heard_and_ends() {
+        let loudest = |mixer: &Mixer| mixer.mix()[0].iter().fold(0_f32, |most, sample| most.max(sample.abs()));
+        for cue in [Cue::Sent, Cue::Received, Cue::Joined, Cue::Left] {
+            let mixer = Mixer::default();
+            mixer.ring(cue);
+            let blocks: Vec<_> = (0..CUE_LASTS / BLOCK).map(|_| loudest(&mixer)).collect();
+            assert!(blocks.iter().any(|most| *most > 0.08) && blocks.iter().all(|most| *most < 0.5));
+            assert!(blocks.last().unwrap() < &0.005);
+            assert_eq!(loudest(&mixer), 0.);
+        }
+    }
 
     #[test]
     fn a_voice_survives_a_bad_network() {

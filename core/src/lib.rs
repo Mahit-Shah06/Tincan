@@ -27,4 +27,4 @@ pub use saved::{
 };
 pub use screen::{Picture, Source, View, What};
 pub use talks::{Reaction, Said, Shown};
-pub use voice::{Device, Kind};
+pub use voice::{Cue, Device, Kind};

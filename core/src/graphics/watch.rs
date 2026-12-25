@@ -129,7 +129,8 @@ impl Reader {
         };
         let from = from.context("The graphics card gave no picture.")?;
         if self.easel.is_none() {
-            self.easel = Some(Easel::new(&self.device, &from, self.size()?)?);
+            let size = self.size()?;
+            self.easel = Some(Easel::new(&self.device, &from, size, size, VIDEO_LEVELS)?);
         }
         self.easel.as_ref().context("nothing to draw on")?.draw(&from, layer)
     }
@@ -158,7 +159,7 @@ impl Drop for Reader {
     }
 }
 
-struct Easel {
+pub(super) struct Easel {
     video: ID3D11VideoDevice,
     context: ID3D11VideoContext,
     plan: ID3D11VideoProcessorEnumerator,
@@ -169,10 +170,17 @@ struct Easel {
 }
 
 impl Easel {
-    fn new(device: &ID3D11Device, from: &ID3D11Texture2D, (wide, tall): (u32, u32)) -> Result<Self> {
+    pub(super) fn new(
+        device: &ID3D11Device,
+        from: &ID3D11Texture2D,
+        used: (u32, u32),
+        (wide, tall): (u32, u32),
+        has: u32,
+    ) -> Result<Self> {
         let mut whole = D3D11_TEXTURE2D_DESC::default();
         unsafe { from.GetDesc(&mut whole) };
-        ensure!(wide > 0 && tall > 0 && wide <= whole.Width && tall <= whole.Height, "The picture has no size.");
+        ensure!(used.0 > 0 && used.1 > 0, "The picture has no size.");
+        ensure!(used.0 <= whole.Width && used.1 <= whole.Height, "The picture is cut off.");
         let (video, context) = unsafe { (device.cast::<ID3D11VideoDevice>()?, device.GetImmediateContext()?.cast()?) };
         let context: ID3D11VideoContext = context;
         let pace = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
@@ -188,13 +196,13 @@ impl Easel {
         };
         let plan = unsafe { video.CreateVideoProcessorEnumerator(&plan)? };
         let mixer = unsafe { video.CreateVideoProcessor(&plan, 0)? };
-        let used = RECT { left: 0, top: 0, right: wide as i32, bottom: tall as i32 };
+        let used = RECT { left: 0, top: 0, right: used.0 as i32, bottom: used.1 as i32 };
         unsafe {
             context.VideoProcessorSetStreamFrameFormat(&mixer, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
             context.VideoProcessorSetStreamAutoProcessingMode(&mixer, 0, false);
             context.VideoProcessorSetStreamSourceRect(&mixer, 0, true, Some(&used));
             let levels = |bits| D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: bits };
-            context.VideoProcessorSetStreamColorSpace(&mixer, 0, &levels(VIDEO_LEVELS));
+            context.VideoProcessorSetStreamColorSpace(&mixer, 0, &levels(has));
             context.VideoProcessorSetOutputColorSpace(&mixer, &levels(ALL_LEVELS));
         }
         let sheet = D3D11_TEXTURE2D_DESC {
@@ -218,7 +226,7 @@ impl Easel {
         Ok(Self { video, context, plan, mixer, sheet, copy, size: (wide, tall) })
     }
 
-    fn draw(&self, from: &ID3D11Texture2D, layer: u32) -> Result<Picture> {
+    pub(super) fn draw(&self, from: &ID3D11Texture2D, layer: u32) -> Result<Picture> {
         let (mut seen, mut drawn) = (None, None);
         let (wide, tall) = (self.size.0 as usize * 4, self.size.1 as usize);
         let mut bgra = Vec::with_capacity(wide * tall);
