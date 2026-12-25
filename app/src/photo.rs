@@ -1,4 +1,5 @@
 use crate::app::Root;
+use crate::reel;
 use anyhow::{Context as _, Result};
 use gpui::{App, AppContext as _, Context, RenderImage};
 use image::{
@@ -32,12 +33,17 @@ impl Root {
         }
         self.previews.0.insert(key, None);
         let (path, place) = (path.to_owned(), self.page);
-        let made = cx.background_spawn(async move { preview(&path) });
+        let made = cx.background_spawn(async move {
+            match reel::moves(&path) {
+                true => reel::frames(&path),
+                false => Ok(vec![Frame::new(preview(&path)?)]),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let made = made.await;
             this.update(cx, |root, cx| match made {
-                Ok(picture) if root.page == place => {
-                    let image = Arc::new(RenderImage::new(vec![Frame::new(picture)]));
+                Ok(frames) if root.page == place => {
+                    let image = Arc::new(RenderImage::new(frames));
                     if let Some(Some(old)) = root.previews.0.insert(key, Some(image)) {
                         cx.drop_image(old, None);
                     }

@@ -16,6 +16,7 @@ mod pane;
 mod pc;
 mod people;
 mod photo;
+mod reel;
 mod screen;
 mod sheet;
 mod shelf;
