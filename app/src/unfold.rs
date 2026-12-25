@@ -19,7 +19,7 @@ struct Patch {
 fn patch(tab: Tab, colors: &Palette) -> Patch {
     let (icon, about, ground, ink) = match tab {
         Tab::You => ("user", "Your name, photo and account", colors.thread, colors.on_thread),
-        Tab::Sound => ("volume-2", "Microphone and speaker", colors.dozing, colors.paper),
+        Tab::Sound => ("volume-2", "Microphone, speaker, sounds", colors.dozing, colors.paper),
         Tab::Files => ("folder", "Where they are saved", colors.good, colors.paper),
         Tab::Network => ("link", "How others find you", colors.ink, colors.paper),
         Tab::App => ("heart-handshake", "Starting and updates", colors.soft, colors.paper),

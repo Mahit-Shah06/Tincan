@@ -35,6 +35,7 @@ tokio-websockets = { version = "0.13", features = ["client", "getrandom", "ring"
 xcap = "0.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pipewire"] }
 libloading = "0.8"
 
 [target.'cfg(windows)'.dependencies]

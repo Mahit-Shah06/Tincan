@@ -80,8 +80,8 @@ On Windows, Tincan stays out of the way of a game:
   cut when you press **Disconnect**.
 - **Reply, react, change or delete** a message, also in groups. Swipe one to the right to reply, with a finger, a
   touchpad or the mouse. Pictures are shown in the chat, links open with a click, and `Shift+Enter` starts a new line.
-- **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. One switch
-  turns them off.
+- **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. Each has
+  a switch of its own.
 - **Emojis and stickers** are next to the field. Any picture or GIF can be a sticker, and you can keep the ones you get.
 - **Say it instead.** A voice message takes one press, up to five minutes.
 - **GIFs move** right in the chat.

@@ -1,4 +1,4 @@
-use crate::{disk::Disk, hub::Place, wire::plain};
+use crate::{disk::Disk, hub::Place, voice::Cue, wire::plain};
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey};
 use serde::{Deserialize, Serialize};
@@ -189,6 +189,7 @@ pub struct Saved {
     pub volumes: HashMap<EndpointId, f32>,
     pub silent: bool,
     pub hushed: bool,
+    pub unheard: HashSet<Cue>,
     pub smooth: bool,
     pub pace: Option<u32>,
     pub unpublished: bool,

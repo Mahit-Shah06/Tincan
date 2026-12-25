@@ -194,6 +194,7 @@ pub enum Command {
     Tuck(bool),
     Chime(Cue),
     Hush(bool),
+    Hear(Cue, bool),
     Rush(bool),
     Volume(EndpointId, Kind, f32),
     Devices,
@@ -1339,6 +1340,13 @@ impl Hub {
                 self.saved.hushed = hushed;
                 self.keep_and_tell();
             }
+            Command::Hear(cue, heard) => {
+                match heard {
+                    true => self.saved.unheard.remove(&cue.switch()),
+                    false => self.saved.unheard.insert(cue.switch()),
+                };
+                self.keep_and_tell();
+            }
             Command::Volume(id, kind, volume) => {
                 self.mixer.set_volume(id, kind, volume);
                 if kind == Kind::Voice {
@@ -2034,7 +2042,8 @@ impl Hub {
     }
 
     fn chime(&mut self, cue: Cue) {
-        if self.saved.hushed || self.recorder.is_some() || self.test.is_some() {
+        let unheard = self.saved.hushed || self.saved.unheard.contains(&cue.switch());
+        if unheard || self.recorder.is_some() || self.test.is_some() {
             return;
         }
         self.mixer.ring(cue);

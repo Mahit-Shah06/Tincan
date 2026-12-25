@@ -9,8 +9,8 @@ use gpui::{prelude::*, *};
 use image::{Frame, RgbaImage};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use tincan_core::{
-    Account, CAN_OVERHEAR, Choice, Command, Device, EndpointId, Kind, LONGEST_LINE, Place, Profile, Safety, Source,
-    What, safety,
+    Account, CAN_OVERHEAR, Choice, Command, Cue, Device, EndpointId, Kind, LONGEST_LINE, Place, Profile, Safety,
+    Source, What, safety,
 };
 
 actions!(tincan, [Close, Search, SearchHere]);
@@ -512,6 +512,22 @@ impl Root {
             .child(acts().children(choices))
     }
 
+    fn cue(&self, cue: Cue, cx: &mut Context<Self>) -> Div {
+        let label = match cue {
+            Cue::Sent => "You send something",
+            Cue::Received => "You get something",
+            Cue::Joined => "Someone joins your call",
+            Cue::Left => "Someone leaves your call",
+            Cue::On | Cue::Off => "You mute with a shortcut",
+        };
+        let heard = !self.people.saved.unheard.contains(&cue);
+        let turn = switch(label, label, heard, cx).on_click(cx.listener(move |root, _, _, _| {
+            root.handle.tell(Command::Hear(cue, !heard));
+            root.handle.tell(Command::Chime(cue));
+        }));
+        div().flex().items_center().justify_between().gap(px(16.)).child(label).child(turn)
+    }
+
     fn sound(&self, microphones: &[Device], speakers: &[Device], testing: bool, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let choice = &self.people.saved.choice;
@@ -528,9 +544,16 @@ impl Root {
             root.handle.tell(Command::Sound(Choice { noisy: !choice.noisy, ..choice }));
         }));
         let hushed = self.people.saved.hushed;
-        let sounds = switch("sounds", "Sounds for messages", !hushed, cx)
+        let sounds = switch("sounds", "Sounds", !hushed, cx)
             .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Hush(!hushed))));
-        let heard = "A short sound when you send or get something, and when someone joins or leaves your call.";
+        let sounds =
+            row(about("Sounds", "Short ones. Choose what for, and hear each when you turn it on.", cx), sounds);
+        let sounds = div().flex().flex_col().gap(px(14.)).child(sounds).when(!hushed, |el| {
+            let has_keys = cfg!(any(windows, target_os = "linux"));
+            let each = Cue::SWITCHED.into_iter().filter(|cue| has_keys || *cue != Cue::On);
+            let each: Vec<_> = each.map(|cue| self.cue(cue, cx)).collect();
+            el.child(div().flex().flex_col().gap(px(10.)).pl(px(16.)).children(each))
+        });
         let test = self.people.on_call.is_none().then(|| {
             let label = if testing { "Stop" } else { "Hear yourself" };
             let test = button("test-mic", label, Tone::Quiet, cx)
@@ -557,7 +580,7 @@ impl Root {
                     .child(self.devices("Speaker", speakers, speaker, cx, |choice, id| choice.speaker = id))
             })
             .child(row(about("Quieten noise", "Fans, keys and streets are left out of your voice.", cx), noise))
-            .child(row(about("Sounds for messages", heard, cx), sounds))
+            .child(sounds)
             .children(test)
     }
 
