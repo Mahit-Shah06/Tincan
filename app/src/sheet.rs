@@ -56,6 +56,7 @@ pub enum Sheet {
     Add(u64),
     Mood,
     Nick(EndpointId, Entity<TextField>),
+    Rename(u64, Entity<TextField>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -272,6 +273,7 @@ impl Root {
             Sheet::Add(group) => ("Add someone", self.add(*group, cx)),
             Sheet::Mood => ("Your status", self.moods(cx)),
             Sheet::Nick(id, name) => ("Nickname", self.nickname(*id, name.clone(), cx)),
+            Sheet::Rename(id, name) => ("Name of the group", self.new_name(*id, name.clone(), cx)),
         };
         let sheet = felt(20., cx).w(px(500.)).max_w_full().max_h_full().flex().flex_col().p(px(6.)).child(
             div()

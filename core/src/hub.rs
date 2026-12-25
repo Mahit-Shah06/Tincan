@@ -172,6 +172,7 @@ pub enum Command {
     Add(u64, EndpointId),
     Join(u64, bool),
     Leave(u64),
+    RenameGroup(u64, String),
     Call(Place),
     EndCall(Place),
     Mute(bool),
@@ -1280,6 +1281,7 @@ impl Hub {
             Command::Add(id, person) => self.add(id, person),
             Command::Join(id, yes) => self.join(id, yes),
             Command::Leave(id) => self.leave(id),
+            Command::RenameGroup(id, name) => self.rename(id, &name),
             Command::Call(place) => self.join_call(place),
             Command::EndCall(place) => self.end_call(place),
             Command::Mute(muted) => self.quieten(|call| call.muted = muted),
@@ -1820,6 +1822,7 @@ impl Hub {
                 }
             }
             Message::Left { group } => self.left(id, group),
+            Message::Named { group, name, at } => self.named(id, group, &name, at),
             Message::Mood(mood) if self.saved.knows(id) => self.tell(Event::Mood(id, mood)),
             Message::Typing { room } => {
                 if let Some(place) = self.place(id, room) {

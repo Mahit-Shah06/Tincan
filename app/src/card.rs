@@ -222,6 +222,34 @@ impl Root {
             .child(div().flex().gap(px(8.)).child(well(name, cx).flex_1().min_w_0()).child(save))
     }
 
+    fn open_rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.people.title(Place::Group(id));
+        let name = cx.new(|cx| {
+            let mut field = TextField::new("Name of the group", cx);
+            field.set_text(before, window, cx);
+            field
+        });
+        window.focus(&name.focus_handle(cx), cx);
+        self.show_sheet(Sheet::Rename(id, name), cx);
+    }
+
+    pub fn new_name(&self, id: u64, name: Entity<TextField>, cx: &mut Context<Self>) -> Div {
+        let field = name.clone();
+        let save = button("save-name", "Save", Tone::Thread, cx).on_click(cx.listener(move |root, _, _, cx| {
+            let name = field.read(cx).text().trim().to_owned();
+            if !name.is_empty() {
+                root.handle.tell(Command::RenameGroup(id, name));
+                root.open_details(Place::Group(id), cx);
+            }
+        }));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child("Everyone in the group sees it. Whoever is away gets it when you meet.")
+            .child(div().flex().gap(px(8.)).child(well(name, cx).flex_1().min_w_0()).child(save))
+    }
+
     fn group_details(&self, id: u64, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let place = Place::Group(id);
@@ -242,6 +270,8 @@ impl Root {
                     .on_click(cx.listener(move |root, _, _, cx| root.open_details(person, cx)))
             })
             .collect();
+        let rename = icon_button("rename", "pencil", "Change the name", cx)
+            .on_click(cx.listener(move |root, _, window, cx| root.open_rename(id, window, cx)));
         let add = (faces.len() + 1 < MOST_MEMBERS).then(|| {
             button("details-add", "Add someone", Tone::Thread, cx)
                 .on_click(cx.listener(move |root, _, _, cx| root.show_sheet(Sheet::Add(id), cx)))
@@ -254,7 +284,14 @@ impl Root {
             .flex()
             .flex_col()
             .gap(px(20.))
-            .child(title(self.people.title(place), 26.).truncate())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(title(self.people.title(place), 26.).min_w_0().truncate())
+                    .child(rename),
+            )
             .child(
                 div().text_color(colors.soft).child(
                     "Whoever was away gets the messages and files from anyone who was there, as soon as they meet.",

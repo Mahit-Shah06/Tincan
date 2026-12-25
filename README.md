@@ -79,6 +79,7 @@ On Windows, Tincan stays out of the way of a game:
   turns them off.
 - **Say it instead.** A voice message takes one press, up to five minutes.
 - **Find what was said.** `Ctrl+F` searches the whole chat and takes you to the message.
+- **Groups** can be renamed by anyone in them, and everyone sees the new name.
 - **Quiet for one friend or group:** nothing pops up for their messages and files. Calls from friends still ring.
 - **Messages stay** on your device. One for a friend who is offline waits there, and goes out when you are both online.
 - **Groups catch up.** Whoever was away gets the messages and files from anyone who was there, signed by who wrote them.

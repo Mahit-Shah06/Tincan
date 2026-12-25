@@ -248,6 +248,15 @@ impl Hub {
         self.say(id, Message::Invite { group: group.clone() });
         let (since, marks) = self.talks.have(group.id, self.since(group));
         self.say(id, Message::Have { group: group.id, since, marks });
+        self.tell_name(group, id);
+    }
+
+    fn tell_name(&self, group: &Group, id: EndpointId) {
+        if let Some(at) = self.saved.named.get(&group.id)
+            && self.peers.get(&id).is_some_and(|peer| peer.road.renames)
+        {
+            self.say(id, Message::Named { group: group.id, name: group.name.clone(), at: *at });
+        }
     }
 
     pub(super) fn bring_up_to_date(&self, id: EndpointId, group: u64, since: u64, marks: Vec<u64>) {
@@ -464,6 +473,35 @@ impl Hub {
         self.visit_group(id);
     }
 
+    pub(super) fn rename(&mut self, id: u64, name: &str) {
+        let name = wire::tidy(name);
+        if self.saved.group(id).is_some_and(|group| group.name != name) {
+            let before = self.saved.named.get(&id).copied().unwrap_or(0);
+            self.name_group(id, name, now().max(before + 1), None);
+            self.visit_group(id);
+        }
+    }
+
+    pub(super) fn named(&mut self, by: EndpointId, id: u64, name: &str, at: u64) {
+        let (name, at) = (wire::tidy(name), at.min(now()));
+        let known = self.saved.named.get(&id).copied().unwrap_or(0);
+        let Some(group) = self.saved.group(id).filter(|group| group.has(by)) else { return };
+        if (at, &name) > (known, &group.name) {
+            self.name_group(id, name, at, Some(by));
+        }
+    }
+
+    fn name_group(&mut self, id: u64, name: String, at: u64, by: Option<EndpointId>) {
+        self.saved.named.insert(id, at);
+        self.saved.groups.iter_mut().filter(|group| group.id == id).for_each(|group| group.name = name.clone());
+        self.keep_and_tell();
+        let Some(group) = self.saved.group(id) else { return };
+        self.present(Place::Group(id))
+            .into_iter()
+            .filter(|to| Some(*to) != by)
+            .for_each(|to| self.tell_name(group, to));
+    }
+
     pub(super) fn leave(&mut self, id: u64) {
         let place = Place::Group(id);
         self.end_call(place);
@@ -474,6 +512,7 @@ impl Hub {
         self.saved.went(id, self.me(), now());
         self.clear(place);
         self.saved.cleared.remove(&id);
+        self.saved.named.remove(&id);
         self.keep_and_tell();
     }
 
