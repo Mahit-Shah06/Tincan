@@ -22,6 +22,8 @@ waiting for a server: on your own network it goes as fast as the network does.
 
 - **It finishes.** A lost connection, a pause or a restart of the computer does not start a file over. It goes on where
   it stopped.
+- **You have the last word.** What you drop on a chat waits above the field until you press Enter, unless the settings say
+  to send it at once. A file you sent to a group can be deleted for everyone.
 - **It waits.** A file for a friend who is away stays on your computer, and goes once you are both online.
 - **It opens.** Press **Open** on a file you got, and the app you use for it shows it. Programs, scripts and other files
   that can run something are shown in their folder instead.
@@ -36,8 +38,9 @@ Talk with one person or a group, and show a window or the whole screen. **Sharp*
 gives films and games 60 frames a second, and you can choose 15, 30 or 60 yourself. On Windows, the sound of what you
 share comes along. Everybody has a volume of their own, which you also find when you press their name, and it stays for
 the next call. You are in one call at a time: answering or joining another one ends the first. Noise stays out of your
-voice, and you can hear yourself before you call. A small picture shows you what you share, and messages appear over a
-screen you watch in full. When the network drops for a moment, the call holds on and comes back by itself.
+voice, and you can hear yourself before you call. A small picture shows you what you share and fills the screen with a
+click, and messages appear over a screen you watch in full. When the network drops for a moment, the call holds on and
+comes back by itself.
 
 **The voice comes first.** When a line gets weak, the picture falls at once to what fits, down to a small one, and files
 in a call wait their turn. Whoever has the weak line gets a smaller picture of their own, everybody else keeps the good
@@ -48,6 +51,9 @@ A group has a **voice room**: walk in when you like, leave when you like. Nobody
 in it.
 
 ## Made for playing together
+
+On GNOME, **mute and hear nobody** take keys of your own under **Shortcuts** in the settings, and work from any window.
+On other Linux desktops, give `tincan mute` and `tincan deafen` a shortcut in the settings of the desktop.
 
 On Windows, Tincan stays out of the way of a game:
 
@@ -67,18 +73,27 @@ On Windows, Tincan stays out of the way of a game:
 
 - **Friends and groups stay beside the chat**, with whoever wrote last on top. The button beside the name hides them, and
   `Ctrl+K` finds anyone.
+- **Your photo, the way you like it.** Move and zoom a picture before you use it, and friends who are online see it at
+  once.
 - **Say how you are:** online, away, or busy, so that nothing pops up. Give a friend a nickname only you see.
 - **Online is not connected.** You see who is there. The thread between you appears when you press **Connect**, and is
   cut when you press **Disconnect**.
-- **Reply, react, change or delete** a message, also in groups. Pictures are shown in the chat, links open with a click,
-  and `Shift+Enter` starts a new line.
-- **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. One switch
-  turns them off.
+- **Reply, react, change or delete** a message, also in groups. Swipe one to the right to reply, with a finger, a
+  touchpad or the mouse. Pictures are shown in the chat, links open with a click, and `Shift+Enter` starts a new line.
+- **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. Each has
+  a switch of its own.
+- **Emojis and stickers** are next to the field. Any picture or GIF can be a sticker, and you can keep the ones you get.
 - **Say it instead.** A voice message takes one press, up to five minutes.
+- **GIFs move** right in the chat.
+- **Look closer.** Click a picture to see it in full, scroll or double-click to come closer, and drag it around. From
+  there it also opens its folder.
 - **Find what was said.** `Ctrl+F` searches the whole chat and takes you to the message.
+- **Groups** can be renamed by anyone in them, and everyone sees the new name.
 - **Quiet for one friend or group:** nothing pops up for their messages and files. Calls from friends still ring.
+- **Mention someone** in a group: type `@` and pick a name. They are told even when the group is quiet for them.
 - **Messages stay** on your device. One for a friend who is offline waits there, and goes out when you are both online.
 - **Groups catch up.** Whoever was away gets the messages and files from anyone who was there, signed by who wrote them.
+  One notice says how many there are.
 - **All your devices** share one username, find each other, and connect without asking. What you send from your phone is
   saved on your computer right away.
 
@@ -102,6 +117,25 @@ files, messages or calls. [`docs/security.md`](docs/security.md) says who sees w
 | [**macOS**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-macos-arm64.zip) | Apple silicon. Right-click and Open the first time |
 | [**Android**](https://github.com/SpreadSheets600/Tincan/releases/latest/download/tincan-android-arm64.apk) | 11 or newer, 64-bit ARM |
 
+### Install on Linux
+
+Paste this into a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SpreadSheets600/Tincan/main/packaging/install.sh | sh
+```
+
+It installs the libraries Tincan needs if some are missing, gets the newest version, checks that it is ours, and puts
+Tincan among your apps. It works with `apt`, `dnf`, `pacman` and `zypper`, on Ubuntu 24.04, Debian 13, Fedora 40 or newer.
+Only the libraries need your password. Run it again at any time to get the newest version. In the settings, Tincan can
+start with the computer.
+
+To remove it, and keep your chats and friends:
+
+```sh
+rm -rf ~/.local/lib/tincan ~/.local/bin/tincan ~/.local/share/applications/tincan.desktop ~/.local/share/icons/hicolor/scalable/apps/tincan.svg ~/.config/autostart/tincan.desktop
+```
+
 What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/releases).
 
 ## Good to know
@@ -110,12 +144,16 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
   that it cannot read it, and the chat says **Through a relay**. Press the name to see which way you are connected, how
   long it takes and how strong the signal is. A relay carries about 50 KB a second: enough to write and talk, but a
   shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the whole picture.
+- A relay of your own has no such limit, and can stand near you. Put its address under **Network** in the settings. The
+  [guide](docs/guide/connecting.md#a-relay-of-your-own) says how to run one.
 - Files in a group start over when Tincan is closed. Files between two people go on.
 - Tincan asks GitHub every six hours whether there is a newer version, and tells you. Press **Update**, and it gets it, checks
   that it is ours and opens again. Android asks you before it installs, and macOS opens the page. Nothing is installed
-  before you press.
+  before you press, unless you turn on **Update by itself** in the settings on Windows or Linux. Then a new version is
+  there the next time you open Tincan.
 - Android shows screens and plays their sound, but does not share its own.
 - On Wayland, the system chooses what can be shared.
+- On Linux, the graphics card packs a shared screen when its VA-API driver is installed. Otherwise the processor does it.
 - Keys do not reach Tincan from a game that runs as administrator, unless Tincan does too.
 
 ## Build it

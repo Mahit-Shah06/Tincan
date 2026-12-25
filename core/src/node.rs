@@ -1,12 +1,12 @@
 use crate::{
     desk::Note,
     saved::Saved,
-    wire::{self, ALPN, BEFORE, Message},
+    wire::{self, ALPN, BEFORE, Message, OLDEST},
 };
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::StreamExt;
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr, Watcher,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
     address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item as Found},
     endpoint::{
         BindOpts, Builder, ConnectOptions, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream,
@@ -31,6 +31,8 @@ const NOTHING_IN_COMMON: &str = "error 120";
 const PHONE: bool = cfg!(target_os = "android");
 const PATIENCE: Duration = Duration::from_secs(20);
 const PUNCH: Duration = Duration::from_secs(5);
+const RELAY_WITHIN: Duration = Duration::from_secs(8);
+const HERE: &[u8] = b"tincan/here";
 const SILENCE: Duration = Duration::from_secs(15);
 const WINDOW: u32 = 16 * 1024 * 1024;
 const LOOKS: Duration = Duration::from_secs(2);
@@ -57,6 +59,7 @@ pub struct Signal {
 #[derive(Debug)]
 pub struct Road {
     pub newer: bool,
+    pub renames: bool,
     pub relayed: AtomicBool,
     pub weak: AtomicBool,
     pub crowded: AtomicBool,
@@ -65,10 +68,15 @@ pub struct Road {
     pub delay: AtomicU32,
 }
 
+fn alpns() -> Vec<Vec<u8>> {
+    [ALPN].into_iter().chain(BEFORE).map(<[u8]>::to_vec).collect()
+}
+
 impl Road {
     pub fn new(newer: bool) -> Self {
         Self {
             newer,
+            renames: newer,
             relayed: AtomicBool::default(),
             weak: AtomicBool::default(),
             crowded: AtomicBool::default(),
@@ -79,7 +87,7 @@ impl Road {
     }
 
     pub fn to(conn: &Connection) -> Self {
-        Self::new(conn.alpn() == ALPN)
+        Self { renames: conn.alpn() == ALPN, ..Self::new(conn.alpn() != OLDEST) }
     }
 
     pub fn struggles(&self) -> bool {
@@ -150,10 +158,18 @@ impl AddressLookup for Shout {
 
 impl Net {
     pub async fn open(key: SecretKey, saved: &Saved, welcome: Welcome, heard: mpsc::Sender<Heard>) -> Result<Self> {
-        let relays = if saved.online { RelayMode::Default } else { RelayMode::Disabled };
+        let relays = match (&saved.relay, saved.online) {
+            (_, false) => RelayMode::Disabled,
+            (None, true) => RelayMode::Default,
+            (Some(own), true) => {
+                let relays = RelayMode::Default.relay_map();
+                relays.insert(own.clone(), Arc::new(own.clone().into()));
+                RelayMode::Custom(relays)
+            }
+        };
         let builder = || {
             let builder = Endpoint::builder(presets::Minimal).relay_mode(relays.clone());
-            builder.secret_key(key.clone()).alpns(vec![ALPN.to_vec(), BEFORE.to_vec()]).transport_config(transport())
+            builder.secret_key(key.clone()).alpns(alpns()).transport_config(transport())
         };
         let same = |builder: Builder| -> Result<Builder> {
             let optional = BindOpts::default().set_is_required(false);
@@ -267,12 +283,10 @@ async fn answer(incoming: Incoming, hello: Message) -> Result<Opened> {
     Ok(Opened { conn, send, recv, name, addr, mine: false, quiet, phone })
 }
 
-pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String, quiet: bool) -> Result<Opened> {
-    let relays = RelayMode::Default.relay_map();
-    addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(url) if !relays.contains(url)));
+pub async fn call(endpoint: Endpoint, addr: EndpointAddr, name: String, quiet: bool) -> Result<Opened> {
     let calling = async {
-        let both = ConnectOptions::new().with_additional_alpns(vec![BEFORE.to_vec()]);
-        let conn = endpoint.connect_with_opts(addr, ALPN, both).await?.await;
+        let older = ConnectOptions::new().with_additional_alpns(alpns().split_off(1));
+        let conn = endpoint.connect_with_opts(addr, ALPN, older).await?.await;
         let conn = conn.map_err(|error| match format!("{error:#}") {
             why if why.contains(NOTHING_IN_COMMON) => {
                 anyhow!("One of the two Tincans is too old for the other. Install the newest version on both.")
@@ -286,6 +300,41 @@ pub async fn call(endpoint: Endpoint, mut addr: EndpointAddr, name: String, quie
         Ok(Opened { conn, send, recv, name, addr, mine: true, quiet, phone })
     };
     timeout(PATIENCE, calling).await.map_err(|_| anyhow!("There was no answer."))?
+}
+
+pub fn is_public(relay: &RelayUrl) -> bool {
+    RelayMode::Default.relay_map().contains(relay)
+}
+
+pub fn is_fit(relay: &RelayUrl) -> bool {
+    let domain = relay.domain().map(|domain| domain.trim_end_matches('.').to_lowercase());
+    let inside = [".local", ".localhost", ".internal", ".lan", ".home.arpa"];
+    relay.scheme() == "https"
+        && relay.username().is_empty()
+        && domain.is_some_and(|domain| domain.contains('.') && !inside.iter().any(|end| domain.ends_with(end)))
+}
+
+pub fn relay(text: &str) -> Result<RelayUrl> {
+    let text = text.trim().trim_end_matches('/');
+    let whole = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
+    let relay = whole.parse().ok().filter(is_fit);
+    relay.context("This is not the address of a relay. It looks like https://relay.example.org.")
+}
+
+pub async fn meeting_point(endpoint: &Endpoint, with: EndpointId) -> Option<RelayUrl> {
+    timeout(RELAY_WITHIN, endpoint.online()).await.ok();
+    let home = endpoint.addr().relay_urls().next().cloned()?;
+    if is_public(&home) {
+        return Some(home);
+    }
+    let report = endpoint.net_report().get();
+    let seen = report.iter().flat_map(|report| report.relay_latency.iter());
+    let nearest = seen.filter(|(_, relay, _)| is_public(relay)).min_by_key(|(_, _, delay)| *delay);
+    let relay = nearest.map(|(_, relay, _)| relay.clone());
+    let relay = relay.or_else(|| RelayMode::Default.relay_map().urls::<Vec<_>>().into_iter().next())?;
+    let (endpoint, addr) = (endpoint.clone(), EndpointAddr::new(with).with_relay_url(relay.clone()));
+    tokio::spawn(async move { timeout(PATIENCE, endpoint.connect(addr, HERE)).await.is_ok() });
+    Some(relay)
 }
 
 async fn greeting(conn: &Connection, recv: &mut RecvStream) -> Result<(String, EndpointAddr, bool, bool)> {
@@ -334,7 +383,7 @@ fn signal(conn: &Connection, road: &Road, tally: &mut Tally) -> Option<Signal> {
         (tally.sent, tally.lost) = (stats.sent_packets, stats.lost_packets);
     }
     let delay = stats.rtt.as_millis() as u32;
-    road.relayed.store(!path.is_ip(), Relaxed);
+    road.relayed.store(matches!(addr, TransportAddr::Relay(url) if is_public(url)), Relaxed);
     road.weak.store(tally.is_weak(delay), Relaxed);
     road.delay.store(tally.quickest.unwrap_or(delay), Relaxed);
     Some(Signal { way: way(addr), delay: delay / 10 * 10, strength: strength(delay, tally.loss) })
@@ -425,16 +474,18 @@ mod tests {
             let builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).alpns(alpns);
             builder.bind_addr((Ipv4Addr::LOCALHOST, 0)).unwrap().bind().await.unwrap()
         };
-        let caller = open(vec![ALPN.to_vec(), BEFORE.to_vec()]).await;
-        for (alpns, newer) in [(vec![BEFORE.to_vec()], false), (vec![ALPN.to_vec(), BEFORE.to_vec()], true)] {
-            let called = open(alpns).await;
+        let caller = open(alpns()).await;
+        for (skipped, newer, renames) in [(2, false, false), (1, true, false), (0, true, true)] {
+            let called = open(alpns().split_off(skipped)).await;
             let to = called.bound_sockets().into_iter().map(TransportAddr::Ip);
             let to = EndpointAddr::from_parts(called.id(), to);
-            let both = ConnectOptions::new().with_additional_alpns(vec![BEFORE.to_vec()]);
-            let calling = async { caller.connect_with_opts(to, ALPN, both).await.unwrap().await.unwrap() };
+            let older = ConnectOptions::new().with_additional_alpns(alpns().split_off(1));
+            let calling = async { caller.connect_with_opts(to, ALPN, older).await.unwrap().await.unwrap() };
             let answering = async { called.accept().await.unwrap().await.unwrap() };
             let (ours, theirs) = tokio::join!(calling, answering);
-            assert_eq!([Road::to(&ours).newer, Road::to(&theirs).newer], [newer; 2]);
+            for road in [Road::to(&ours), Road::to(&theirs)] {
+                assert_eq!((road.newer, road.renames), (newer, renames));
+            }
         }
     }
 

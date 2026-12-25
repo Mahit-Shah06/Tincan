@@ -39,20 +39,28 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/screen.rs` | Recording, encoding and watching a screen |
 | `core/src/graphics.rs` | Recording and encoding on the graphics card, on Windows |
 | `core/src/graphics/watch.rs` | Watching a screen on the graphics card, on Windows |
+| `core/src/vaapi.rs` | Encoding on the graphics card, on Linux |
 | `core/src/newer.rs` | Whether GitHub has a newer version, getting it, checking its seal and putting it in place |
 | `core/src/saved.rs` | Name, key, friends, groups and settings on disk |
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |
 | `app/src/app.rs` | The window: events, pages, asking, calls |
 | `app/src/shelf.rs`, `talk.rs`, `screen.rs` | Its pages |
+| `app/src/swipe.rs` | Swiping a message to reply |
 | `app/src/pane.rs` | Parts of the window that are drawn only when they change |
+| `app/src/smile.rs` | Choosing an emoji. `app/assets/emoji.txt` has them all, with their names in Unicode |
+| `app/src/sticker.rs` | Keeping stickers, and sending and showing them. They travel as files with a name from `core/src/sticker.rs` |
 | `app/src/writing.rs`, `input.rs` | Writing, pasting and recording a message, and every field for text |
 | `app/src/hunt.rs`, `links.rs` | Searching a chat, and links in messages |
+| `app/src/mention.rs` | Mentioning someone in a group with `@` |
+| `app/src/offline.rs` | The bar that says you are not connected |
 | `app/src/side.rs` | Friends and groups beside a chat, and your status |
-| `app/src/sheet.rs`, `card.rs` | What opens over them: settings and sound, people and groups |
-| `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |
+| `app/src/sheet.rs`, `unfold.rs`, `card.rs` | What opens over them: settings and sound and the menu of their sections, people and groups |
+| `app/src/clock.rs`, `photo.rs`, `crop.rs` | Days and times, photos made small, and choosing the part of one to use |
 | `app/src/stitch.rs`, `linen.rs` | Drawing patches, letters and cloth as thread, and putting them on the screen |
 | `app/src/cord.rs` | The thread to someone in a conversation |
+| `app/src/reel.rs`, `gaze.rs` | Pictures that move, and looking at one up close |
 | `app/src/pc.rs`, `small.rs`, `over.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game, and the chat over it |
+| `app/src/keys.rs`, `login.rs` | What only Linux does: keys that work from any window, opening the one that runs, and starting with the computer |
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare, together with the website |
 | `site/index.html`, `landing.ts` | The front page of the website |
@@ -61,5 +69,6 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `docs/guide/` | How Tincan works, for everyone. Change it together with what it describes |
 | `docs/guide/drawings/` | The drawings of the guide. Each opens in Excalidraw, and is exported as SVG with its scene embedded |
 | `packaging/seal.sh` | Signs the list of a release's files. Its output goes into every release as `tincan.seal`, or nobody can update to it |
+| `packaging/install.sh` | Installs the newest release on Linux, with what it needs |
 | `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |
 | `tests/screenshots.sh` | Uses the app with real peers: files, a call that must be heard, screens that must arrive |

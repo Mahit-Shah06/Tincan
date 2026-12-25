@@ -145,7 +145,7 @@ impl Face {
             Way::Near => "Straight to them on this network".into(),
             Way::Direct => "Straight to them over the internet".into(),
             Way::Relay(Some(region)) => format!("Through a public relay in {region}"),
-            Way::Relay(None) => "Through a public relay".into(),
+            Way::Relay(None) => "Through a relay of your own or theirs".into(),
         };
         let delay = match signal.delay {
             0 => "under 10 ms".into(),
@@ -276,6 +276,13 @@ impl People {
         faces
     }
 
+    pub fn own_name(&self, id: EndpointId) -> String {
+        let met = self.met.get(&id).map(|(name, _)| name);
+        let known = self.saved.known().find(|person| person.id() == id).map(|person| &person.name);
+        let names = [met, known, self.saved.names.get(&id)];
+        names.into_iter().flatten().find(|name| !name.is_empty()).cloned().unwrap_or_else(|| self.face(id).name)
+    }
+
     pub fn others(&self, place: Place) -> Vec<Face> {
         match place {
             Place::Peer(id) => vec![self.face(id)],
@@ -370,7 +377,12 @@ impl People {
             What::Text(said, text) if self.me != Some(said.from) => Some(text.to_string()),
             What::File(key) => {
                 let transfer = self.moving.get(key).map(|moving| &moving.transfer).filter(|transfer| !transfer.mine)?;
-                Some(if transfer.voice().is_some() { "Sent you a voice message" } else { "Sent you files" }.into())
+                let sent = match transfer.voice() {
+                    Some(_) => "Sent you a voice message",
+                    None if transfer.is_sticker() => "Sent you a sticker",
+                    None => "Sent you files",
+                };
+                Some(sent.into())
             }
             _ => None,
         })
@@ -384,8 +396,13 @@ impl People {
         self.talk(place).add(now().saturating_sub(MOMENT), What::Note(text));
     }
 
-    pub fn line(&self, face: &Face) -> Option<Line> {
+    fn talks_in(&self, place: Place, id: EndpointId) -> bool {
+        self.on_call == Some(place) && self.calls.get(&place).is_some_and(|people| people.contains(&id))
+    }
+
+    pub fn line(&self, place: Place, face: &Face) -> Option<Line> {
         let reach = match face.standing {
+            _ if self.talks_in(place, face.id) => Reach::Whole,
             Standing::Open => Reach::Whole,
             Standing::Calling | Standing::Waiting => Reach::Thrown,
             Standing::Asking | Standing::Away(_) => return None,
@@ -455,7 +472,7 @@ impl People {
             Event::Changed(said) => self.change(said.place, said.mark, |old| *old = said.clone()),
             Event::Erased(place, mark) => {
                 let talk = self.talk(*place);
-                if let Some(ix) = talk.find(*mark) {
+                if let Some(ix) = talk.place_of(*mark) {
                     talk.entries.remove(ix);
                     talk.list.splice(ix..ix + 1, 0);
                 }
@@ -467,6 +484,7 @@ impl People {
                     }
                 }
                 talk.list.remeasure();
+                self.moving.retain(|key, moving| key.id != *mark || moving.transfer.place != *place);
             }
             Event::Typing(place, id) => drop(self.typing.insert((*place, *id), Instant::now())),
             Event::Arrived { place, mark } => self.change(*place, *mark, |said| said.arrived = true),
@@ -514,13 +532,19 @@ impl People {
         talk.list.remeasure_items(ix..ix + 1);
     }
 
+    pub fn who_is_online(&self, place: Place) -> String {
+        let faces = self.others(place);
+        let there = faces.iter().filter(|face| face.is_here()).count() + 1;
+        format!("{there} of {} online", faces.len() + 1)
+    }
+
     pub fn typing(&self, place: Place) -> Option<String> {
         let is_now = |since: &Instant| since.elapsed() < TYPES_FOR;
         let typing = self.typing.iter().filter(|((at, _), since)| *at == place && is_now(since));
         let names: Vec<_> = typing.map(|((_, id), _)| self.face(*id).name).collect();
         match (place, names.as_slice()) {
             (_, []) => None,
-            (Place::Peer(_), _) => Some("Writing".into()),
+            (Place::Peer(_), [one, ..]) => Some(format!("{one} is writing")),
             (_, [one]) => Some(format!("{one} is writing")),
             (_, several) => Some(format!("{} are writing", several.len())),
         }

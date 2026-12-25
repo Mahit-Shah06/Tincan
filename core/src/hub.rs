@@ -10,7 +10,7 @@ use crate::{
     node::{self, Heard, Net, Opened, Road, Signal, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
-    screen::{self, SCREEN, Share, Source, Style, View, What},
+    screen::{self, Preview, SCREEN, Share, Source, Style, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Stamp, Talks, now},
     tape::{self, Recorder},
     voice::{self, Cue, Device, Kind, Listeners, Mixer, Sound},
@@ -20,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 use data_encoding::BASE64;
 use futures::channel::mpsc as outward;
 use iroh::{
-    EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
+    EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr,
     endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt},
 };
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,6 @@ const MOST_ASKING: usize = 8;
 const AGAIN: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(100);
 const RINGS_FOR: Duration = Duration::from_secs(120);
-const RELAY_WITHIN: Duration = Duration::from_secs(8);
 const UNANSWERED: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(60);
 const MENDS_AFTER: Duration = Duration::from_secs(1);
@@ -110,6 +109,15 @@ impl Transfer {
         let [name] = &self.names[..] else { return None };
         tape::length(name).filter(|_| self.files == 1 && self.bytes <= tape::MOST_BYTES)
     }
+
+    pub fn is_sticker(&self) -> bool {
+        let [name] = &self.names[..] else { return false };
+        self.files == 1 && self.bytes <= crate::sticker::LARGEST_STICKER && crate::sticker::is_sticker(name)
+    }
+
+    fn is_small_talk(&self) -> bool {
+        self.voice().is_some() || self.is_sticker()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +143,10 @@ pub enum Account {
 pub enum Command {
     Rename(String),
     Online(bool),
+    Relay(Option<RelayUrl>),
+    Retry,
     Hide(bool),
+    Renew(bool),
     Mood(Mood),
     Nick(EndpointId, String),
     Enter { account: Account, name: String, password: String },
@@ -172,6 +183,7 @@ pub enum Command {
     Add(u64, EndpointId),
     Join(u64, bool),
     Leave(u64),
+    RenameGroup(u64, String),
     Call(Place),
     EndCall(Place),
     Mute(bool),
@@ -179,8 +191,11 @@ pub enum Command {
     Hold(bool),
     Play(Play),
     Fold(bool),
+    Tuck(bool),
     Chime(Cue),
     Hush(bool),
+    Hear(Cue, bool),
+    Rush(bool),
     Volume(EndpointId, Kind, f32),
     Devices,
     Sound(Choice),
@@ -190,7 +205,7 @@ pub enum Command {
     Listen(Option<TransferKey>),
     Sources,
     Share(Option<What>),
-    Preview(bool),
+    Preview(Preview),
     Silent(bool),
     Smooth(bool),
     Pace(u32),
@@ -730,10 +745,18 @@ impl Hub {
     fn change_mood(&mut self, mood: Mood) {
         self.saved.mood = mood;
         self.keep_and_tell();
-        for id in self.saved.friends.iter().map(Friend::id).collect::<Vec<_>>() {
+        self.tell_friends(Message::Mood(mood));
+    }
+
+    fn tell_friends(&mut self, message: Message) {
+        let known = self.saved.friends.iter().map(Friend::id);
+        for id in known.chain(self.peers.keys().copied()).collect::<HashSet<_>>() {
+            let is_friend = self.saved.friend(id).is_some();
             if self.peers.get(&id).is_some_and(|peer| peer.open) {
-                self.say(id, Message::Mood(mood));
-            } else if self.is_here(id) {
+                if is_friend || matches!(message, Message::Profile(_)) {
+                    self.say(id, message.clone());
+                }
+            } else if is_friend && self.is_here(id) {
                 self.owed.insert(id);
                 self.visit(id);
             }
@@ -1026,8 +1049,7 @@ impl Hub {
     fn answer(&self, id: EndpointId, settles: bool) {
         let (endpoint, news) = (self.net.endpoint.clone(), self.news.clone());
         tokio::spawn(async move {
-            timeout(RELAY_WITHIN, endpoint.online()).await.ok();
-            let relay = endpoint.addr().relay_urls().next().cloned();
+            let relay = node::meeting_point(&endpoint, id).await;
             news.send(News::Answering(id, relay, settles)).await.ok();
         });
     }
@@ -1041,7 +1063,7 @@ impl Hub {
         let by_key = self.sought.remove(&Whom::Key(id));
         let asked = by_key.or(by_name).filter(|(since, _)| since.elapsed() < RINGS_FOR);
         let Some((_, aim)) = asked else { return };
-        if id == self.me() || !RelayMode::Default.relay_map().contains(&relay) {
+        if id == self.me() || !self.trusts(id, &relay) {
             return;
         }
         self.learn_username(id, username.clone());
@@ -1100,9 +1122,20 @@ impl Hub {
                 }
                 self.keep_and_tell();
             }
+            Command::Relay(relay) if relay == self.saved.relay => {}
+            Command::Relay(relay) => {
+                self.saved.relay = relay;
+                return self.reopen().await;
+            }
+            Command::Retry if self.reach == Reach::Trying => self.visit_desk(),
+            Command::Retry => {}
             Command::Hide(hidden) => {
                 self.saved.hidden = hidden;
                 return self.reopen().await;
+            }
+            Command::Renew(renews) => {
+                self.saved.renews = renews;
+                self.keep_and_tell();
             }
             Command::Mood(mood) => self.change_mood(mood),
             Command::Nick(id, nick) => {
@@ -1151,10 +1184,8 @@ impl Hub {
                 self.problem("This photo or line cannot be used. Try another one.");
             }
             Command::Profile(profile) => {
-                for id in self.peers.iter().filter(|(_, peer)| peer.open).map(|(id, _)| *id) {
-                    self.say(id, Message::Profile(profile.clone()));
-                }
-                self.show_face(self.me(), profile);
+                self.show_face(self.me(), profile.clone());
+                self.tell_friends(Message::Profile(profile));
                 self.saved.unpublished = true;
                 self.keep();
                 self.publish();
@@ -1182,6 +1213,7 @@ impl Hub {
                 self.wanted.insert(link.addr.id, Instant::now());
                 self.stay(link.addr.id);
                 self.knock(Whom::Key(link.addr.id), Aim::Connect);
+                self.learn_relay(&link.addr);
                 self.call(link.addr, link.name, true);
             }
             Command::Meet(id) => drop(self.connect(id)),
@@ -1278,6 +1310,7 @@ impl Hub {
             Command::Add(id, person) => self.add(id, person),
             Command::Join(id, yes) => self.join(id, yes),
             Command::Leave(id) => self.leave(id),
+            Command::RenameGroup(id, name) => self.rename(id, &name),
             Command::Call(place) => self.join_call(place),
             Command::EndCall(place) => self.end_call(place),
             Command::Mute(muted) => self.quieten(|call| call.muted = muted),
@@ -1294,9 +1327,24 @@ impl Hub {
                 self.saved.folded = folded;
                 self.keep_and_tell();
             }
+            Command::Tuck(tucked) => {
+                self.saved.tucked = tucked;
+                self.keep_and_tell();
+            }
             Command::Chime(cue) => self.chime(cue),
+            Command::Rush(rushes) => {
+                self.saved.rushes = rushes;
+                self.keep_and_tell();
+            }
             Command::Hush(hushed) => {
                 self.saved.hushed = hushed;
+                self.keep_and_tell();
+            }
+            Command::Hear(cue, heard) => {
+                match heard {
+                    true => self.saved.unheard.remove(&cue.switch()),
+                    false => self.saved.unheard.insert(cue.switch()),
+                };
                 self.keep_and_tell();
             }
             Command::Volume(id, kind, volume) => {
@@ -1336,9 +1384,9 @@ impl Hub {
                 tokio::task::spawn_blocking(move || events.unbounded_send(Event::Sources(screen::sources())).ok());
             }
             Command::Share(what) => self.share(what),
-            Command::Preview(on) => {
+            Command::Preview(preview) => {
                 if let Some((share, _)) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
-                    share.mirror(on);
+                    share.mirror(preview);
                 }
             }
             Command::Silent(silent) => {
@@ -1372,8 +1420,21 @@ impl Hub {
         }
     }
 
-    fn call(&mut self, addr: EndpointAddr, name: String, loud: bool) {
+    fn trusts(&self, id: EndpointId, relay: &RelayUrl) -> bool {
+        let told = [self.saved.relay.as_ref(), self.saved.relays.get(&id)];
+        node::is_public(relay) || told.contains(&Some(relay))
+    }
+
+    fn learn_relay(&mut self, addr: &EndpointAddr) {
+        match addr.relay_urls().find(|relay| !node::is_public(relay) && node::is_fit(relay)) {
+            Some(relay) => self.saved.relays.insert(addr.id, relay.clone()),
+            None => self.saved.relays.remove(&addr.id),
+        };
+    }
+
+    fn call(&mut self, mut addr: EndpointAddr, name: String, loud: bool) {
         let id = addr.id;
+        addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(relay) if !self.trusts(id, relay)));
         if self.peers.contains_key(&id) {
             return;
         }
@@ -1502,6 +1563,7 @@ impl Hub {
         let (name, addr, quiet) = (peer.name.clone(), peer.addr.clone(), peer.quiet);
         tokio::spawn(take_streams(peer.conn.clone(), self.news.clone()));
         tokio::spawn(take_voice(peer.conn.clone(), self.mixer.clone()));
+        self.learn_relay(&addr);
         if self.saved.knows(id) {
             self.saved.refresh(&name, &addr);
             self.keep_and_tell();
@@ -1735,7 +1797,7 @@ impl Hub {
                 let place = Place::Peer(id);
                 let transfer =
                     Transfer { key, place, mine: false, names, files, bytes, at: now(), flow: Flow::Offered };
-                let wanted = self.saved.takes(id) || self.saved.knows(id) && transfer.voice().is_some();
+                let wanted = self.saved.takes(id) || self.saved.knows(id) && transfer.is_small_talk();
                 self.begin(transfer, Arc::default());
                 if wanted {
                     self.take(key, true);
@@ -1810,6 +1872,7 @@ impl Hub {
                 }
             }
             Message::Left { group } => self.left(id, group),
+            Message::Named { group, name, at } => self.named(id, group, &name, at),
             Message::Mood(mood) if self.saved.knows(id) => self.tell(Event::Mood(id, mood)),
             Message::Typing { room } => {
                 if let Some(place) = self.place(id, room) {
@@ -1979,7 +2042,8 @@ impl Hub {
     }
 
     fn chime(&mut self, cue: Cue) {
-        if self.saved.hushed || self.recorder.is_some() || self.test.is_some() {
+        let unheard = self.saved.hushed || self.saved.unheard.contains(&cue.switch());
+        if unheard || self.recorder.is_some() || self.test.is_some() {
             return;
         }
         self.mixer.ring(cue);
@@ -2248,8 +2312,11 @@ impl Hub {
 
     fn receive(&self, key: TransferKey, job: &mut Job, mark: Mark, digest: Option<[u8; 32]>) {
         let note = digest.is_none().then(|| self.note(key));
-        let into =
-            if job.transfer.voice().is_some() { self.folder.join("voices") } else { self.saved.downloads.clone() };
+        let into = match &job.transfer {
+            transfer if transfer.voice().is_some() => self.folder.join("voices"),
+            transfer if transfer.is_sticker() => self.folder.join("stuck"),
+            _ => self.saved.downloads.clone(),
+        };
         let (intake, writing) = files::intake(into, mark, digest, note);
         job.intake = Some(intake);
         job.transfer.flow = Flow::Going;

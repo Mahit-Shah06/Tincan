@@ -1,7 +1,7 @@
 use crate::app::{Draft, Root};
 use crate::clock;
 use crate::linen::sewing;
-use crate::theme::palette;
+use crate::theme::{paint, palette};
 use crate::ui::*;
 use anyhow::{Result, bail};
 use gpui::{prelude::*, *};
@@ -28,9 +28,11 @@ impl Root {
         let is_empty = self.composer.read(cx).text().trim().is_empty() && self.attached.is_empty();
         let speaks = is_empty && can_write && self.draft == Draft::New && self.people.on_call.is_none();
         let send = match speaks {
-            true => go_button("speak", "mic", "Record a voice message", cx)
+            true => self
+                .go_button("speak", "mic", "Record a voice message", cx)
                 .on_click(cx.listener(|root, _, _, cx| root.tape(cx))),
-            false => go_button("send", "arrow-up", "Send", cx)
+            false => self
+                .go_button("send", "arrow-up", "Send", cx)
                 .on_click(cx.listener(|root, _, window, cx| root.say_it(window, cx))),
         };
         div()
@@ -39,15 +41,42 @@ impl Root {
             .gap(px(6.))
             .child(pick("files", "paperclip", "Send files", false))
             .when(!cfg!(target_os = "android"), |el| el.child(pick("folders", "folder", "Send a folder", true)))
-            .child(div().flex_1().min_w_0().px(px(8.)).py(px(7.)).child(self.composer.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(8.))
+                    .py(px(7.))
+                    .children(self.mention_list(place, cx))
+                    .child(self.composer.clone()),
+            )
+            .child(self.emojis(cx))
             .child(send)
+    }
+
+    fn go_button(&self, id: &'static str, name: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+        let colors = palette(cx);
+        let (ground, ink) = self.me.map(paint).map_or((colors.thread, colors.on_thread), |look| (look.fill, look.ink));
+        pressable(div().id(id), label, cx)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(40.))
+            .rounded(RADIUS)
+            .bg(ground)
+            .hover(|s| s.opacity(0.88))
+            .active(|s| s.opacity(0.7))
+            .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+            .child(icon(name, 20., ink))
     }
 
     fn taping(&self, place: Place, level: f32, lasted: Duration, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let drop = icon_button("drop-tape", "trash-2", "Throw it away", cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Record(false))));
-        let send = go_button("send-tape", "arrow-up", "Send the voice message", cx).on_click(cx.listener(
+        let send = self.go_button("send-tape", "arrow-up", "Send the voice message", cx).on_click(cx.listener(
             move |root, _, _, _| {
                 root.handle.tell(Command::Speak(place));
                 root.handle.tell(Command::Chime(Cue::Sent));
@@ -116,6 +145,44 @@ impl Root {
         (!chips.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.)).children(chips))
     }
 
+    pub fn dropped(&mut self, place: Place, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Some(place) {
+            self.go(Some(place), window, cx);
+        }
+        let paths = paths.paths().to_vec();
+        if self.people.saved.rushes || !self.can_write(place) {
+            return self.send(place, paths, cx);
+        }
+        self.attached.extend(paths);
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn drop_hint(&self, place: Place, cx: &App) -> Div {
+        let colors = palette(cx);
+        let name = self.people.title(place);
+        let (heading, text) = match self.people.saved.rushes {
+            true => (format!("Drop to send to {name}"), "It goes at once."),
+            false => (format!("Drop it here for {name}"), "It waits above the field until you press Enter."),
+        };
+        let sign = div().p(px(16.)).rounded(px(20.)).bg(colors.thread).child(icon("paperclip", 30., colors.on_thread));
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .bg(colors.ground.opacity(0.9))
+            .child(
+                div().absolute().inset(px(16.)).rounded(px(16.)).border_2().border_dashed().border_color(colors.thread),
+            )
+            .child(sign)
+            .child(title(heading, 24.).max_w_full().truncate())
+            .child(div().text_color(colors.soft).child(text))
+    }
+
     pub fn drop_attached(&mut self) {
         let attached = std::mem::take(&mut self.attached);
         self.forget_pasted(&attached);
@@ -182,20 +249,4 @@ fn keep(picture: &Image, folder: &Path) -> Result<PathBuf> {
     let path = folder.join(format!("Picture {}.{ending}", Zoned::now().strftime("%Y-%m-%d %H.%M.%S%.3f")));
     fs::write(&path, bytes)?;
     Ok(path)
-}
-
-fn go_button(id: &'static str, name: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
-    let colors = palette(cx);
-    pressable(div().id(id), label, cx)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(40.))
-        .rounded(RADIUS)
-        .bg(colors.thread)
-        .hover(|s| s.opacity(0.88))
-        .active(|s| s.opacity(0.7))
-        .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
-        .child(icon(name, 20., colors.on_thread))
 }

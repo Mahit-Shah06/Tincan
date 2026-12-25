@@ -1,21 +1,22 @@
-use crate::app::{Root, UPDATES};
+use crate::app::{RENEWS, Root, UPDATES};
 use crate::card::{Finding, acts};
+use crate::crop::Crop;
 use crate::input::{FieldEvent, TextField, command};
 use crate::linen::{patch, sampler, sewing};
-use crate::photo;
 use crate::theme::palette;
 use crate::ui::*;
 use gpui::{prelude::*, *};
 use image::{Frame, RgbaImage};
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 use tincan_core::{
-    Account, CAN_OVERHEAR, Choice, Command, Device, EndpointId, Kind, LONGEST_LINE, Place, Profile, Safety, Source,
-    What, safety,
+    Account, CAN_OVERHEAR, Choice, Command, Cue, Device, EndpointId, Kind, LONGEST_LINE, Place, Profile, Safety,
+    Source, What, safety,
 };
 
 actions!(tincan, [Close, Search, SearchHere]);
 
 const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. Relays run by n0 help the two devices find a way to each other, and see their IP addresses. Files, messages and calls go straight between you. Where two networks do not allow that, a relay passes them on, locked so that it cannot read them.";
+const RELAY: &str = "Where no direct path works, a relay passes everything on, and the public ones are slow. With the address of your own iroh relay, friends reach you through it too.";
 
 pub fn bind_keys(cx: &mut App) {
     let window = Some("Tincan");
@@ -30,17 +31,16 @@ pub fn bind_keys(cx: &mut App) {
 pub enum Sheet {
     Account(LogIn),
     Settings {
+        tab: Tab,
         name: Entity<TextField>,
         line: Entity<TextField>,
-    },
-    Share(Option<Vec<Preview>>),
-    Sound {
+        relay: Entity<TextField>,
         microphones: Vec<Device>,
         speakers: Vec<Device>,
         testing: bool,
     },
-    #[cfg(windows)]
-    Shortcuts,
+    Photo(Crop),
+    Share(Option<Vec<Preview>>),
     Check(EndpointId, Safety),
     Details(Place),
     Send(Vec<PathBuf>),
@@ -56,7 +56,29 @@ pub enum Sheet {
     Add(u64),
     Mood,
     Nick(EndpointId, Entity<TextField>),
+    Rename(u64, Entity<TextField>),
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    You,
+    Sound,
+    #[cfg(any(windows, target_os = "linux"))]
+    Shortcuts,
+    Files,
+    Network,
+    App,
+}
+
+pub const TABS: &[(Tab, &str)] = &[
+    (Tab::You, "You"),
+    (Tab::Sound, "Sound"),
+    #[cfg(any(windows, target_os = "linux"))]
+    (Tab::Shortcuts, "Shortcuts"),
+    (Tab::Files, "Files"),
+    (Tab::Network, "Network"),
+    (Tab::App, "Tincan"),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Purpose {
@@ -80,17 +102,21 @@ pub struct Preview {
 
 impl Root {
     pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        self.unfolded = false;
         self.sure = None;
         #[cfg(windows)]
         {
             self.pc.picking = None;
             self.watch_keys();
         }
+        #[cfg(target_os = "linux")]
+        self.stop_picking();
         match self.sheet.take() {
             Some(Sheet::Share(Some(shown))) => {
                 shown.into_iter().filter_map(|shown| shown.image).for_each(|image| cx.drop_image(image, None));
             }
-            Some(Sheet::Sound { testing: true, .. }) => self.handle.tell(Command::TestMic(false)),
+            Some(Sheet::Photo(crop)) => Self::drop_crop(crop, cx),
+            Some(Sheet::Settings { testing: true, .. }) => self.handle.tell(Command::TestMic(false)),
             _ => {}
         }
         cx.notify();
@@ -181,7 +207,7 @@ impl Root {
         }
     }
 
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_settings(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let mine = self.people.saved.name.clone();
         let line = self.my_profile().line;
         let mut field = |hint: &'static str, text: String| {
@@ -192,15 +218,39 @@ impl Root {
             })
         };
         let (name, line) = (field("Your name", mine), field("A line about you", line));
-        self.show_sheet(Sheet::Settings { name, line }, cx);
+        let relay = self.people.saved.relay.as_ref().map(ToString::to_string).unwrap_or_default();
+        let relay = field("https://relay.example.org", relay.trim_end_matches('/').to_owned());
+        let (microphones, speakers) = (Vec::new(), Vec::new());
+        self.show_sheet(Sheet::Settings { tab, name, line, relay, microphones, speakers, testing: false }, cx);
+        self.handle.tell(Command::Devices);
     }
 
-    fn my_profile(&self) -> Profile {
+    pub fn turn_to(&mut self, to: Tab, cx: &mut Context<Self>) {
+        self.fold(cx);
+        #[cfg(windows)]
+        {
+            self.pc.picking = None;
+            self.watch_keys();
+        }
+        #[cfg(target_os = "linux")]
+        self.stop_picking();
+        #[cfg(target_os = "linux")]
+        if to == Tab::Shortcuts {
+            self.look_up_keys(cx);
+        }
+        self.test_mic(false, cx);
+        if let Some(Sheet::Settings { tab, .. }) = &mut self.sheet {
+            *tab = to;
+        }
+        cx.notify();
+    }
+
+    pub fn my_profile(&self) -> Profile {
         self.me.and_then(|me| self.people.profiles.get(&me)).cloned().unwrap_or_default()
     }
 
     fn save_me(&mut self, cx: &mut Context<Self>) {
-        let Some(Sheet::Settings { name, line }) = &self.sheet else { return };
+        let Some(Sheet::Settings { name, line, .. }) = &self.sheet else { return };
         let name = name.read(cx).text().trim().to_owned();
         let line: String = line.read(cx).text().trim().chars().take(LONGEST_LINE).collect();
         let before = self.my_profile();
@@ -213,30 +263,22 @@ impl Root {
         self.say("Saved.", cx);
     }
 
-    fn choose_photo(&self, cx: &mut Context<Self>) {
-        let options =
-            PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use".into()) };
-        let chosen = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let photo = cx.background_executor().spawn(async move { photo::choose(&path) }).await;
-            this.update(cx, |root, cx| match photo {
-                Ok(photo) => root.handle.tell(Command::Profile(Profile { photo, ..root.my_profile() })),
-                Err(error) => root.say(format!("This picture cannot be used. {error:#}"), cx),
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub fn open_sound(&mut self, cx: &mut Context<Self>) {
-        self.show_sheet(Sheet::Sound { microphones: Vec::new(), speakers: Vec::new(), testing: false }, cx);
-        self.handle.tell(Command::Devices);
+    fn keep_relay(&mut self, cx: &mut Context<Self>) {
+        let Some(Sheet::Settings { relay, .. }) = &self.sheet else { return };
+        let text = relay.read(cx).text().trim().to_owned();
+        let relay = if text.is_empty() { Ok(None) } else { tincan_core::relay(&text).map(Some) };
+        match relay {
+            Ok(_) if self.people.on_call.is_some() => self.say("Hang up first. This connects you again.", cx),
+            Ok(relay) => {
+                self.handle.tell(Command::Relay(relay));
+                self.say("Saved.", cx);
+            }
+            Err(error) => self.say(error.to_string(), cx),
+        }
     }
 
     pub fn devices_found(&mut self, mics: &[Device], outs: &[Device], cx: &mut Context<Self>) {
-        if let Some(Sheet::Sound { microphones, speakers, .. }) = &mut self.sheet {
+        if let Some(Sheet::Settings { microphones, speakers, .. }) = &mut self.sheet {
             *microphones = mics.to_vec();
             *speakers = outs.to_vec();
             cx.notify();
@@ -254,12 +296,19 @@ impl Root {
                 };
                 (heading, self.account(login, window, cx))
             }
-            Sheet::Settings { name, line } => ("Settings", self.settings(name.clone(), line.clone(), cx)),
-            Sheet::Sound { microphones, speakers, testing } => {
-                ("Sound", self.sound(microphones, speakers, *testing, cx))
+            Sheet::Photo(crop) => ("Your photo", self.crop(crop, cx)),
+            Sheet::Settings { tab, name, line, relay, microphones, speakers, testing } => {
+                let page = match tab {
+                    Tab::You => self.about_me(name.clone(), line.clone(), cx),
+                    Tab::Sound => self.sound(microphones, speakers, *testing, cx),
+                    #[cfg(any(windows, target_os = "linux"))]
+                    Tab::Shortcuts => self.shortcuts(cx),
+                    Tab::Files => self.files(cx),
+                    Tab::Network => self.network(relay.clone(), cx),
+                    Tab::App => self.about_app(cx),
+                };
+                ("Settings", page)
             }
-            #[cfg(windows)]
-            Sheet::Shortcuts => ("Shortcuts", self.shortcuts(cx)),
             Sheet::Details(place) => {
                 (if matches!(place, Place::Peer(_)) { "Person" } else { "Group" }, self.details(*place, cx))
             }
@@ -272,22 +321,49 @@ impl Root {
             Sheet::Add(group) => ("Add someone", self.add(*group, cx)),
             Sheet::Mood => ("Your status", self.moods(cx)),
             Sheet::Nick(id, name) => ("Nickname", self.nickname(*id, name.clone(), cx)),
+            Sheet::Rename(id, name) => ("Name of the group", self.new_name(*id, name.clone(), cx)),
         };
-        let sheet = felt(20., cx).w(px(500.)).max_w_full().max_h_full().flex().flex_col().p(px(6.)).child(
-            div()
-                .id("sheet")
-                .occlude()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(20.))
-                .p(px(22.))
-                .child(div().flex().items_center().justify_between().child(crate::ui::heading(heading, cx)).child(
-                    icon_button("close", "x", "Close", cx).on_click(cx.listener(|root, _, _, cx| root.close_sheet(cx))),
-                ))
-                .child(content),
-        );
+        let tabs = match &self.sheet {
+            Some(Sheet::Settings { tab, .. }) => Some(self.contents(*tab, window, cx)),
+            _ => None,
+        };
+        let page = match &self.sheet {
+            Some(Sheet::Settings { tab, .. }) => 1 + *tab as usize,
+            _ => 0,
+        };
+        let head =
+            div().flex().flex_none().items_center().justify_between().child(crate::ui::heading(heading, cx)).child(
+                icon_button("close", "x", "Close", cx).on_click(cx.listener(|root, _, _, cx| root.close_sheet(cx))),
+            );
+        let has_tabs = tabs.is_some();
+        let (above, head) = match tabs {
+            Some(tabs) => {
+                (Some(div().flex().flex_none().flex_col().gap(px(20.)).p(px(22.)).pb_0().child(head).child(tabs)), None)
+            }
+            None => (None, Some(head)),
+        };
+        let sheet = felt(20., cx)
+            .w(px(if has_tabs { 560. } else { 500. }))
+            .when(has_tabs, |el| el.h(px(640.)))
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .children(above)
+            .child(
+                div()
+                    .id(("sheet", page))
+                    .occlude()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .p(px(22.))
+                    .children(head)
+                    .child(content),
+            );
         let edges = edges(window);
         let scrim = div()
             .id("scrim")
@@ -436,6 +512,22 @@ impl Root {
             .child(acts().children(choices))
     }
 
+    fn cue(&self, cue: Cue, cx: &mut Context<Self>) -> Div {
+        let label = match cue {
+            Cue::Sent => "You send something",
+            Cue::Received => "You get something",
+            Cue::Joined => "Someone joins your call",
+            Cue::Left => "Someone leaves your call",
+            Cue::On | Cue::Off => "You mute with a shortcut",
+        };
+        let heard = !self.people.saved.unheard.contains(&cue);
+        let turn = switch(label, label, heard, cx).on_click(cx.listener(move |root, _, _, _| {
+            root.handle.tell(Command::Hear(cue, !heard));
+            root.handle.tell(Command::Chime(cue));
+        }));
+        div().flex().items_center().justify_between().gap(px(16.)).child(label).child(turn)
+    }
+
     fn sound(&self, microphones: &[Device], speakers: &[Device], testing: bool, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let choice = &self.people.saved.choice;
@@ -452,9 +544,16 @@ impl Root {
             root.handle.tell(Command::Sound(Choice { noisy: !choice.noisy, ..choice }));
         }));
         let hushed = self.people.saved.hushed;
-        let sounds = switch("sounds", "Sounds for messages", !hushed, cx)
+        let sounds = switch("sounds", "Sounds", !hushed, cx)
             .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Hush(!hushed))));
-        let heard = "A short sound when you send or get something, and when someone joins or leaves your call.";
+        let sounds =
+            row(about("Sounds", "Short ones. Choose what for, and hear each when you turn it on.", cx), sounds);
+        let sounds = div().flex().flex_col().gap(px(14.)).child(sounds).when(!hushed, |el| {
+            let has_keys = cfg!(any(windows, target_os = "linux"));
+            let each = Cue::SWITCHED.into_iter().filter(|cue| has_keys || *cue != Cue::On);
+            let each: Vec<_> = each.map(|cue| self.cue(cue, cx)).collect();
+            el.child(div().flex().flex_col().gap(px(10.)).pl(px(16.)).children(each))
+        });
         let test = self.people.on_call.is_none().then(|| {
             let label = if testing { "Stop" } else { "Hear yourself" };
             let test = button("test-mic", label, Tone::Quiet, cx)
@@ -481,46 +580,48 @@ impl Root {
                     .child(self.devices("Speaker", speakers, speaker, cx, |choice, id| choice.speaker = id))
             })
             .child(row(about("Quieten noise", "Fans, keys and streets are left out of your voice.", cx), noise))
-            .child(row(about("Sounds for messages", heard, cx), sounds))
+            .child(sounds)
             .children(test)
     }
 
-    #[cfg(windows)]
-    fn choose_shortcuts(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let choose = button("open-shortcuts", "Set up", Tone::Quiet, cx)
-            .on_click(cx.listener(|root, _, _, cx| root.show_sheet(Sheet::Shortcuts, cx)));
-        Some(row(about("Shortcuts", "Keys to talk, mute and chat from any window or game.", cx), choose))
-    }
-
-    #[cfg(not(windows))]
-    fn choose_shortcuts(&self, _: &mut Context<Self>) -> Option<Div> {
-        None
-    }
-
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn while_closed(&self, cx: &mut Context<Self>) -> Option<Div> {
         Some(self.staying(cx))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn while_closed(&self, _: &mut Context<Self>) -> Option<Div> {
         None
     }
 
     fn version(&self, cx: &mut Context<Self>) -> Div {
         let ours = format!("Tincan {}", env!("CARGO_PKG_VERSION"));
-        let Some(version) = &self.newer else {
-            return div().text_color(palette(cx).soft).text_size(px(14.)).child(ours);
+        let version = match &self.newer {
+            None => div().text_color(palette(cx).soft).text_size(px(14.)).child(ours),
+            Some(version) => {
+                let news = match self.coming {
+                    None => format!("Tincan {version} is out."),
+                    Some(100) => format!("Tincan {version} is here. It starts when you quit and open Tincan again."),
+                    Some(part) => format!("Getting Tincan {version}: {part}%"),
+                };
+                let update = self.coming.is_none().then(|| {
+                    button("update", UPDATES, Tone::Thread, cx)
+                        .on_click(cx.listener(|root, _, _, cx| root.get_newer(cx)))
+                });
+                row(about(ours, news, cx), div().children(update))
+            }
         };
-        let news = match self.coming {
-            None => format!("Tincan {version} is out."),
-            Some(100) => format!("Tincan {version} is here. It starts when you quit and open Tincan again."),
-            Some(part) => format!("Getting Tincan {version}: {part}%"),
-        };
-        let update = self.coming.is_none().then(|| {
-            button("update", UPDATES, Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.get_newer(cx)))
+        let renews = self.people.saved.renews;
+        let renew = RENEWS.then(|| {
+            let turn = switch("renew", "Update by itself", renews, cx).on_click(cx.listener(move |root, _, _, cx| {
+                root.handle.tell(Command::Renew(!renews));
+                root.people.saved.renews = !renews;
+                root.renew(cx);
+            }));
+            let says = "Gets a new version when there is one, and uses it the next time Tincan opens.";
+            row(about("Update by itself", says, cx), turn).items_start()
         });
-        row(about(ours, news, cx), div().children(update))
+        div().flex().flex_col().gap(px(24.)).children(renew).child(version)
     }
 
     fn test_mic(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -528,7 +629,9 @@ impl Root {
         if on && !crate::android::may_record() {
             return self.say("Allow the microphone, then press it again.", cx);
         }
-        if let Some(Sheet::Sound { testing, .. }) = &mut self.sheet {
+        if let Some(Sheet::Settings { testing, .. }) = &mut self.sheet
+            && *testing != on
+        {
             *testing = on;
             self.handle.tell(Command::TestMic(on));
         }
@@ -647,7 +750,7 @@ impl Root {
             .child(div().w_full().text_color(colors.soft).child(about))
     }
 
-    fn settings(&self, name: Entity<TextField>, line: Entity<TextField>, cx: &mut Context<Self>) -> Div {
+    fn about_me(&self, name: Entity<TextField>, line: Entity<TextField>, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let saved = &self.people.saved;
         let save = button("save", "Save", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.save_me(cx)));
@@ -679,22 +782,6 @@ impl Root {
                     .line_height(px(20.))
                     .child("Anyone who knows your username sees your name, this line and your photo."),
             );
-        let online = switch("online", "Reach people anywhere", saved.online, cx)
-            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Online(!root.people.saved.online))));
-        let hidden = switch("hidden", "Hide on this network", saved.hidden, cx)
-            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Hide(!root.people.saved.hidden))));
-        let folder = button("folder", "Change", Tone::Quiet, cx).on_click(cx.listener(|_, _, _, cx| {
-            let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
-            let chosen = cx.prompt_for_paths(options);
-            cx.spawn(async move |this, cx| {
-                if let Ok(Ok(Some(paths))) = chosen.await
-                    && let Some(path) = paths.into_iter().next()
-                {
-                    this.update(cx, |root, _| root.handle.tell(Command::Downloads(path))).ok();
-                }
-            })
-            .detach();
-        }));
         let account = match &saved.username {
             Some(username) => {
                 let renew = button("renew", "New password", Tone::Quiet, cx)
@@ -718,29 +805,64 @@ impl Root {
                 row(about("You are not logged in", text, cx), enter)
             }
         };
-        let sound =
-            button("open-sound", "Set up", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.open_sound(cx)));
+        div().flex().flex_col().gap(px(24.)).child(me).child(account)
+    }
+
+    fn files(&self, cx: &mut Context<Self>) -> Div {
+        let rushes = switch("rushes", "Send dropped files at once", self.people.saved.rushes, cx)
+            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Rush(!root.people.saved.rushes))));
+        let folder = button("folder", "Change", Tone::Quiet, cx).on_click(cx.listener(|_, _, _, cx| {
+            let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+            let chosen = cx.prompt_for_paths(options);
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(paths))) = chosen.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    this.update(cx, |root, _| root.handle.tell(Command::Downloads(path))).ok();
+                }
+            })
+            .detach();
+        }));
         let lists =
             button("open-lists", "Change", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.open_lists(cx)));
-        let link = button("link", "Copy", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.copy_link(cx)));
-        let downloads = about("Files are saved in", saved.downloads.display().to_string(), cx);
+        let downloads = about("Files are saved in", self.people.saved.downloads.display().to_string(), cx);
         div()
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(me)
-            .child(account)
-            .child(row(about("Sound", "Microphone, speaker and noise.", cx), sound))
-            .children(self.choose_shortcuts(cx))
-            .child(row(
-                about("Friend lists", "Who belongs together, and whose files are saved by themselves.", cx),
-                lists,
-            ))
             .child(match cfg!(target_os = "android") {
                 true => downloads,
                 false => row(downloads, folder),
             })
-            .children(self.while_closed(cx))
+            .when(!cfg!(target_os = "android"), |el| {
+                let text = "Otherwise what you drop on a chat waits above the field until you press Enter.";
+                el.child(row(about("Send dropped files at once", text, cx), rushes))
+            })
+            .child(row(
+                about("Friend lists", "Who belongs together, and whose files are saved by themselves.", cx),
+                lists,
+            ))
+    }
+
+    fn network(&self, relay: Entity<TextField>, cx: &mut Context<Self>) -> Div {
+        let saved = &self.people.saved;
+        let online = switch("online", "Reach people anywhere", saved.online, cx)
+            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Online(!root.people.saved.online))));
+        let hidden = switch("hidden", "Hide on this network", saved.hidden, cx)
+            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Hide(!root.people.saved.hidden))));
+        let link = button("link", "Copy", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.copy_link(cx)));
+        let keep =
+            button("keep-relay", "Save", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.keep_relay(cx)));
+        let own = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(about("A relay of your own", RELAY, cx))
+            .child(div().flex().items_center().gap(px(12.)).child(well(relay, cx).flex_1().min_w_0()).child(keep));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.))
             .child(row(about("Reach people anywhere", ONLINE, cx), online).items_start())
             .child(
                 row(
@@ -761,6 +883,10 @@ impl Root {
                 ),
                 link,
             ))
-            .child(self.version(cx))
+            .when(saved.online, |el| el.child(own))
+    }
+
+    fn about_app(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_col().gap(px(24.)).children(self.while_closed(cx)).child(self.version(cx))
     }
 }

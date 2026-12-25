@@ -40,6 +40,10 @@ pub fn lively() -> SpringConfig {
     SpringConfig::new(320., 22., 1.)
 }
 
+pub fn swift() -> SpringConfig {
+    SpringConfig::new(900., 60., 1.)
+}
+
 pub fn gentle() -> SpringConfig {
     SpringConfig::new(210., 26., 1.)
 }
@@ -103,6 +107,27 @@ pub fn icon_button(id: impl Into<ElementId>, name: &'static str, label: &'static
         .active(|s| s.opacity(0.6))
         .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
         .child(icon(name, 20., ink))
+}
+
+pub fn raised_button(id: impl Into<ElementId>, name: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+    let colors = palette(cx);
+    let edge = colors.thread.blend(black().opacity(0.45));
+    let light = div().absolute().top(px(1.)).left(px(6.)).right(px(6.)).h(px(1.5)).rounded(px(1.)).bg(colors.fibre);
+    pressable(div().id(id), label, cx)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(40.))
+        .rounded(RADIUS)
+        .bg(colors.thread)
+        .shadow(vec![BoxShadow::new(Pixels::ZERO, px(3.), edge)])
+        .hover(|s| s.opacity(0.88))
+        .active(|s| s.top(px(2.)).shadow_none())
+        .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+        .child(light)
+        .child(icon(name, 20., colors.on_thread))
 }
 
 pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {

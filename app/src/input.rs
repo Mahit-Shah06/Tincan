@@ -71,6 +71,7 @@ pub fn bind_keys(cx: &mut App) {
 pub enum FieldEvent {
     Changed,
     Submitted,
+    Steered(isize),
     Pasted(ClipboardItem),
 }
 
@@ -138,6 +139,7 @@ pub struct TextField {
     long: bool,
     scroll: ScrollHandle,
     follows: bool,
+    pub steers: bool,
 }
 
 impl EventEmitter<FieldEvent> for TextField {}
@@ -158,6 +160,7 @@ impl TextField {
             long: false,
             scroll: ScrollHandle::new(),
             follows: false,
+            steers: false,
         }
     }
 
@@ -230,6 +233,17 @@ impl TextField {
         cx.notify();
     }
 
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, text, window, cx);
+    }
+
+    pub fn replace(&mut self, range: Range<usize>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection = range;
+        self.reversed = false;
+        self.marked = None;
+        self.insert(text, window, cx);
+    }
+
     pub fn hint(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
         if self.placeholder != placeholder {
             self.placeholder = placeholder;
@@ -242,7 +256,7 @@ impl TextField {
         self.select_to(self.content.len(), window, cx);
     }
 
-    fn cursor(&self) -> usize {
+    pub fn cursor(&self) -> usize {
         if self.reversed { self.selection.start } else { self.selection.end }
     }
 
@@ -296,10 +310,16 @@ impl TextField {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.steers {
+            return cx.emit(FieldEvent::Steered(-1));
+        }
         if self.long { self.move_to(self.beside(-1.), window, cx) } else { cx.propagate() }
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.steers {
+            return cx.emit(FieldEvent::Steered(1));
+        }
         if self.long { self.move_to(self.beside(1.), window, cx) } else { cx.propagate() }
     }
 

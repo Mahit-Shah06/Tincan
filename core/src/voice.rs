@@ -2,12 +2,13 @@ use crate::{node::Road, saved::Choice};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use cpal::{
-    BufferSize, DeviceId, ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamConfig,
-    SupportedStreamConfig,
+    BufferSize, DeviceDescription, DeviceDirection, DeviceId, ErrorKind, FromSample, Sample, SampleFormat, SizedSample,
+    StreamConfig, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use iroh::{EndpointId, endpoint::Connection};
 use opus::{Application, Bitrate, Channels, Decoder, Encoder};
+use serde::{Deserialize, Serialize};
 use sonora::{
     AudioProcessing, Config, StreamConfig as Format,
     config::{
@@ -238,7 +239,7 @@ impl Tape {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Cue {
     Sent,
     Received,
@@ -249,6 +250,12 @@ pub enum Cue {
 }
 
 impl Cue {
+    pub const SWITCHED: [Self; 5] = [Self::Sent, Self::Received, Self::Joined, Self::Left, Self::On];
+
+    pub fn switch(self) -> Self {
+        if self == Self::Off { Self::On } else { self }
+    }
+
     fn notes(self) -> &'static [(f32, f32, f32)] {
         match self {
             Self::Sent => &[(0., 704., 0.16)],
@@ -547,12 +554,35 @@ pub struct Device {
 
 pub fn devices() -> (Vec<Device>, Vec<Device>) {
     let host = cpal::default_host();
-    let named = |device: cpal::Device| {
-        Some(Device { id: device.id().ok()?.to_string(), name: device.description().ok()?.name().to_owned() })
+    let named = |device: cpal::Device, records: bool| {
+        let (id, about) = (device.id().ok()?.to_string(), device.description().ok()?);
+        is_real(&id, &about, records).then(|| Device { id, name: about.name().to_owned() })
     };
-    let microphones = host.input_devices().into_iter().flatten().filter_map(named).collect();
-    let speakers = host.output_devices().into_iter().flatten().filter_map(named).collect();
-    (microphones, speakers)
+    let microphones = host.input_devices().into_iter().flatten().filter_map(|device| named(device, true));
+    let speakers = host.output_devices().into_iter().flatten().filter_map(|device| named(device, false));
+    (shortened(microphones.collect()), shortened(speakers.collect()))
+}
+
+fn shortened(devices: Vec<Device>) -> Vec<Device> {
+    let short = |device: &Device| device.name.rsplit_once(" Controller ").map(|(_, name)| name.to_owned());
+    let shorts: Vec<_> = devices.iter().map(|device| short(device).unwrap_or(device.name.clone())).collect();
+    let name = |(ix, device): (usize, Device)| match shorts.iter().filter(|other| **other == shorts[ix]).count() {
+        1 => Device { name: shorts[ix].clone(), ..device },
+        _ => device,
+    };
+    devices.into_iter().enumerate().map(name).collect()
+}
+
+fn is_real(id: &str, about: &DeviceDescription, records: bool) -> bool {
+    match id.split_once(':') {
+        Some(("pipewire", _)) if records => about.direction() == DeviceDirection::Input && about.driver().is_some(),
+        Some(("pipewire", _)) => about.direction() == DeviceDirection::Duplex && about.driver().is_some(),
+        Some(("alsa", id)) => {
+            let card = id.strip_prefix("plughw:CARD=");
+            card.is_some_and(|card| !card.starts_with(|first: char| first.is_ascii_digit()))
+        }
+        _ => true,
+    }
 }
 
 fn chosen(id: Option<&String>) -> Option<cpal::Device> {

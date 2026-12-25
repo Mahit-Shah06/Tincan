@@ -5,10 +5,18 @@ mod assets;
 mod card;
 mod clock;
 mod cord;
+mod crop;
+mod gaze;
 mod hunt;
 mod input;
+#[cfg(target_os = "linux")]
+mod keys;
 mod linen;
 mod links;
+#[cfg(target_os = "linux")]
+mod login;
+mod mention;
+mod offline;
 #[cfg(windows)]
 mod over;
 mod pane;
@@ -16,16 +24,21 @@ mod pane;
 mod pc;
 mod people;
 mod photo;
+mod reel;
 mod screen;
 mod sheet;
 mod shelf;
 mod side;
 #[cfg(windows)]
 mod small;
+mod smile;
+mod sticker;
 mod stitch;
+mod swipe;
 mod talk;
 mod theme;
 mod ui;
+mod unfold;
 mod writing;
 
 use futures::channel::mpsc::UnboundedReceiver;
@@ -50,6 +63,10 @@ pub fn run() -> anyhow::Result<()> {
             folders.context("There is no home folder to keep data in.")?.data_dir().into()
         }
     };
+    #[cfg(target_os = "linux")]
+    if keys::is_told_elsewhere(&home) {
+        return Ok(());
+    }
     #[cfg(windows)]
     let (news, heard) = futures::channel::mpsc::unbounded();
     #[cfg(windows)]
@@ -124,6 +141,10 @@ fn start(
     };
     cx.open_window(options, |window, cx| {
         cx.new(|cx| {
+            #[cfg(target_os = "linux")]
+            if login::starts_hidden() {
+                window.on_next_frame(|window, _| window.minimize_window());
+            }
             app::Root::new(
                 home,
                 handle,

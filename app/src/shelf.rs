@@ -1,7 +1,7 @@
 use crate::app::{Root, cluster};
 use crate::linen::{cloth, patch, sewn};
 use crate::people::Face;
-use crate::sheet::Sheet;
+use crate::sheet::{Sheet, Tab};
 use crate::side::presence;
 use crate::theme::palette;
 use crate::ui::*;
@@ -58,7 +58,7 @@ impl Root {
                     .when(!own.is_empty(), |el| el.child(self.shelf("Your devices", own, window, cx)))
                     .when(!online.is_empty(), |el| el.child(self.shelf("Online", online, window, cx)))
                     .when(!groups.is_empty(), |el| el.child(spread("Groups", groups, cx)))
-                    .when(!away.is_empty(), |el| el.child(self.shelf("Offline", away, window, cx))),
+                    .children(self.offline(away, sought.is_some(), window, cx)),
             );
         div()
             .id("shelf")
@@ -98,6 +98,18 @@ impl Root {
         spread(name, faces, cx)
     }
 
+    fn offline(&self, away: Vec<Face>, sought: bool, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let many = away.len();
+        let faces = self.tuck_away(away, sought);
+        let faces: Vec<_> = faces.into_iter().map(|face| self.on_cloth(face, window, cx)).collect();
+        if many == 0 || sought {
+            return (many > 0).then(|| spread("Offline", faces, cx));
+        }
+        let name = heading("Offline", cx);
+        let name = div().flex().child(self.tuck_button(name, palette(cx).soft, many, cx));
+        Some(under(name, faces))
+    }
+
     fn on_cloth(&self, face: Face, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = palette(cx);
         let (id, place) = (face.id, Place::Peer(face.id));
@@ -135,8 +147,7 @@ impl Root {
         }))
         .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)))
         .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
-            root.go(Some(place), window, cx);
-            root.send(place, paths.paths().to_vec(), cx);
+            root.dropped(place, paths, window, cx);
         }))
         .into_any_element()
     }
@@ -156,7 +167,7 @@ impl Root {
                 let color = if status.is_some() { colors.good } else { colors.soft };
                 let status = status.unwrap_or_else(|| match there {
                     0 => "Nobody online".into(),
-                    there => format!("{there} of {} online", faces.len()),
+                    _ => self.people.who_is_online(place),
                 });
                 let figure = cluster(&faces, SIDE).when(there == 0, |el| el.opacity(0.5));
                 spot(
@@ -170,8 +181,7 @@ impl Root {
                 )
                 .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)))
                 .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
-                    root.go(Some(place), window, cx);
-                    root.send(place, paths.paths().to_vec(), cx);
+                    root.dropped(place, paths, window, cx);
                 }))
                 .into_any_element()
             })
@@ -225,7 +235,7 @@ impl Root {
             .on_click(cx.listener(|root, _, window, cx| root.open_gather(window, cx)));
         let settings = on_tin("settings", "settings", "Settings", cx)
             .tooltip(|_, cx| cx.new(|_| Tip("Settings")).into())
-            .on_click(cx.listener(|root, _, window, cx| root.open_settings(window, cx)));
+            .on_click(cx.listener(|root, _, window, cx| root.open_settings(Tab::You, window, cx)));
         let by_link = matches!((self.people.online, &saved.username), (Reach::Off, _) | (_, None));
         let copy_label = if by_link { "Copy my link" } else { "Copy my username" };
         let copy =
@@ -396,11 +406,11 @@ fn spot(
 }
 
 fn spread(name: &'static str, patches: Vec<AnyElement>, cx: &App) -> Div {
-    div()
-        .max_w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(heading(name, cx))
-        .child(div().flex().flex_wrap().gap_x(px(10.)).gap_y(px(20.)).children(patches))
+    under(heading(name, cx), patches)
+}
+
+fn under(name: impl IntoElement, patches: Vec<AnyElement>) -> Div {
+    let patches =
+        (!patches.is_empty()).then(|| div().flex().flex_wrap().gap_x(px(10.)).gap_y(px(20.)).children(patches));
+    div().max_w_full().flex().flex_col().gap(px(16.)).child(name).children(patches)
 }

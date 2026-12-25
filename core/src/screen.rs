@@ -28,6 +28,7 @@ use xcap::{FrameReceiver, Monitor, VideoRecorder, Window, image::RgbaImage};
 pub const SCREEN: u8 = 2;
 
 pub(crate) const SMALL: usize = 480;
+const WHOLE: usize = 1920;
 const LARGEST: usize = 8 * 1024 * 1024;
 const MOST_WAITING: usize = 60;
 #[cfg(any(windows, target_os = "macos"))]
@@ -40,6 +41,7 @@ const UNSEEN: Duration = Duration::from_millis(200);
 const GLIMPSE: Duration = Duration::from_secs(1);
 const LEFT_ALONE: Duration = Duration::from_secs(3);
 const MIRRORED: Duration = Duration::from_millis(100);
+const MIRRORED_WHOLE: Duration = Duration::from_millis(30);
 #[cfg(windows)]
 const PROOF: usize = 8;
 const CLOGGED: Duration = Duration::from_millis(250);
@@ -164,11 +166,17 @@ fn is_wayland() -> bool {
 
 fn small(image: RgbaImage) -> Option<Arc<Picture>> {
     let (width, height) = (image.width() as usize, image.height() as usize);
-    miniature(&mut Resizer::new(), image.into_raw(), width, height).ok().map(Arc::new)
+    miniature(&mut Resizer::new(), image.into_raw(), width, height, SMALL).ok().map(Arc::new)
 }
 
-fn miniature(resizer: &mut Resizer, pixels: Vec<u8>, width: usize, height: usize) -> Result<Picture> {
-    let (mut bgra, (width, height)) = fit(resizer, pixels, width, height, SMALL)?;
+pub(crate) fn miniature(
+    resizer: &mut Resizer,
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+    widest: usize,
+) -> Result<Picture> {
+    let (mut bgra, (width, height)) = fit(resizer, pixels, width, height, widest)?;
     bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
     Ok(Picture { width: width as u32, height: height as u32, bgra })
 }
@@ -421,16 +429,24 @@ impl Viewers {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preview {
+    #[default]
+    Off,
+    Small,
+    Whole,
+}
+
 struct Mirror {
     view: View,
-    wanted: Arc<AtomicBool>,
+    wanted: Arc<Mutex<Preview>>,
     drew: Box<dyn Fn() + Send>,
 }
 
 pub struct Share {
     viewers: Arc<Viewers>,
     wanted: Arc<Mutex<Option<(What, Style)>>>,
-    mirrored: Arc<AtomicBool>,
+    mirrored: Arc<Mutex<Preview>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -456,8 +472,8 @@ impl Share {
         *self.wanted.lock().unwrap() = Some((what, style));
     }
 
-    pub fn mirror(&self, on: bool) {
-        self.mirrored.store(on, Relaxed);
+    pub fn mirror(&self, preview: Preview) {
+        *self.mirrored.lock().unwrap() = preview;
     }
 
     pub fn show_to(&self, people: &[(EndpointId, Connection, Arc<Road>)]) {
@@ -609,13 +625,13 @@ fn recorder(monitor: &Monitor) -> Result<(VideoRecorder, FrameReceiver)> {
     Ok(monitor.video_recorder()?)
 }
 
-enum Feed {
+pub(crate) enum Feed {
     Screen(VideoRecorder, FrameReceiver),
     Window(Window, Vec<u8>),
 }
 
 impl Feed {
-    fn open(what: What) -> Result<Self> {
+    pub(crate) fn open(what: What) -> Result<Self> {
         match what {
             What::Screen(id) => {
                 let monitors = Monitor::all().context("The screen cannot be seen.")?;
@@ -631,7 +647,7 @@ impl Feed {
         }
     }
 
-    fn next(&mut self) -> Result<Option<(Vec<u8>, usize, usize)>> {
+    pub(crate) fn next(&mut self) -> Result<Option<(Vec<u8>, usize, usize)>> {
         match self {
             Self::Screen(_, frames) => match frames.recv_timeout(QUIET) {
                 Ok(frame) => Ok(Some((frame.raw, frame.width as usize, frame.height as usize))),
@@ -672,7 +688,7 @@ pub(crate) trait Studio {
     fn print_small(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>>;
     fn add_small(&mut self, rung: Option<Rung>) -> Result<()>;
     fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()>;
-    fn glimpse(&mut self) -> Result<Option<Picture>>;
+    fn glimpse(&mut self, widest: usize) -> Result<Option<Picture>>;
     fn can_fail(&self) -> bool;
 }
 
@@ -769,12 +785,12 @@ impl Studio for Plain {
         Ok(())
     }
 
-    fn glimpse(&mut self) -> Result<Option<Picture>> {
+    fn glimpse(&mut self, widest: usize) -> Result<Option<Picture>> {
         let (pixels, width, height) = match (&self.seen, &self.drawn) {
             (Some((pixels, width, height)), _) | (None, Some((pixels, (width, height)))) => (pixels, *width, *height),
             (None, None) => return Ok(None),
         };
-        miniature(&mut self.resizer, pixels.clone(), width, height).map(Some)
+        miniature(&mut self.resizer, pixels.clone(), width, height, widest).map(Some)
     }
 
     fn can_fail(&self) -> bool {
@@ -795,6 +811,11 @@ fn studio(what: What, smooth: bool, rung: Rung) -> Result<Box<dyn Studio>> {
         Ok(card) => return Ok(Box::new(card)),
         Err(error) => log::warn!("the graphics card does not record: {error:#}"),
     }
+    #[cfg(target_os = "linux")]
+    match crate::vaapi::ready() {
+        Ok(card) => return Ok(Box::new(card(what, rung)?)),
+        Err(error) => log::info!("the graphics card does not record: {error:#}"),
+    }
     Ok(Box::new(Plain::open(what, smooth, rung)?))
 }
 
@@ -807,6 +828,7 @@ struct Recording<'a> {
     viewers: &'a Viewers,
     mirror: &'a Mirror,
     mirrored: Instant,
+    preview: Preview,
     stale: bool,
     still: usize,
     split: bool,
@@ -831,6 +853,7 @@ impl<'a> Recording<'a> {
             viewers,
             mirror,
             mirrored: now,
+            preview: Preview::Off,
             stale: false,
             still: 0,
             split: false,
@@ -913,12 +936,18 @@ impl<'a> Recording<'a> {
     }
 
     fn reflect(&mut self) {
-        let is_due = self.stale && self.mirrored.elapsed() >= MIRRORED;
-        if !is_due || !self.mirror.wanted.load(Relaxed) || !self.mirror.view.is_watched() {
+        let wanted = *self.mirror.wanted.lock().unwrap();
+        self.stale |= std::mem::replace(&mut self.preview, wanted) != wanted;
+        let (widest, pause) = match wanted {
+            Preview::Off => return,
+            Preview::Small => (SMALL, MIRRORED),
+            Preview::Whole => (WHOLE, MIRRORED_WHOLE),
+        };
+        if !self.stale || self.mirrored.elapsed() < pause || !self.mirror.view.is_watched() {
             return;
         }
         (self.stale, self.mirrored) = (false, Instant::now());
-        match self.studio.glimpse() {
+        match self.studio.glimpse(widest) {
             Ok(Some(picture)) => {
                 if self.mirror.view.put(picture) {
                     (self.mirror.drew)();
@@ -1283,7 +1312,7 @@ mod tests {
             Ok(())
         }
 
-        fn glimpse(&mut self) -> Result<Option<Picture>> {
+        fn glimpse(&mut self, _: usize) -> Result<Option<Picture>> {
             Ok(None)
         }
 

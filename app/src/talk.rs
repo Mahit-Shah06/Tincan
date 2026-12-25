@@ -5,6 +5,7 @@ use crate::links::{linked, links, open_link};
 use crate::pane::kept;
 use crate::people::{Entry, Face, Moving, What, signal_name};
 use crate::sheet::SearchHere;
+use crate::sheet::Tab;
 use crate::theme::{paint, palette};
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -14,7 +15,10 @@ use tincan_core::{Command, EndpointId, Flow, Place, Reaction, Said, Standing, Tr
 const BAR: f32 = 64.;
 const WIDEST: Pixels = px(560.);
 const COLUMN: Pixels = px(880.);
+const WRITES: f32 = 24.;
+const STITCHES: usize = 3;
 const A_WHILE: u64 = 5 * 60 * 1000;
+const FOLDS: Duration = Duration::from_millis(180);
 const REACTIONS: [(Reaction, &str); 6] = [
     (Reaction::Heart, "Love it"),
     (Reaction::Yes, "Yes"),
@@ -49,7 +53,7 @@ impl Root {
     pub fn talk_page(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = palette(cx);
         let faces = self.people.others(place);
-        let lines: Vec<_> = faces.iter().filter_map(|face| self.people.line(face)).collect();
+        let lines: Vec<_> = faces.iter().filter_map(|face| self.people.line(place, face)).collect();
         if let Some(cords) = &self.cords {
             cords.update(cx, |cords, cx| cords.show(lines, cx));
         }
@@ -82,7 +86,8 @@ impl Root {
         };
         let lines = div().absolute().inset_0().child(kept(&self.lines_pane, window));
         let lines = div().relative().flex_1().min_h_0().child(lines);
-        let talk = div().flex().flex_col().child(lines).children(inside);
+        let writes = self.who_writes(place, if panels { 14. } else { 28. }, cx);
+        let talk = div().flex().flex_col().child(lines).child(writes).children(inside);
         div()
             .id("talk")
             .relative()
@@ -95,9 +100,8 @@ impl Root {
                     .pr(GAP)
                     .pb(GAP + edges(window).bottom)
             })
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(colors.thread.opacity(0.12)))
-            .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, _, cx| {
-                root.send(place, paths.paths().to_vec(), cx);
+            .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
+                root.dropped(place, paths, window, cx);
             }))
             .child(
                 div()
@@ -113,9 +117,31 @@ impl Root {
                     .children(self.closed_screens(place, cx))
                     .children(self.own_screen(place, window, cx))
                     .child(self.beside_screens(place, talk, window, cx))
+                    .children(cx.has_active_drag().then(|| self.drop_hint(place, cx)))
                     .when(paned, |el| el.child(round_off(colors.tin)).child(seam(12., colors.ink.opacity(0.3)))),
             )
             .children(below)
+    }
+
+    fn who_writes(&self, place: Place, beside: f32, cx: &App) -> impl IntoElement + use<> {
+        let colors = palette(cx);
+        let who = self.people.typing(place);
+        let to = if who.is_some() { WRITES } else { 0. };
+        let row = div().w_full().max_w(COLUMN).px(px(beside)).children(who.map(|who| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .text_size(px(13.))
+                .line_height(px(WRITES))
+                .text_color(colors.soft)
+                .child(stitching(colors.thread, cx))
+                .child(div().min_w_0().truncate().child(who))
+        }));
+        let row = div().flex().flex_none().justify_center().overflow_hidden().child(row);
+        row.with_spring(place_key(place), SpringAnimation::new(gentle()).to(to), |el, tall: f32| {
+            el.h(px(tall.max(0.))).opacity((tall / WRITES).clamp(0., 1.))
+        })
     }
 
     pub fn lines(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -139,7 +165,18 @@ impl Root {
             let hint = div().min_w_0().max_w(px(380.)).text_center().text_color(palette(cx).soft).child(hint);
             div().absolute().inset_0().flex().items_center().justify_center().p(px(30.)).child(hint)
         });
-        div().relative().size_full().child(entries).children(hint).into_any_element()
+        div()
+            .id("lines")
+            .relative()
+            .size_full()
+            .on_click(cx.listener(|root, _, _, cx| root.put_away(cx)))
+            .on_scroll(cx.listener(|root, _, _, cx| root.put_away(cx)))
+            .on_mouse_move(cx.listener(Self::drag_message))
+            .on_mouse_up(MouseButton::Left, cx.listener(|root, _, window, cx| root.let_go(window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|root, _, window, cx| root.let_go(window, cx)))
+            .child(entries)
+            .children(hint)
+            .into_any_element()
     }
 
     fn head(
@@ -222,8 +259,8 @@ impl Root {
                 .child(act)
         });
         head.h(px(BAR + strip) + above)
-            .child(patches)
             .children(self.cords.clone().map(|cords| div().absolute().inset_0().child(cords)))
+            .child(patches)
             .children(middle)
     }
 
@@ -240,17 +277,15 @@ impl Root {
 
     fn names(&self, place: Place, faces: &[Face], narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = palette(cx);
-        let there = faces.iter().filter(|face| face.is_here()).count();
         let ringing = self.people.calls.get(&place).is_none_or(Vec::is_empty);
         let status = match (place, faces) {
-            _ if self.people.typing(place).is_some() => self.people.typing(place).unwrap_or_default(),
             _ if self.people.on_call == Some(place) && self.people.lost => "Reconnecting".to_owned(),
             (Place::Peer(_), _) if self.people.on_call == Some(place) && ringing => "Calling".to_owned(),
             (Place::Peer(_), [face]) => match face.handle() {
                 Some(handle) if !narrow => format!("{}, {handle}", face.status()),
                 _ => face.status().to_owned(),
             },
-            _ => format!("{there} of {} online", faces.len()),
+            _ => self.people.who_is_online(place),
         };
         let open = faces.iter().any(Face::is_open);
         let strength = match (place, faces) {
@@ -422,20 +457,24 @@ impl Root {
                 root.open_share(cx);
             },
         ));
-        let stop = icon_button("stop-sharing", "monitor-x", "Stop sharing", cx)
+        let stop = raised_button("stop-sharing", "monitor-x", "Stop sharing", cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Share(None))));
         let sound = icon_button("sound", "volume-2", "Sound", cx).on_click(cx.listener(|root, _, window, cx| {
             if root.filling {
                 root.fill(false, window, cx);
             }
-            root.open_sound(cx);
+            root.open_settings(Tab::Sound, window, cx);
         }));
         let (name, label) = match self.filling {
             true => ("minimize", "Back to the window"),
             false => ("maximize", "Fill the screen"),
         };
-        let fill = icon_button("fill", name, label, cx)
-            .on_click(cx.listener(|root, _, window, cx| root.fill(!root.filling, window, cx)));
+        let fill = icon_button("fill", name, label, cx).on_click(cx.listener(|root, _, window, cx| {
+            match root.filling || !root.screens.is_empty() {
+                true => root.fill(!root.filling, window, cx),
+                false => root.fill_own(window, cx),
+            }
+        }));
         div()
             .flex()
             .flex_none()
@@ -445,7 +484,7 @@ impl Root {
             .when(!cfg!(target_os = "android"), |el| el.child(share))
             .when(sharing, |el| el.child(stop))
             .child(sound)
-            .when(!self.screens.is_empty(), |el| el.child(fill))
+            .when(self.screens.any(), |el| el.child(fill))
             .child(self.end_button(place, cx))
     }
 
@@ -542,12 +581,22 @@ impl Root {
                     .text_color(ink)
                     .cursor_pointer()
                     .children(quote)
-                    .child(linked(mark, text.clone()))
+                    .child(linked(mark, text.clone(), &self.callable(place), ink))
                     .on_click(cx.listener(move |root, _, _, cx| {
-                        root.picked = (root.picked != Some(mark)).then_some(mark);
-                        root.people.talk(place).list.remeasure();
-                        cx.notify();
+                        if root.was_swiped(mark) {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        let opens = root.picked != Some(mark);
+                        root.put_away(cx);
+                        root.picked = opens.then_some(mark);
                     }));
+                let folding = self.folding.as_ref().is_some_and(|(folding, _)| *folding == mark);
+                let bubble = div()
+                    .relative()
+                    .max_w_full()
+                    .child(bubble)
+                    .when(picked || folding, |el| el.child(self.floating(place, said, text.clone(), picked, cx)));
                 div()
                     .flex()
                     .flex_col()
@@ -556,7 +605,6 @@ impl Root {
                     .map(|el| if mine { el.items_end() } else { el.items_start() })
                     .child(bubble)
                     .children(self.reactions(place, said, cx))
-                    .when(picked, |el| el.child(self.acts_on(place, said, text.clone(), mine, cx)))
                     .into_any_element()
             }
             What::File(key) => match self.people.moving.get(key) {
@@ -593,17 +641,24 @@ impl Root {
             .when(mine, |el| el.flex_row_reverse())
             .when(in_group && !mine, |el| el.child(beside(from)))
             .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .when(mine, |el| el.items_end())
-                    .when(!mine, |el| el.items_start())
-                    .gap(px(4.))
-                    .children(named.map(|name| div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(name)))
-                    .child(content)
-                    .children(below),
+                self.swiped(
+                    &entry.what,
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .when(mine, |el| el.items_end())
+                        .when(!mine, |el| el.items_start())
+                        .gap(px(4.))
+                        .children(
+                            named.map(|name| div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(name)),
+                        )
+                        .child(content)
+                        .children(below),
+                    cx,
+                ),
             );
+        let row = self.swiping(place, &entry.what, row, cx);
         let row = match ix + 1 == talk.entries.len() {
             true => arriving(("arriving", entry.at), row).into_any_element(),
             false => row.into_any_element(),
@@ -707,21 +762,59 @@ impl Root {
                     .child(medal(with as usize, 28.))
                     .child(count.to_string()),
                 None => el
-                    .size(px(46.))
-                    .rounded(px(23.))
+                    .size(px(38.))
+                    .rounded(px(19.))
                     .when(mine, |el| el.bg(ink.opacity(0.16)))
-                    .child(medal(with as usize, 38.).group_hover(id, |s| s.top(px(-3.)))),
+                    .child(medal(with as usize, 30.).group_hover(id, |s| s.top(px(-3.)))),
             })
             .on_click(cx.listener(move |root, _, _, cx| {
                 root.handle.tell(Command::React(place, mark, with, !mine));
-                root.picked = None;
+                root.put_away(cx);
                 root.people.talk(place).list.remeasure();
                 cx.notify();
             }))
     }
 
+    pub fn put_away(&mut self, cx: &mut Context<Self>) {
+        let Some(mark) = self.picked.take() else { return };
+        if let Some(place) = self.page {
+            self.people.talk(place).list.remeasure();
+        }
+        let folded = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FOLDS).await;
+            this.update(cx, |root, cx| {
+                root.folding = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.folding = Some((mark, folded));
+        cx.notify();
+    }
+
+    fn floating(
+        &self,
+        place: Place,
+        said: &Said,
+        text: SharedString,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mine = self.me == Some(said.from);
+        let anchor = if mine { Anchor::BottomRight } else { Anchor::BottomLeft };
+        let (from, to) = if open { (0., 1.) } else { (1., 0.) };
+        let acts = self.acts_on(place, said, text, mine, cx).with_spring(
+            ("acts", said.mark),
+            SpringAnimation::new(if open { lively() } else { swift() }).to(to).from(from),
+            |el, shown: f32| el.top(px((1. - shown) * 26.)).opacity(shown.clamp(0., 1.)),
+        );
+        let acts = anchored().anchor(anchor).snap_to_window_with_margin(px(10.)).child(div().pb(px(6.)).child(acts));
+        div().absolute().top_0().map(|el| if mine { el.right_0() } else { el.left_0() }).child(deferred(acts))
+    }
+
     fn acts_on(&self, place: Place, said: &Said, text: SharedString, mine: bool, cx: &mut Context<Self>) -> Div {
         let mark = said.mark;
+        let colors = palette(cx);
         let reactions = REACTIONS.map(|reaction| {
             let given = said.reactions.iter().find(|(with, _)| *with == reaction.0);
             let given = given.is_some_and(|(_, people)| self.me.is_some_and(|me| people.contains(&me)));
@@ -734,20 +827,34 @@ impl Root {
         });
         let copy = icon_button("copy-text", "copy", "Copy", cx).on_click(cx.listener(move |root, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-            root.picked = None;
+            root.put_away(cx);
             root.say("Copied", cx);
         }));
         let edit = icon_button("edit-text", "pencil", "Change", cx)
             .on_click(cx.listener(move |root, _, window, cx| root.start_draft(Draft::Edit(mark), window, cx)));
         let erase = icon_button("erase-text", "trash-2", "Delete for everyone", cx).on_click(cx.listener(
             move |root, _, _, cx| {
-                root.picked = None;
+                root.put_away(cx);
                 root.handle.tell(Command::Erase(place, mark));
-                cx.notify();
             },
         ));
         let acts = div().flex().child(reply).children(link).child(copy).when(mine, |el| el.child(edit).child(erase));
-        div().flex().flex_wrap().items_center().gap_x(px(6.)).child(div().flex().children(reactions)).child(acts)
+        div()
+            .relative()
+            .occlude()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(4.))
+            .p(px(3.))
+            .rounded(px(14.))
+            .bg(colors.paper)
+            .border_1()
+            .border_color(colors.ink.opacity(0.18))
+            .text_color(colors.ink)
+            .shadow_md()
+            .child(div().flex().children(reactions))
+            .child(acts)
     }
 
     fn file(
@@ -762,10 +869,14 @@ impl Root {
         let group = matches!(transfer.place, Place::Group(_));
         let look = paint(if transfer.mine { self.me.unwrap_or(key.peer) } else { key.peer });
         let voice = transfer.voice();
+        if let Some(picture) = picture.clone().filter(|_| transfer.is_sticker()) {
+            return self.stuck(transfer, picture, cx);
+        }
         let plays = voice.is_some() && (transfer.mine || matches!(transfer.flow, Flow::Kept(_)));
         let heard = self.listening.filter(|(listened, _)| *listened == key).map(|(_, part)| part);
         let name = match transfer.names.as_slice() {
             _ if voice.is_some() => "Voice message".into(),
+            _ if transfer.is_sticker() => "Sticker".into(),
             [one] => one.clone(),
             [first, rest @ ..] => format!("{first} and {} more", rest.len()),
             [] => "Files".into(),
@@ -841,6 +952,11 @@ impl Root {
             icon_button("stop", "x", "Stop", cx)
                 .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Stop(key))))
         });
+        let place = transfer.place;
+        let erase = (transfer.mine && group && !stoppable).then(|| {
+            icon_button("erase-file", "trash-2", "Delete for everyone", cx)
+                .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Erase(place, key.id))))
+        });
         let hold = match transfer.flow {
             Flow::Going => Some(("pause", "Pause", Command::Pause as fn(TransferKey) -> Command)),
             Flow::Paused => Some(("play", "Go on", Command::Resume as fn(TransferKey) -> Command)),
@@ -883,6 +999,10 @@ impl Root {
             true => div().py(px(4.)).child(sewing(heard.unwrap_or(0.), colors.thread, colors.ink.opacity(0.35))),
             false => div().truncate().font_weight(FontWeight::SEMIBOLD).child(name),
         };
+        let kept = match &transfer.flow {
+            Flow::Kept(paths) if transfer.files == 1 => paths.first().cloned(),
+            _ => None,
+        };
         felt(14., cx)
             .w(px(400.))
             .max_w_full()
@@ -893,9 +1013,19 @@ impl Root {
             .children(picture.map(|image| {
                 let size = image.size(0);
                 let tall = 364. * size.height.0 as f32 / size.width.0.max(1) as f32;
-                let picture = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(px(8.));
+                let picture =
+                    img(ImageSource::Render(image)).id("picture").object_fit(ObjectFit::Contain).rounded(px(8.));
                 let picture = picture.absolute().inset_0().size_full();
-                div().relative().w_full().h(px(tall.min(320.))).child(picture)
+                div().id("look-closer").relative().w_full().h(px(tall.min(320.))).child(picture).children(kept.map(
+                    |path| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .id("closer")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |root, _, _, cx| root.gaze_at(key, path.clone(), cx)))
+                    },
+                ))
             }))
             .child(
                 div()
@@ -919,7 +1049,8 @@ impl Root {
                             .child(div().text_size(px(13.)).line_height(px(18.)).text_color(colors.soft).child(status)),
                     )
                     .children(hold)
-                    .children(stop),
+                    .children(stop)
+                    .children(erase),
             )
             .children(bar)
             .children(takers)
@@ -928,16 +1059,41 @@ impl Root {
     }
 }
 
+fn place_key(place: Place) -> ElementId {
+    let key = match place {
+        Place::Peer(id) => format!("who-writes-{id}"),
+        Place::Group(id) => format!("who-writes-{id}"),
+    };
+    ElementId::Name(key.into())
+}
+
+fn stitching(color: Hsla, cx: &App) -> AnyElement {
+    let stitches = move |along: f32| {
+        (0..STITCHES).map(move |n| {
+            let part = (along * (STITCHES + 1) as f32 - n as f32).clamp(0., 1.);
+            let lifted = (part * std::f32::consts::PI).sin();
+            let stitch = div().w(px(8.)).h(px(3.)).rounded(px(1.5)).bg(color.opacity(0.45 + 0.55 * lifted));
+            stitch.relative().top(px(-4. * lifted))
+        })
+    };
+    let row = div().flex().flex_none().items_center().gap(px(3.));
+    if cx.reduce_motion() {
+        return row.children(stitches(0.)).into_any_element();
+    }
+    let sewing = Animation::new(Duration::from_millis(1100)).repeat().with_max_fps(30.);
+    row.with_animation("stitching", sewing, move |el, along| el.children(stitches(along))).into_any_element()
+}
+
 fn column(within: Div) -> Div {
     div().w_full().flex().justify_center().child(within.w_full().max_w(COLUMN))
 }
 
 #[cfg(not(target_os = "android"))]
-fn reveal(path: &std::path::Path, cx: &App) {
+pub fn reveal(path: &std::path::Path, cx: &App) {
     cx.reveal_path(path);
 }
 
 #[cfg(target_os = "android")]
-fn reveal(path: &std::path::Path, _: &App) {
+pub fn reveal(path: &std::path::Path, _: &App) {
     crate::android::open_file(path);
 }

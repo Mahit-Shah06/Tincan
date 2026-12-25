@@ -18,7 +18,7 @@ fast_image_resize = { version = "6", features = ["only_u8x4"] }
 futures = "0.3"
 getrandom = "0.4"
 http = "1"
-iroh = "1.7"
+iroh = { version = "1.7", features = ["unstable-net-report"] }
 iroh-mdns-address-lookup = "0.6"
 log = "0.4"
 n0-future = "0.3"
@@ -33,6 +33,10 @@ sonora = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-websockets = { version = "0.13", features = ["client", "getrandom", "ring", "rustls-webpki-roots"] }
 xcap = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pipewire"] }
+libloading = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"

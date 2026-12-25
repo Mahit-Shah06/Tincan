@@ -114,6 +114,7 @@ impl Root {
                 let from = self.me.filter(|_| transfer.mine).unwrap_or(transfer.key.peer);
                 let text = match transfer.voice() {
                     Some(lasted) => format!("Voice message, {}", clock::lasted(lasted)),
+                    None if transfer.is_sticker() => "Sticker".into(),
                     None => transfer.names.join(", "),
                 };
                 (transfer.key.id, from, text)
