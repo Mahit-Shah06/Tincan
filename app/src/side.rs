@@ -2,7 +2,7 @@ use crate::app::{Root, cluster};
 use crate::linen::{patch, seam};
 use crate::pane::kept;
 use crate::people::Face;
-use crate::sheet::{Search, Sheet};
+use crate::sheet::{Search, Sheet, Tab};
 use crate::theme::{Palette, night, palette};
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -280,7 +280,7 @@ impl Root {
             .hover(move |s| s.bg(night.ink.opacity(0.14)))
             .tooltip(|_, cx| cx.new(|_| Tip("Settings")).into())
             .child(icon("settings", 19., night.ink))
-            .on_click(cx.listener(|root, _, window, cx| root.open_settings(window, cx)));
+            .on_click(cx.listener(|root, _, window, cx| root.open_settings(Tab::You, window, cx)));
         div().flex().flex_none().items_center().gap(px(4.)).child(mood).child(settings)
     }
 

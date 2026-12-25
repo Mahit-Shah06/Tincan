@@ -1,7 +1,7 @@
 use crate::app::{Root, cluster};
 use crate::linen::{cloth, patch, sewn};
 use crate::people::Face;
-use crate::sheet::Sheet;
+use crate::sheet::{Sheet, Tab};
 use crate::side::presence;
 use crate::theme::palette;
 use crate::ui::*;
@@ -235,7 +235,7 @@ impl Root {
             .on_click(cx.listener(|root, _, window, cx| root.open_gather(window, cx)));
         let settings = on_tin("settings", "settings", "Settings", cx)
             .tooltip(|_, cx| cx.new(|_| Tip("Settings")).into())
-            .on_click(cx.listener(|root, _, window, cx| root.open_settings(window, cx)));
+            .on_click(cx.listener(|root, _, window, cx| root.open_settings(Tab::You, window, cx)));
         let by_link = matches!((self.people.online, &saved.username), (Reach::Off, _) | (_, None));
         let copy_label = if by_link { "Copy my link" } else { "Copy my username" };
         let copy =

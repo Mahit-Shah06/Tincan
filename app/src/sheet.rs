@@ -30,17 +30,14 @@ pub fn bind_keys(cx: &mut App) {
 pub enum Sheet {
     Account(LogIn),
     Settings {
+        tab: Tab,
         name: Entity<TextField>,
         line: Entity<TextField>,
-    },
-    Share(Option<Vec<Preview>>),
-    Sound {
         microphones: Vec<Device>,
         speakers: Vec<Device>,
         testing: bool,
     },
-    #[cfg(windows)]
-    Shortcuts,
+    Share(Option<Vec<Preview>>),
     Check(EndpointId, Safety),
     Details(Place),
     Send(Vec<PathBuf>),
@@ -58,6 +55,27 @@ pub enum Sheet {
     Nick(EndpointId, Entity<TextField>),
     Rename(u64, Entity<TextField>),
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    You,
+    Sound,
+    #[cfg(any(windows, target_os = "linux"))]
+    Shortcuts,
+    Files,
+    Network,
+    App,
+}
+
+pub const TABS: &[(Tab, &str)] = &[
+    (Tab::You, "You"),
+    (Tab::Sound, "Sound"),
+    #[cfg(any(windows, target_os = "linux"))]
+    (Tab::Shortcuts, "Shortcuts"),
+    (Tab::Files, "Files"),
+    (Tab::Network, "Network"),
+    (Tab::App, "Tincan"),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Purpose {
@@ -81,17 +99,20 @@ pub struct Preview {
 
 impl Root {
     pub fn close_sheet(&mut self, cx: &mut Context<Self>) {
+        self.unfolded = false;
         self.sure = None;
         #[cfg(windows)]
         {
             self.pc.picking = None;
             self.watch_keys();
         }
+        #[cfg(target_os = "linux")]
+        self.stop_picking();
         match self.sheet.take() {
             Some(Sheet::Share(Some(shown))) => {
                 shown.into_iter().filter_map(|shown| shown.image).for_each(|image| cx.drop_image(image, None));
             }
-            Some(Sheet::Sound { testing: true, .. }) => self.handle.tell(Command::TestMic(false)),
+            Some(Sheet::Settings { testing: true, .. }) => self.handle.tell(Command::TestMic(false)),
             _ => {}
         }
         cx.notify();
@@ -182,7 +203,7 @@ impl Root {
         }
     }
 
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_settings(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let mine = self.people.saved.name.clone();
         let line = self.my_profile().line;
         let mut field = |hint: &'static str, text: String| {
@@ -193,7 +214,29 @@ impl Root {
             })
         };
         let (name, line) = (field("Your name", mine), field("A line about you", line));
-        self.show_sheet(Sheet::Settings { name, line }, cx);
+        let (microphones, speakers) = (Vec::new(), Vec::new());
+        self.show_sheet(Sheet::Settings { tab, name, line, microphones, speakers, testing: false }, cx);
+        self.handle.tell(Command::Devices);
+    }
+
+    pub fn turn_to(&mut self, to: Tab, cx: &mut Context<Self>) {
+        self.fold(cx);
+        #[cfg(windows)]
+        {
+            self.pc.picking = None;
+            self.watch_keys();
+        }
+        #[cfg(target_os = "linux")]
+        self.stop_picking();
+        #[cfg(target_os = "linux")]
+        if to == Tab::Shortcuts {
+            self.look_up_keys(cx);
+        }
+        self.test_mic(false, cx);
+        if let Some(Sheet::Settings { tab, .. }) = &mut self.sheet {
+            *tab = to;
+        }
+        cx.notify();
     }
 
     fn my_profile(&self) -> Profile {
@@ -201,7 +244,7 @@ impl Root {
     }
 
     fn save_me(&mut self, cx: &mut Context<Self>) {
-        let Some(Sheet::Settings { name, line }) = &self.sheet else { return };
+        let Some(Sheet::Settings { name, line, .. }) = &self.sheet else { return };
         let name = name.read(cx).text().trim().to_owned();
         let line: String = line.read(cx).text().trim().chars().take(LONGEST_LINE).collect();
         let before = self.my_profile();
@@ -231,13 +274,8 @@ impl Root {
         .detach();
     }
 
-    pub fn open_sound(&mut self, cx: &mut Context<Self>) {
-        self.show_sheet(Sheet::Sound { microphones: Vec::new(), speakers: Vec::new(), testing: false }, cx);
-        self.handle.tell(Command::Devices);
-    }
-
     pub fn devices_found(&mut self, mics: &[Device], outs: &[Device], cx: &mut Context<Self>) {
-        if let Some(Sheet::Sound { microphones, speakers, .. }) = &mut self.sheet {
+        if let Some(Sheet::Settings { microphones, speakers, .. }) = &mut self.sheet {
             *microphones = mics.to_vec();
             *speakers = outs.to_vec();
             cx.notify();
@@ -255,12 +293,18 @@ impl Root {
                 };
                 (heading, self.account(login, window, cx))
             }
-            Sheet::Settings { name, line } => ("Settings", self.settings(name.clone(), line.clone(), cx)),
-            Sheet::Sound { microphones, speakers, testing } => {
-                ("Sound", self.sound(microphones, speakers, *testing, cx))
+            Sheet::Settings { tab, name, line, microphones, speakers, testing } => {
+                let page = match tab {
+                    Tab::You => self.about_me(name.clone(), line.clone(), cx),
+                    Tab::Sound => self.sound(microphones, speakers, *testing, cx),
+                    #[cfg(any(windows, target_os = "linux"))]
+                    Tab::Shortcuts => self.shortcuts(cx),
+                    Tab::Files => self.files(cx),
+                    Tab::Network => self.network(cx),
+                    Tab::App => self.about_app(cx),
+                };
+                ("Settings", page)
             }
-            #[cfg(windows)]
-            Sheet::Shortcuts => ("Shortcuts", self.shortcuts(cx)),
             Sheet::Details(place) => {
                 (if matches!(place, Place::Peer(_)) { "Person" } else { "Group" }, self.details(*place, cx))
             }
@@ -275,21 +319,47 @@ impl Root {
             Sheet::Nick(id, name) => ("Nickname", self.nickname(*id, name.clone(), cx)),
             Sheet::Rename(id, name) => ("Name of the group", self.new_name(*id, name.clone(), cx)),
         };
-        let sheet = felt(20., cx).w(px(500.)).max_w_full().max_h_full().flex().flex_col().p(px(6.)).child(
-            div()
-                .id("sheet")
-                .occlude()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(20.))
-                .p(px(22.))
-                .child(div().flex().items_center().justify_between().child(crate::ui::heading(heading, cx)).child(
-                    icon_button("close", "x", "Close", cx).on_click(cx.listener(|root, _, _, cx| root.close_sheet(cx))),
-                ))
-                .child(content),
-        );
+        let tabs = match &self.sheet {
+            Some(Sheet::Settings { tab, .. }) => Some(self.contents(*tab, window, cx)),
+            _ => None,
+        };
+        let page = match &self.sheet {
+            Some(Sheet::Settings { tab, .. }) => 1 + *tab as usize,
+            _ => 0,
+        };
+        let head =
+            div().flex().flex_none().items_center().justify_between().child(crate::ui::heading(heading, cx)).child(
+                icon_button("close", "x", "Close", cx).on_click(cx.listener(|root, _, _, cx| root.close_sheet(cx))),
+            );
+        let has_tabs = tabs.is_some();
+        let (above, head) = match tabs {
+            Some(tabs) => {
+                (Some(div().flex().flex_none().flex_col().gap(px(20.)).p(px(22.)).pb_0().child(head).child(tabs)), None)
+            }
+            None => (None, Some(head)),
+        };
+        let sheet = felt(20., cx)
+            .w(px(if has_tabs { 560. } else { 500. }))
+            .when(has_tabs, |el| el.h(px(640.)))
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .children(above)
+            .child(
+                div()
+                    .id(("sheet", page))
+                    .occlude()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .p(px(22.))
+                    .children(head)
+                    .child(content),
+            );
         let edges = edges(window);
         let scrim = div()
             .id("scrim")
@@ -488,18 +558,6 @@ impl Root {
     }
 
     #[cfg(windows)]
-    fn choose_shortcuts(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let choose = button("open-shortcuts", "Set up", Tone::Quiet, cx)
-            .on_click(cx.listener(|root, _, _, cx| root.show_sheet(Sheet::Shortcuts, cx)));
-        Some(row(about("Shortcuts", "Keys to talk, mute and chat from any window or game.", cx), choose))
-    }
-
-    #[cfg(not(windows))]
-    fn choose_shortcuts(&self, _: &mut Context<Self>) -> Option<Div> {
-        None
-    }
-
-    #[cfg(windows)]
     fn while_closed(&self, cx: &mut Context<Self>) -> Option<Div> {
         Some(self.staying(cx))
     }
@@ -530,7 +588,9 @@ impl Root {
         if on && !crate::android::may_record() {
             return self.say("Allow the microphone, then press it again.", cx);
         }
-        if let Some(Sheet::Sound { testing, .. }) = &mut self.sheet {
+        if let Some(Sheet::Settings { testing, .. }) = &mut self.sheet
+            && *testing != on
+        {
             *testing = on;
             self.handle.tell(Command::TestMic(on));
         }
@@ -649,7 +709,7 @@ impl Root {
             .child(div().w_full().text_color(colors.soft).child(about))
     }
 
-    fn settings(&self, name: Entity<TextField>, line: Entity<TextField>, cx: &mut Context<Self>) -> Div {
+    fn about_me(&self, name: Entity<TextField>, line: Entity<TextField>, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let saved = &self.people.saved;
         let save = button("save", "Save", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.save_me(cx)));
@@ -681,24 +741,6 @@ impl Root {
                     .line_height(px(20.))
                     .child("Anyone who knows your username sees your name, this line and your photo."),
             );
-        let online = switch("online", "Reach people anywhere", saved.online, cx)
-            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Online(!root.people.saved.online))));
-        let hidden = switch("hidden", "Hide on this network", saved.hidden, cx)
-            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Hide(!root.people.saved.hidden))));
-        let rushes = switch("rushes", "Send dropped files at once", saved.rushes, cx)
-            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Rush(!root.people.saved.rushes))));
-        let folder = button("folder", "Change", Tone::Quiet, cx).on_click(cx.listener(|_, _, _, cx| {
-            let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
-            let chosen = cx.prompt_for_paths(options);
-            cx.spawn(async move |this, cx| {
-                if let Ok(Ok(Some(paths))) = chosen.await
-                    && let Some(path) = paths.into_iter().next()
-                {
-                    this.update(cx, |root, _| root.handle.tell(Command::Downloads(path))).ok();
-                }
-            })
-            .detach();
-        }));
         let account = match &saved.username {
             Some(username) => {
                 let renew = button("renew", "New password", Tone::Quiet, cx)
@@ -722,24 +764,31 @@ impl Root {
                 row(about("You are not logged in", text, cx), enter)
             }
         };
-        let sound =
-            button("open-sound", "Set up", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.open_sound(cx)));
+        div().flex().flex_col().gap(px(24.)).child(me).child(account)
+    }
+
+    fn files(&self, cx: &mut Context<Self>) -> Div {
+        let rushes = switch("rushes", "Send dropped files at once", self.people.saved.rushes, cx)
+            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Rush(!root.people.saved.rushes))));
+        let folder = button("folder", "Change", Tone::Quiet, cx).on_click(cx.listener(|_, _, _, cx| {
+            let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+            let chosen = cx.prompt_for_paths(options);
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(paths))) = chosen.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    this.update(cx, |root, _| root.handle.tell(Command::Downloads(path))).ok();
+                }
+            })
+            .detach();
+        }));
         let lists =
             button("open-lists", "Change", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.open_lists(cx)));
-        let link = button("link", "Copy", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.copy_link(cx)));
-        let downloads = about("Files are saved in", saved.downloads.display().to_string(), cx);
+        let downloads = about("Files are saved in", self.people.saved.downloads.display().to_string(), cx);
         div()
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(me)
-            .child(account)
-            .child(row(about("Sound", "Microphone, speaker and noise.", cx), sound))
-            .children(self.choose_shortcuts(cx))
-            .child(row(
-                about("Friend lists", "Who belongs together, and whose files are saved by themselves.", cx),
-                lists,
-            ))
             .child(match cfg!(target_os = "android") {
                 true => downloads,
                 false => row(downloads, folder),
@@ -748,7 +797,23 @@ impl Root {
                 let text = "Otherwise what you drop on a chat waits above the field until you press Enter.";
                 el.child(row(about("Send dropped files at once", text, cx), rushes))
             })
-            .children(self.while_closed(cx))
+            .child(row(
+                about("Friend lists", "Who belongs together, and whose files are saved by themselves.", cx),
+                lists,
+            ))
+    }
+
+    fn network(&self, cx: &mut Context<Self>) -> Div {
+        let saved = &self.people.saved;
+        let online = switch("online", "Reach people anywhere", saved.online, cx)
+            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Online(!root.people.saved.online))));
+        let hidden = switch("hidden", "Hide on this network", saved.hidden, cx)
+            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Hide(!root.people.saved.hidden))));
+        let link = button("link", "Copy", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.copy_link(cx)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.))
             .child(row(about("Reach people anywhere", ONLINE, cx), online).items_start())
             .child(
                 row(
@@ -769,6 +834,9 @@ impl Root {
                 ),
                 link,
             ))
-            .child(self.version(cx))
+    }
+
+    fn about_app(&self, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_col().gap(px(24.)).children(self.while_closed(cx)).child(self.version(cx))
     }
 }

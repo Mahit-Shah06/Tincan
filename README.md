@@ -52,6 +52,9 @@ in it.
 
 ## Made for playing together
 
+On GNOME, **mute and hear nobody** take keys of your own under **Shortcuts** in the settings, and work from any window.
+On other Linux desktops, give `tincan mute` and `tincan deafen` a shortcut in the settings of the desktop.
+
 On Windows, Tincan stays out of the way of a game:
 
 - **Push to talk, mute and hear nobody** with keys or mouse buttons of your own, inside a game or any other window. They

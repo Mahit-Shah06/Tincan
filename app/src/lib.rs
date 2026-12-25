@@ -7,6 +7,8 @@ mod clock;
 mod cord;
 mod hunt;
 mod input;
+#[cfg(target_os = "linux")]
+mod keys;
 mod linen;
 mod links;
 #[cfg(windows)]
@@ -26,6 +28,7 @@ mod stitch;
 mod talk;
 mod theme;
 mod ui;
+mod unfold;
 mod writing;
 
 use futures::channel::mpsc::UnboundedReceiver;
@@ -50,6 +53,10 @@ pub fn run() -> anyhow::Result<()> {
             folders.context("There is no home folder to keep data in.")?.data_dir().into()
         }
     };
+    #[cfg(target_os = "linux")]
+    if keys::pressed_elsewhere(&home) {
+        return Ok(());
+    }
     #[cfg(windows)]
     let (news, heard) = futures::channel::mpsc::unbounded();
     #[cfg(windows)]
