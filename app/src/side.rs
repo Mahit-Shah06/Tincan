@@ -1,5 +1,6 @@
 use crate::app::{Root, cluster};
 use crate::linen::{patch, seam};
+use crate::pane::kept;
 use crate::people::Face;
 use crate::sheet::{Search, Sheet};
 use crate::theme::{Palette, night, palette};
@@ -62,18 +63,19 @@ impl Root {
         cx.notify();
     }
 
-    pub fn side(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub fn side(&self, window: &Window) -> Option<impl IntoElement + use<>> {
         if !self.may_have_side(window) {
             return None;
         }
-        let shown = self.has_side(window).then(|| self.list_pane(window, cx));
+        let shown =
+            self.has_side(window).then(|| div().flex_none().w(WIDE).h_full().child(kept(&self.side_pane, window)));
         let width = if shown.is_some() { 1. } else { 0. };
         let opening = SpringAnimation::new(gentle()).to(width);
         let side = div().flex().flex_none().justify_end().h_full().overflow_hidden().children(shown);
         Some(side.with_spring("side", opening, |el, open: f32| el.w(GAP + (WIDE - GAP) * open.max(0.))))
     }
 
-    fn list_pane(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub fn list_pane(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let night = night();
         let sought = self.sought(cx);
         let is_sought = |face: &Face| sought.as_ref().is_none_or(|sought| face.is_called(sought));
@@ -208,6 +210,7 @@ impl Root {
             .hover(move |s| s.bg(ink.opacity(if open { 0.2 } else { 0.1 })))
             .child(figure)
             .child(two_lines(name, status, color))
+            .when(self.people.is_quiet(place), |el| el.child(icon("bell-off", 15., night().soft)))
             .when(unread > 0, |el| el.child(badge(unread, cx).flex_none()))
             .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)))
             .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {

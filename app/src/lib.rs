@@ -5,10 +5,13 @@ mod assets;
 mod card;
 mod clock;
 mod cord;
+mod hunt;
 mod input;
 mod linen;
+mod links;
 #[cfg(windows)]
 mod over;
+mod pane;
 #[cfg(windows)]
 mod pc;
 mod people;
@@ -23,17 +26,18 @@ mod stitch;
 mod talk;
 mod theme;
 mod ui;
+mod writing;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     App, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size,
 };
+use std::path::PathBuf;
 use tincan_core::{Event, Handle};
 
 #[cfg(not(target_os = "android"))]
 pub fn run() -> anyhow::Result<()> {
     use anyhow::Context as _;
-    use std::path::PathBuf;
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,tincan=info")).init();
     let home = match std::env::var_os("TINCAN_HOME") {
@@ -55,9 +59,10 @@ pub fn run() -> anyhow::Result<()> {
         downloads: downloads.unwrap_or_else(|| home.join("downloads")),
         ..Default::default()
     };
-    let (handle, events) = Handle::start(home, first)?;
+    let (handle, events) = Handle::start(home.clone(), first)?;
     gpui_platform::application().with_assets(assets::Assets).run(move |cx| {
         start(
+            home,
             handle,
             events,
             #[cfg(windows)]
@@ -69,6 +74,7 @@ pub fn run() -> anyhow::Result<()> {
 }
 
 fn start(
+    home: PathBuf,
     handle: Handle,
     events: UnboundedReceiver<Event>,
     #[cfg(windows)] (news, heard): (futures::channel::mpsc::UnboundedSender<pc::News>, UnboundedReceiver<pc::News>),
@@ -101,6 +107,7 @@ fn start(
     cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             app::Root::new(
+                home,
                 handle,
                 events,
                 #[cfg(windows)]

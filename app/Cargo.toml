@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 anyhow = "1"
 futures = "0.3"
 gpui = { version = "=0.3.0", default-features = false }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 jiff = "0.2"
 log = "0.4"
 tincan-core = { path = "../core" }

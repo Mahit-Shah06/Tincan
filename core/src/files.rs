@@ -4,20 +4,20 @@ use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
 const PIECE: usize = 1024 * 1024;
 const AHEAD: usize = 4;
+const NOTED_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
@@ -189,6 +189,51 @@ impl Outlet {
 pub struct Intake {
     tx: mpsc::Sender<Vec<u8>>,
     pub taken: Arc<AtomicU64>,
+    pub stays: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub passed: u64,
+    files: u64,
+    bytes: u64,
+    tops: Vec<(String, PathBuf)>,
+    part: Option<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Part {
+    name: String,
+    size: u64,
+    written: u64,
+    from: PathBuf,
+    path: PathBuf,
+}
+
+impl Mark {
+    pub fn new(files: u64, bytes: u64) -> Self {
+        Self { files, bytes, ..Self::default() }
+    }
+
+    pub fn is_there(&mut self) -> bool {
+        let Some(part) = &self.part else { return true };
+        let length = |path: &Path| fs::metadata(path).ok().filter(fs::Metadata::is_file).map(|file| file.len());
+        if length(&part.from).is_some_and(|length| length >= part.written) {
+            return true;
+        }
+        if length(&part.path) != Some(part.size) {
+            return part.written == 0;
+        }
+        self.passed += part.size - part.written;
+        self.part = None;
+        true
+    }
+
+    pub fn throw_away(&self) {
+        if let Some(part) = &self.part {
+            fs::remove_file(&part.from).ok();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -208,21 +253,40 @@ impl Taken {
     }
 }
 
-pub fn intake(into: PathBuf, files: u64, bytes: u64, digest: Option<[u8; 32]>) -> (Intake, JoinHandle<Result<Taken>>) {
+pub type Note = Box<dyn Fn(&Mark) + Send>;
+
+pub fn intake(
+    into: PathBuf,
+    mut mark: Mark,
+    digest: Option<[u8; 32]>,
+    note: Option<Note>,
+) -> (Intake, JoinHandle<Result<Taken>>) {
     let (tx, rx) = mpsc::channel(AHEAD);
+    let intake = Intake { tx, taken: Arc::new(mark.passed.into()), stays: Arc::default() };
+    let stays = intake.stays.clone();
+    let hasher = digest.map(|_| blake3::Hasher::new());
     let writing = tokio::task::spawn_blocking(move || {
-        let mut hasher = digest.map(|_| blake3::Hasher::new());
-        let mut taken = Taken::default();
-        let mut kept = keep(Inlet { rx, piece: Vec::new(), at: 0 }, &into, (files, bytes), hasher.as_mut(), &mut taken);
-        if hasher.map(|hasher| *hasher.finalize().as_bytes()) != digest {
+        let inlet = Inlet { rx, piece: Vec::new(), at: 0, passed: mark.passed, ended: false };
+        let mut keeper = Keeper { inlet, hasher, stays, note, noted: Instant::now(), fresh: Vec::new() };
+        let mut items = Vec::new();
+        let mut kept = keeper.keep(&into, &mut mark, &mut items);
+        let stays = keeper.stays();
+        if kept.is_err() && stays {
+            kept = keeper.note(&mark).and(kept);
+        }
+        if keeper.hasher.map(|hasher| *hasher.finalize().as_bytes()) != digest {
             kept = kept.and(Err(anyhow!("What arrived is not what was sent.")));
         }
+        if kept.is_err() && !stays {
+            mark.throw_away();
+        }
+        let taken = Taken { tops: mark.tops.into_iter().map(|(_, top)| top).collect(), items };
         if kept.is_err() && digest.is_some() {
             taken.throw_away();
         }
         kept.map(|()| taken)
     });
-    (Intake { tx, taken: Arc::default() }, writing)
+    (intake, writing)
 }
 
 pub async fn receive(mut stream: RecvStream, intake: Intake, done: Arc<AtomicU64>) -> End {
@@ -253,12 +317,17 @@ struct Inlet {
     rx: mpsc::Receiver<Vec<u8>>,
     piece: Vec<u8>,
     at: usize,
+    passed: u64,
+    ended: bool,
 }
 
 impl Inlet {
     fn more(&mut self) -> bool {
         while self.at == self.piece.len() {
-            let Some(piece) = self.rx.blocking_recv() else { return false };
+            let Some(piece) = self.rx.blocking_recv() else {
+                self.ended = true;
+                return false;
+            };
             (self.piece, self.at) = (piece, 0);
         }
         true
@@ -268,6 +337,7 @@ impl Inlet {
         ensure!(self.more(), "The connection ended before everything had arrived.");
         let from = self.at;
         self.at = self.piece.len().min(from.saturating_add(most));
+        self.passed += (self.at - from) as u64;
         Ok(&self.piece[from..self.at])
     }
 
@@ -288,48 +358,13 @@ impl Inlet {
     }
 }
 
-fn keep(
-    mut inlet: Inlet,
-    into: &Path,
-    (mut files, bytes): (u64, u64),
-    mut hasher: Option<&mut blake3::Hasher>,
-    taken: &mut Taken,
-) -> Result<()> {
-    fs::create_dir_all(into).with_context(|| format!("{} could not be made", into.display()))?;
-    let mut places = HashMap::new();
-    let mut left = bytes;
-    while inlet.more() {
-        let header = inlet.header()?;
-        if let Some(hasher) = &mut hasher {
-            note(hasher, &header.name, header.size);
-        }
-        files = files.checked_sub(1).context("More arrived than was offered.")?;
-        left = left.checked_sub(header.size).context("More arrived than was offered.")?;
-        let mut parts = safe_parts(&header.name)?.into_iter();
-        let first = parts.next().context("A file had no name.")?;
-        let top = places.entry(first).or_insert_with_key(|first| {
-            let top = unused(into, first);
-            taken.tops.push(top.clone());
-            top
-        });
-        let path = parts.fold(top.clone(), |path, part| path.join(part));
-        let folder = path.parent().unwrap_or(into);
-        fs::create_dir_all(folder)?;
-        let part = unused(folder, &format!("{}.part", path.file_name().unwrap_or_default().to_string_lossy()));
-        if let Err(error) = write_to(&part, &mut inlet, header.size, hasher.as_deref_mut()) {
-            fs::remove_file(&part).ok();
-            return Err(error);
-        }
-        fs::rename(&part, &path)?;
-        #[cfg(windows)]
-        mark_as_foreign(&path);
-        if hasher.is_some() {
-            let changed = fs::metadata(&path)?.modified().ok();
-            taken.items.push(Item { path, name: header.name, size: header.size, changed });
-        }
-    }
-    ensure!(left == 0, "The connection ended before everything had arrived.");
-    Ok(())
+struct Keeper {
+    inlet: Inlet,
+    hasher: Option<blake3::Hasher>,
+    stays: Arc<AtomicBool>,
+    note: Option<Note>,
+    noted: Instant,
+    fresh: Vec<PathBuf>,
 }
 
 #[cfg(windows)]
@@ -341,17 +376,100 @@ fn mark_as_foreign(path: &Path) {
     }
 }
 
-fn write_to(path: &Path, inlet: &mut Inlet, mut left: u64, mut hasher: Option<&mut blake3::Hasher>) -> Result<()> {
-    let mut file = File::create(path).with_context(|| format!("{} could not be written", path.display()))?;
-    while left > 0 {
-        let bytes = inlet.take(left.min(PIECE as u64) as usize)?;
-        file.write_all(bytes)?;
-        if let Some(hasher) = &mut hasher {
-            hasher.update(bytes);
+impl Keeper {
+    fn keep(&mut self, into: &Path, mark: &mut Mark, items: &mut Vec<Item>) -> Result<()> {
+        fs::create_dir_all(into).with_context(|| format!("{} could not be made", into.display()))?;
+        loop {
+            if mark.part.is_none() {
+                if !self.inlet.more() {
+                    break;
+                }
+                self.begin(into, mark)?;
+            }
+            self.write(mark)?;
+            let Some(Part { name, size, from, path, .. }) = mark.part.take() else { break };
+            fs::rename(&from, &path)?;
+            #[cfg(windows)]
+            mark_as_foreign(&path);
+            if self.hasher.is_some() {
+                let changed = fs::metadata(&path)?.modified().ok();
+                items.push(Item { path, name, size, changed });
+            } else {
+                self.fresh.push(path);
+            }
+            self.note_if_due(mark)?;
         }
-        left -= bytes.len() as u64;
+        ensure!(mark.bytes == 0, "The connection ended before everything had arrived.");
+        Ok(())
     }
-    Ok(())
+
+    fn stays(&self) -> bool {
+        self.inlet.ended && self.stays.load(Ordering::Relaxed)
+    }
+
+    fn note_if_due(&mut self, mark: &Mark) -> Result<()> {
+        if self.noted.elapsed() < NOTED_EVERY { Ok(()) } else { self.note(mark) }
+    }
+
+    fn note(&mut self, mark: &Mark) -> Result<()> {
+        let Some(note) = &self.note else { return Ok(()) };
+        for path in self.fresh.drain(..).chain(mark.part.iter().map(|part| part.from.clone())) {
+            match fs::OpenOptions::new().write(true).open(path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                file => file?.sync_data()?,
+            }
+        }
+        note(mark);
+        self.noted = Instant::now();
+        Ok(())
+    }
+
+    fn begin(&mut self, into: &Path, mark: &mut Mark) -> Result<()> {
+        mark.passed = self.inlet.passed;
+        let header = self.inlet.header()?;
+        if let Some(hasher) = &mut self.hasher {
+            note(hasher, &header.name, header.size);
+        }
+        mark.files = mark.files.checked_sub(1).context("More arrived than was offered.")?;
+        mark.bytes = mark.bytes.checked_sub(header.size).context("More arrived than was offered.")?;
+        let mut parts = safe_parts(&header.name)?.into_iter();
+        let first = parts.next().context("A file had no name.")?;
+        let top = match mark.tops.iter().rev().find(|(name, _)| *name == first) {
+            Some((_, top)) => top.clone(),
+            None => {
+                let top = unused(into, &first);
+                mark.tops.push((first, top.clone()));
+                top
+            }
+        };
+        let path = parts.fold(top, |path, part| path.join(part));
+        let folder = path.parent().unwrap_or(into);
+        fs::create_dir_all(folder)?;
+        let from = unused(folder, &format!("{}.part", path.file_name().unwrap_or_default().to_string_lossy()));
+        mark.passed = self.inlet.passed;
+        mark.part = Some(Part { name: header.name, size: header.size, written: 0, from, path });
+        Ok(())
+    }
+
+    fn write(&mut self, mark: &mut Mark) -> Result<()> {
+        let Some(part) = &mark.part else { return Ok(()) };
+        let mut options = fs::OpenOptions::new();
+        let file = options.create(true).write(true).truncate(false).open(&part.from);
+        let mut file = file.with_context(|| format!("{} could not be written", part.from.display()))?;
+        file.set_len(part.written)?;
+        file.seek(SeekFrom::Start(part.written))?;
+        while let Some(part) = mark.part.as_mut().filter(|part| part.written < part.size) {
+            let bytes = self.inlet.take((part.size - part.written).min(PIECE as u64) as usize)?;
+            file.write_all(bytes)?;
+            if let Some(hasher) = &mut self.hasher {
+                hasher.update(bytes);
+            }
+            part.written += bytes.len() as u64;
+            mark.passed = self.inlet.passed;
+            self.note_if_due(mark)?;
+        }
+        Ok(())
+    }
 }
 
 pub fn safe_parts(name: &str) -> Result<Vec<String>> {
@@ -389,7 +507,8 @@ fn unused(folder: &Path, name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_parts;
+    use super::*;
+    use std::sync::Mutex;
 
     #[test]
     fn names_stay_inside_the_folder() {
@@ -400,5 +519,47 @@ mod tests {
         assert_eq!(safe_parts("a.txt:hidden").unwrap(), ["a.txt_hidden"]);
         assert_eq!(safe_parts("photo\u{202E}gpj.exe").unwrap(), ["photo_gpj.exe"]);
         assert_eq!(safe_parts("con.txt/COM1/com10").unwrap(), ["_con.txt", "_COM1", "com10"]);
+    }
+
+    #[tokio::test]
+    async fn files_go_on_where_they_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        let into = home.path().join("into");
+        let sent =
+            [("one.txt", vec![1; 700]), ("two/a.txt", vec![2; 900]), ("two/b.txt", vec![]), ("six", vec![6; 50])];
+        let mut stream = Vec::new();
+        for (name, bytes) in &sent {
+            stream.extend(wire::frame(&Header { name: (*name).into(), size: bytes.len() as u64 }).unwrap());
+            stream.extend(bytes);
+        }
+        for stop in (0..stream.len()).step_by(37) {
+            let last = Arc::new(Mutex::new(Mark::new(4, 1650)));
+            let begin = || {
+                let (note, mut mark) = (last.clone(), last.lock().unwrap().clone());
+                assert!(mark.is_there());
+                intake(into.clone(), mark, None, Some(Box::new(move |mark| *note.lock().unwrap() = mark.clone())))
+            };
+            let (half, writing) = begin();
+            half.stays.store(true, Ordering::Relaxed);
+            half.tx.send(stream[..stop].to_vec()).await.unwrap();
+            drop(half);
+            assert!(writing.await.unwrap().is_err());
+            let (rest, writing) = begin();
+            let from = rest.taken.load(Ordering::Relaxed) as usize;
+            assert!(from <= stop && stop - from < 20, "{from} of {stop}");
+            rest.tx.send(stream[from..].to_vec()).await.unwrap();
+            drop(rest);
+            let taken = writing.await.unwrap().unwrap();
+            assert_eq!(taken.tops, ["one.txt", "two", "six"].map(|name| into.join(name)));
+            for (name, bytes) in &sent {
+                assert_eq!(&fs::read(into.join(name)).unwrap(), bytes);
+            }
+            fs::remove_dir_all(&into).unwrap();
+        }
+        let (gone, writing) = intake(into.clone(), Mark::new(4, 1650), None, None);
+        gone.tx.send(stream[..300].to_vec()).await.unwrap();
+        drop(gone);
+        assert!(writing.await.unwrap().is_err());
+        assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
     }
 }

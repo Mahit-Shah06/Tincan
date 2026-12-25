@@ -15,9 +15,16 @@ needlework.
 
 ## Send anything
 
-Drop a file or a whole folder on someone. No size limit, no upload first, no waiting for a server: on your own network it
-goes as fast as the network does. Pause it, go on later, and after a lost connection it goes on by itself. Once you
-are both friends, you save each other's files without asking. Switch that off for one friend or a whole list.
+![Files on their way through a chat, with the thread between two people filling up](assets/readme/files.webp)
+
+Drop a file or a whole folder on someone, or paste a picture right into the chat. No size limit, no upload first, no
+waiting for a server: on your own network it goes as fast as the network does.
+
+- **It finishes.** A lost connection, a pause or a restart of the computer does not start a file over. It goes on where
+  it stopped.
+- **It waits.** A file for a friend who is away stays on your computer, and goes once you are both online.
+- **It asks once.** When you are both friends, you save each other's files without asking. Switch that off for one friend
+  or a whole list.
 
 ## Call, and show them
 
@@ -25,7 +32,8 @@ are both friends, you save each other's files without asking. Switch that off fo
 
 Talk with one person or a group, and show a window or the whole screen. **Sharp** keeps every letter clear. **Smooth**
 gives films and games 60 pictures a second. On Windows, the sound of what you share comes along. Everybody has a volume of
-their own, noise stays out of your voice, and you can hear yourself before you call.
+their own, noise stays out of your voice, and you can hear yourself before you call. When the network drops for a moment,
+the call holds on and comes back by itself.
 
 A group has a **voice room**: walk in when you like, leave when you like. Nobody's device rings, and the group sees who is
 in it.
@@ -39,8 +47,8 @@ On Windows, Tincan stays out of the way of a game:
 - **Chat and calls inside the game** with `Shift+~`, or keys of your own. Write, answer or start a call, mute yourself,
   show the game at 60 pictures a second, and hang up. Escape takes you back. While it is open, drag the chat and the
   voices to where you like them.
-- **Your screen is recorded and packed on the graphics card**, by the part made for video, so the processor is left to
-  the game. Without such a card, the processor does it.
+- **Screens are recorded, packed and watched on the graphics card**, by the part made for video, so the processor is left
+  to the game. Without such a card, the processor does it.
 - **A big file does not drown a voice.** Files take what the line has to spare, and calls stay without delay.
 - **Close the window and stay reachable.** Tincan waits by the clock, rings when a friend calls, and can start with the
   computer.
@@ -52,7 +60,11 @@ On Windows, Tincan stays out of the way of a game:
 - **Say how you are:** online, away, or busy, so that nothing pops up. Give a friend a nickname only you see.
 - **Online is not connected.** You see who is there. The thread between you appears when you press **Connect**, and is
   cut when you press **Disconnect**.
-- **Reply, react, change or delete** a message, also in groups. Pictures are shown in the chat.
+- **Reply, react, change or delete** a message, also in groups. Pictures are shown in the chat, links open with a click,
+  and `Shift+Enter` starts a new line.
+- **Say it instead.** A voice message takes one press, up to five minutes.
+- **Find what was said.** `Ctrl+F` searches the whole chat and takes you to the message.
+- **Quiet for one friend or group:** nothing pops up for their messages and files. Calls from friends still ring.
 - **Messages stay** on your device. One for a friend who is offline waits there, and goes out when you are both online.
 - **Groups catch up.** Whoever was away gets the messages and files from anyone who was there, signed by who wrote them.
 - **All your devices** share one username, find each other, and connect without asking. What you send from your phone is
@@ -86,7 +98,8 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
   that it cannot read it, and the chat says **Through a relay**. It carries about 50 KB a second: enough to write and
   talk, but a shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the
   whole picture.
-- A paused file goes on as long as both have Tincan open. Closing it starts the file over.
+- Files in a group start over when Tincan is closed. Files between two people go on.
+- Tincan asks GitHub once a day whether there is a newer version, and tells you. It never installs anything by itself.
 - Android shows screens and plays their sound, but does not share its own.
 - On Wayland, the system chooses what can be shared.
 - Keys do not reach Tincan from a game that runs as administrator, unless Tincan does too.

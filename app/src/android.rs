@@ -4,7 +4,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 use gpui::Application;
 use gpui_mobile::{StatusBarContentStyle, SystemChromeStyle, android::jni as mobile, packages::path_provider};
 use jni::objects::JValue;
-use std::sync::Mutex;
+use std::{path::PathBuf, sync::Mutex};
 use tincan_core::{Event, Handle, Saved};
 
 const PHONE: &str = "io.github.spreadsheets600.tincan.Phone";
@@ -22,13 +22,13 @@ fn android_main(app: android_activity::AndroidApp) {
     let Some(platform) = mobile::shared_platform() else {
         return log::error!("no Android platform to run on");
     };
-    let (handle, events) = match open() {
+    let (home, handle, events) = match open() {
         Ok(opened) => opened,
         Err(error) => return log::error!("could not open storage: {error:#}"),
     };
     Application::with_platform(platform.into_rc())
         .with_assets(crate::assets::Assets)
-        .run(move |cx| crate::start(handle, events, cx));
+        .run(move |cx| crate::start(home, handle, events, cx));
     unsafe { _exit(0) }
 }
 
@@ -36,10 +36,12 @@ unsafe extern "C" {
     fn _exit(status: std::ffi::c_int) -> !;
 }
 
-fn open() -> Result<(Handle, UnboundedReceiver<Event>)> {
+fn open() -> Result<(PathBuf, Handle, UnboundedReceiver<Event>)> {
     let home = path_provider::support_directory().map_err(|error| anyhow!(error)).context("no folder for data")?;
     let name = ask("start", "").filter(|name| !name.is_empty()).unwrap_or("Phone".into());
-    Handle::start(home, Saved { name, downloads: DOWNLOADS.into(), ..Saved::default() })
+    let first = Saved { name, downloads: DOWNLOADS.into(), ..Saved::default() };
+    let (handle, events) = Handle::start(home.clone(), first)?;
+    Ok((home, handle, events))
 }
 
 pub fn system_bars(dark: bool) {
@@ -58,6 +60,10 @@ pub fn notify(tag: &str, title: &str, body: &str) {
 
 pub fn open_downloads() {
     ask("downloads", "");
+}
+
+pub fn open_link(url: &str) {
+    ask("open", url);
 }
 
 pub fn turn(filling: bool) {

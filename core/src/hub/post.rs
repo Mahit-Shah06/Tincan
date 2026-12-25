@@ -1,8 +1,8 @@
 use super::{Event, Flow, Hub, Job, MOST_ASKING, MOST_OFFERS, Place, Transfer, TransferKey, random, room};
 use crate::{
-    files::{Item, Taken},
+    files::{Item, Mark, Taken},
     saved::{Friend, Group, MOST_MEMBERS},
-    talks::{Body, Bundle, Kept, Letter, Said, now},
+    talks::{Body, Bundle, Kept, Letter, Said, Shown, now},
     wire::{self, LONGEST_TEXT, Message, Room},
 };
 use iroh::EndpointId;
@@ -12,11 +12,34 @@ use std::{
 };
 
 impl Hub {
-    pub(super) fn tell_past(&self) {
+    pub(super) fn tell_past(&mut self) {
         for (id, profile) in &self.faces {
             self.tell(Event::Profile(*id, profile.clone()));
         }
-        self.tell(Event::Past(self.talks.past(self.me())));
+        for place in self.talks.places().collect::<Vec<_>>() {
+            self.tell_page(place, None);
+        }
+    }
+
+    pub(super) fn refresh(&self, shown: &mut [Shown]) {
+        for shown in shown {
+            if let Shown::Files(transfer) = shown
+                && let Some(job) = self.jobs.values().find(|job| job.transfer.key == transfer.key)
+            {
+                transfer.flow = job.transfer.flow.clone();
+            }
+        }
+    }
+
+    pub(super) fn tell_page(&mut self, place: Place, to: Option<u64>) {
+        let before = match self.told.get(&place) {
+            Some(None) => return,
+            told => told.copied().flatten(),
+        };
+        let (mut shown, before) = self.talks.page(place, self.me(), before, to);
+        self.refresh(&mut shown);
+        self.told.insert(place, before);
+        self.tell(Event::Older { place, shown, more: before.is_some() });
     }
 
     pub(super) fn name(&self, id: EndpointId) -> String {
@@ -44,9 +67,7 @@ impl Hub {
     pub(super) fn keep_transfer(&mut self, transfer: &Transfer) {
         if matches!(transfer.place, Place::Peer(_)) {
             self.remember(transfer.place);
-            if let Err(error) = self.talks.keep_file(transfer) {
-                self.problem(format!("This conversation could not be saved: {error:#}"));
-            }
+            self.talks.keep_file(transfer);
         }
     }
 
@@ -55,20 +76,17 @@ impl Hub {
         let mark = kept.letter.mark(room(place));
         let (from, body) = (kept.letter.from, kept.letter.body.clone());
         let transfer = kept.transfer(place, mark, self.me());
-        let mut written = self.talks.keep(place, kept);
+        self.talks.keep(place, kept);
         match body {
             Body::Text(_) | Body::Reply { .. } => self.tell_said(place, mark, Event::Said),
             Body::Files(_) => transfer.into_iter().for_each(|transfer| self.tell(Event::Transfer(transfer))),
             Body::Edit { of, .. } | Body::React { of, .. } => self.tell_said(place, of, Event::Changed),
             Body::Erase { of } => {
                 if self.talks.get(place, of).is_some_and(|kept| kept.letter.from == from) {
-                    written = written.and(self.talks.erase(place, of));
+                    self.talks.erase(place, of);
                     self.tell(Event::Erased(place, of));
                 }
             }
-        }
-        if let Err(error) = written {
-            self.problem(format!("This conversation could not be saved: {error:#}"));
         }
     }
 
@@ -90,9 +108,14 @@ impl Hub {
                 self.drop_fetches(id);
             }
         }
-        if let Err(error) = self.talks.clear(place) {
-            self.problem(format!("This chat could not be cleared: {error:#}"));
-        }
+        let ours = ["voices", "pasted"].map(|name| self.folder.join(name));
+        self.talks
+            .paths(place)
+            .into_iter()
+            .filter(|path| ours.iter().any(|folder| path.starts_with(folder)))
+            .for_each(|path| self.disk.remove(path));
+        self.talks.clear(place);
+        self.told.remove(&place);
         self.tell(Event::Cleared(place));
         self.keep_and_tell();
     }
@@ -160,15 +183,15 @@ impl Hub {
             return;
         }
         if self.talks.is_erased(place, mark, &letter) {
-            if let Err(error) = self.talks.erase(place, mark) {
-                self.problem(format!("This conversation could not be saved: {error:#}"));
-            }
-            return;
+            return self.talks.erase(place, mark);
         }
         let at = if late { letter.at.min(now()) } else { now() };
-        self.keep_letter(place, Kept { letter: letter.clone(), at, arrived: true, items: None });
+        let kept = Kept { letter: letter.clone(), at, arrived: true, items: None };
+        let files = kept.transfer(place, mark, self.me());
+        self.keep_letter(place, kept);
         let Place::Group(group) = place else { return };
-        if matches!(letter.body, Body::Files(_)) && letter.from != self.me() && self.saved.takes(letter.from) {
+        let wanted = |files: Transfer| files.voice().is_some() || self.saved.takes(letter.from);
+        if letter.from != self.me() && files.is_some_and(wanted) {
             self.due.insert((group, mark), HashSet::new());
             self.fetch(group, mark);
         }
@@ -197,9 +220,7 @@ impl Hub {
             return;
         };
         let kept = Kept { arrived: true, ..kept.clone() };
-        if let Err(error) = self.talks.keep(place, kept) {
-            self.problem(format!("This conversation could not be saved: {error:#}"));
-        }
+        self.talks.keep(place, kept);
         self.tell(Event::Arrived { place, mark });
     }
 
@@ -299,7 +320,7 @@ impl Hub {
         if self.jobs.values().any(|job| job.transfer.key == transfer.key) {
             return;
         }
-        let (author, digest) = (kept.letter.from, bundle.digest);
+        let (author, digest, files, bytes) = (kept.letter.from, bundle.digest, bundle.files, bundle.bytes);
         let there = self.present(place);
         let holders = there.into_iter().filter(|id| !tried.contains(id));
         let Some(peer) = holders.min_by_key(|id| *id != author) else {
@@ -308,7 +329,7 @@ impl Hub {
         };
         let key = TransferKey { peer, id: mark };
         let mut job = Job::new(transfer, Arc::default());
-        self.receive(key, &mut job, Some(digest));
+        self.receive(key, &mut job, Mark::new(files, bytes), Some(digest));
         self.say(peer, Message::Want { group, mark });
         self.tell(Event::Transfer(job.transfer.clone()));
         self.jobs.insert(key, job);

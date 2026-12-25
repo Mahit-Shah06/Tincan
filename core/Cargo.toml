@@ -26,11 +26,11 @@ noq-proto = { version = "1.7", default-features = false }
 openh264 = "0.9"
 opus = "0.4"
 postcard = { version = "1", features = ["use-std"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 sha2 = "0.11"
 sonora = "0.3"
-tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-websockets = { version = "0.13", features = ["client", "getrandom", "ring", "rustls-webpki-roots"] }
 xcap = "0.11"
 

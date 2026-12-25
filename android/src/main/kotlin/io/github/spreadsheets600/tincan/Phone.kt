@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
@@ -29,6 +30,7 @@ object Phone {
             "record" -> return if (may(activity, Manifest.permission.RECORD_AUDIO)) "yes" else ""
             "notify" -> message.split("\n", limit = 3).let { (tag, title, body) -> notify(activity, tag, title, body) }
             "downloads" -> openDownloads(activity)
+            "open" -> openLink(activity, message)
             "turn" -> activity.runOnUiThread {
                 activity.requestedOrientation =
                     if (message == "wide") ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -50,7 +52,10 @@ object Phone {
                 NotificationChannel(CONNECTION, activity.getString(R.string.connection), NotificationManager.IMPORTANCE_LOW),
             ),
         )
-        activity.cacheDir.listFiles { file -> file.name.startsWith("gpui-import-") }?.forEach { it.deleteRecursively() }
+        val old = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        activity.cacheDir
+            .listFiles { file -> file.name.startsWith("gpui-import-") && file.lastModified() < old }
+            ?.forEach { it.deleteRecursively() }
         return Build.MODEL
     }
 
@@ -65,6 +70,16 @@ object Phone {
             activity.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
         } catch (error: ActivityNotFoundException) {
             Log.w("tincan", "nothing shows downloads", error)
+        }
+    }
+
+    private fun openLink(activity: Activity, link: String) {
+        val address = Uri.parse(link)
+        if (address.scheme != "https" && address.scheme != "http") return
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, address))
+        } catch (error: ActivityNotFoundException) {
+            Log.w("tincan", "nothing opens links", error)
         }
     }
 

@@ -32,12 +32,12 @@ impl Person {
             _ => None,
         })
         .await;
-        let past = wait(&mut events, |event| match event {
-            Event::Past(past) => Some(past),
-            _ => None,
-        })
-        .await;
+        let mut past = Vec::new();
         let link = wait(&mut events, |event| match event {
+            Event::Older { shown, .. } => {
+                past.extend(shown);
+                None
+            }
             Event::Link(link) if !link.addr.is_empty() => Some(link),
             _ => None,
         })
@@ -84,7 +84,7 @@ impl Person {
 
     async fn call(&mut self, wanted: Place, with: &[EndpointId], ours: bool) {
         wait(&mut self.events, |event| match event {
-            Event::Call { place, people, mine } if place == wanted && people == with && mine == ours => Some(()),
+            Event::Call { place, people, mine, .. } if place == wanted && people == with && mine == ours => Some(()),
             _ => None,
         })
         .await;
@@ -487,8 +487,13 @@ async fn a_phone_and_a_computer_share_a_username() {
     wait(&mut phone.events, named).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     computer.handle.tell(enter(Account::Mine));
-    let adopted = |event| matches!(event, Event::Saved(saved) if saved.name == "Ann").then_some(());
-    wait(&mut computer.events, adopted).await;
+    let (mut adopted, mut acquainted) = (false, false);
+    wait(&mut computer.events, |event| {
+        adopted |= matches!(&event, Event::Saved(saved) if saved.name == "Ann");
+        acquainted |= matches!(&event, Event::Known { id, .. } if *id == phone.id);
+        (adopted && acquainted).then_some(())
+    })
+    .await;
     let other = computer.id;
     let online = |event| matches!(event, Event::Online(there) if there.contains(&other)).then_some(());
     wait(&mut phone.events, online).await;

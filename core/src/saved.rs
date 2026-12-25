@@ -1,4 +1,4 @@
-use crate::wire::plain;
+use crate::{disk::Disk, hub::Place, wire::plain};
 use anyhow::{Context, Result};
 use iroh::{EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
@@ -143,10 +143,9 @@ impl Profile {
         entries.filter_map(read).collect()
     }
 
-    pub fn write(&self, home: &Path, id: EndpointId) -> Result<()> {
-        let folder = home.join("faces");
-        fs::create_dir_all(&folder)?;
-        replace(&folder.join(id.to_string()), &postcard::to_stdvec(self)?)
+    pub fn write(&self, home: &Path, id: EndpointId, disk: &Disk) {
+        let written = postcard::to_stdvec(self).expect("a profile can be written down");
+        disk.replace(home.join("faces").join(id.to_string()), written);
     }
 }
 
@@ -178,6 +177,7 @@ pub struct Saved {
     pub nicks: HashMap<EndpointId, String>,
     pub play: Play,
     pub folded: bool,
+    pub quiet: HashSet<Place>,
 }
 
 impl Saved {
@@ -189,8 +189,9 @@ impl Saved {
         }
     }
 
-    pub fn write(&self, folder: &Path) -> Result<()> {
-        replace(&folder.join("tincan.json"), &serde_json::to_vec_pretty(self)?)
+    pub fn write(&self, folder: &Path, disk: &Disk) {
+        let written = serde_json::to_vec_pretty(self).expect("settings can be written down");
+        disk.replace(folder.join("tincan.json"), written);
     }
 
     pub fn friend(&self, id: EndpointId) -> Option<&Friend> {
