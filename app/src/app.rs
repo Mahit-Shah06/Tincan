@@ -5,7 +5,7 @@ use crate::input::{FieldEvent, TextField};
 use crate::linen::{Places, patch, seam, show_photo};
 use crate::links::open_link;
 use crate::pane::{Pane, Part};
-use crate::people::{Face, People, TYPES_FOR};
+use crate::people::{Face, People, TYPES_FOR, now};
 use crate::photo::{self, Previews};
 use crate::screen::{Pop, Screens};
 use crate::sheet::{Close, Purpose, Sheet};
@@ -14,6 +14,7 @@ use crate::ui::*;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{prelude::*, *};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -22,6 +23,8 @@ use tincan_core::{
     TransferKey, Update, What,
 };
 
+const MISSED: u64 = 15_000;
+const SETTLES: Duration = Duration::from_millis(1200);
 const LATEST: &str = "https://github.com/SpreadSheets600/Tincan/releases/latest";
 pub const UPDATES: &str = if CAN_UPDATE { "Update" } else { "Get it" };
 
@@ -79,7 +82,13 @@ pub struct Root {
     pub sure: Option<&'static str>,
     pub said: Option<SharedString>,
     silence: Task<()>,
+    missed: HashMap<Place, EndpointId>,
+    settling: Task<()>,
     _watching: Vec<Subscription>,
+}
+
+fn is_missed(at: u64) -> bool {
+    now().saturating_sub(at) > MISSED
 }
 
 impl Root {
@@ -195,6 +204,8 @@ impl Root {
             sure: None,
             said: None,
             silence: Task::ready(()),
+            missed: HashMap::new(),
+            settling: Task::ready(()),
             _watching: watching,
         }
     }
@@ -247,7 +258,9 @@ impl Root {
             }
             Event::Said(said) => {
                 let mine = Some(said.from) == self.me;
-                if !mine && !self.people.is_quiet(said.place) {
+                if !mine && !self.people.is_quiet(said.place) && is_missed(said.at) {
+                    self.miss(said.place, said.from, window, cx);
+                } else if !mine && !self.people.is_quiet(said.place) {
                     let name = self.people.face(said.from).name;
                     self.alert(format!("text-{}", said.from), name.clone(), &said.text, window, cx);
                     self.pop(said.place, said.from, name, &said.text, cx);
@@ -269,6 +282,14 @@ impl Root {
             }
             Event::Erased(_, mark) if matches!(self.draft, Draft::Reply(of) | Draft::Edit(of) if of == *mark) => {
                 self.draft = Draft::New;
+            }
+            Event::Transfer(transfer)
+                if !transfer.mine
+                    && transfer.flow == Flow::Offered
+                    && !self.people.is_quiet(transfer.place)
+                    && is_missed(transfer.at) =>
+            {
+                self.miss(transfer.place, transfer.key.peer, window, cx);
             }
             Event::Transfer(transfer)
                 if !transfer.mine && transfer.flow == Flow::Offered && !self.people.is_quiet(transfer.place) =>
@@ -419,6 +440,32 @@ impl Root {
                 body: body.into(),
                 actions: Vec::new(),
             });
+        }
+    }
+
+    fn miss(&mut self, place: Place, from: EndpointId, window: &Window, cx: &mut Context<Self>) {
+        self.missed.insert(place, from);
+        self.settling = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SETTLES).await;
+            this.update_in(cx, |root, window, cx| root.tell_missed(window, cx)).ok();
+        });
+    }
+
+    fn tell_missed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        for (place, from) in std::mem::take(&mut self.missed) {
+            let unread = self.people.unread(place);
+            if unread == 0 {
+                continue;
+            }
+            let title = self.people.title(place);
+            let text = if unread == 1 { "1 new message".into() } else { format!("{unread} new messages") };
+            let tag = match place {
+                Place::Peer(id) => format!("missed-{id}"),
+                Place::Group(id) => format!("missed-{id}"),
+            };
+            self.alert(tag, title, &text, window, cx);
+            let name = self.people.face(from).name;
+            self.pop(place, from, name, &text, cx);
         }
     }
 
