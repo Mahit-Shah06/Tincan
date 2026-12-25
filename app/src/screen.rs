@@ -166,7 +166,7 @@ impl Root {
             own.1.clone()
         });
         let picture = shown.map(|image| img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(px(8.)));
-        div().size_full().children(picture.map(|picture| picture.size_full()))
+        div().relative().size_full().children(picture.map(|picture| picture.absolute().inset_0().size_full()))
     }
 
     fn mirror(&self, wide: f32, window: &Window, cx: &App) -> Option<Div> {
