@@ -1288,10 +1288,11 @@ impl Hub {
             Command::TestMic(on) => self.test_mic(on),
             Command::Record(on) => self.record(on),
             Command::Speak(place) => {
-                let Some(recorder) = self.recorder.take() else { return };
-                self.tell(Event::Recording(None));
-                let folder = self.folder.join("voices").join(now().to_string());
-                self.gather_for(place, move || Ok(vec![tape::keep(&folder, &recorder.stop())?]));
+                if let Some(recorder) = self.recorder.take() {
+                    self.tell(Event::Recording(None));
+                    let folder = self.folder.join("voices").join(now().to_string());
+                    self.gather_for(place, move || Ok(vec![tape::keep(&folder, &recorder.stop())?]));
+                }
             }
             Command::Listen(key) => self.listen(key),
             Command::Sources => {
@@ -2089,7 +2090,7 @@ impl Hub {
         let (view, out, events) = (View::default(), peer.out.clone(), self.events.clone());
         self.tell(Event::Screen(id, Some(view.clone())));
         tokio::spawn(async move {
-            let drew = |fresh| {
+            let drew = move |fresh| {
                 out.send(Message::Seen).ok();
                 if fresh {
                     events.unbounded_send(Event::Drawn(id)).ok();

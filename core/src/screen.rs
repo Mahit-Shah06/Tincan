@@ -32,6 +32,10 @@ const SLICE: u32 = 200_000;
 const MOST_THREADS: usize = 4;
 pub(crate) const QUIET: Duration = Duration::from_millis(250);
 const SETTLING: usize = 8;
+const UNSEEN: Duration = Duration::from_millis(200);
+const GLIMPSE: Duration = Duration::from_secs(1);
+#[cfg(windows)]
+const PROOF: usize = 8;
 const SLOWER_AFTER: Duration = Duration::from_secs(2);
 const FASTER_AFTER: Duration = Duration::from_secs(12);
 const FASTER_AT_LAST: Duration = Duration::from_secs(120);
@@ -131,15 +135,29 @@ fn small(image: RgbaImage) -> Option<Arc<Picture>> {
 }
 
 #[derive(Clone, Default)]
-pub struct View(Arc<Mutex<Option<Picture>>>);
+pub struct View(Arc<Mutex<Option<Waiting>>>);
+
+struct Waiting {
+    picture: Picture,
+    since: Instant,
+    put: Instant,
+}
 
 impl View {
     pub fn take(&self) -> Option<Picture> {
-        self.0.lock().unwrap().take()
+        self.0.lock().unwrap().take().map(|waiting| waiting.picture)
     }
 
     fn put(&self, picture: Picture) -> bool {
-        self.0.lock().unwrap().replace(picture).is_none()
+        let (mut waiting, now) = (self.0.lock().unwrap(), Instant::now());
+        let since = waiting.as_ref().map(|waiting| waiting.since);
+        *waiting = Some(Waiting { picture, since: since.unwrap_or(now), put: now });
+        since.is_none()
+    }
+
+    fn is_watched(&self) -> bool {
+        let waiting = self.0.lock().unwrap();
+        waiting.as_ref().is_none_or(|waiting| waiting.since.elapsed() < UNSEEN || waiting.put.elapsed() > GLIMPSE)
     }
 }
 
@@ -668,9 +686,20 @@ fn fit(
     Ok((fitted.into_vec(), (across, down)))
 }
 
-pub async fn watch(mut stream: RecvStream, view: View, drew: impl Fn(bool)) -> Result<()> {
-    let mut decoder = Decoder::new()?;
-    let mut frame = Vec::new();
+pub async fn watch(mut stream: RecvStream, view: View, drew: impl Fn(bool) + Send + 'static) -> Result<()> {
+    let (frames, mut arrived) = mpsc::channel::<Vec<u8>>(1);
+    std::thread::Builder::new().name("tincan-watch".into()).spawn(move || {
+        let watched = Reader::new().and_then(|mut reader| {
+            while let Some(frame) = arrived.blocking_recv() {
+                let picture = reader.read(frame, view.is_watched())?;
+                drew(picture.is_some_and(|picture| view.put(picture)));
+            }
+            Ok(())
+        });
+        if let Err(error) = watched {
+            log::info!("a screen cannot be shown: {error:#}");
+        }
+    })?;
     loop {
         let mut length = [0; 4];
         if stream.read_exact(&mut length).await.is_err() {
@@ -678,15 +707,60 @@ pub async fn watch(mut stream: RecvStream, view: View, drew: impl Fn(bool)) -> R
         }
         let length = u32::from_be_bytes(length) as usize;
         ensure!(length <= LARGEST, "a picture is too large");
-        frame.resize(length, 0);
+        let mut frame = vec![0; length];
         stream.read_exact(&mut frame).await?;
-        let picture = tokio::task::block_in_place(|| decode(&mut decoder, &frame))?;
-        drew(picture.is_some_and(|picture| view.put(picture)));
+        if frames.send(frame).await.is_err() {
+            return Ok(());
+        }
     }
 }
 
-pub(crate) fn decode(decoder: &mut Decoder, frame: &[u8]) -> Result<Option<Picture>> {
-    let Some(decoded) = decoder.decode(frame)? else { return Ok(None) };
+pub(crate) enum Reader {
+    Plain(Decoder),
+    #[cfg(windows)]
+    Card(crate::graphics::Reader, Option<Vec<Vec<u8>>>),
+}
+
+impl Reader {
+    pub(crate) fn new() -> Result<Self> {
+        #[cfg(windows)]
+        match crate::graphics::Reader::new() {
+            Ok(card) => return Ok(Self::Card(card, Some(Vec::new()))),
+            Err(error) => log::info!("screens are shown without the graphics card: {error:#}"),
+        }
+        Ok(Self::Plain(Decoder::new()?))
+    }
+
+    pub(crate) fn read(&mut self, frame: Vec<u8>, wanted: bool) -> Result<Option<Picture>> {
+        match self {
+            Self::Plain(decoder) => decode(decoder, &frame, wanted),
+            #[cfg(windows)]
+            Self::Card(card, unproven) => {
+                let read = card.read(&frame, wanted || unproven.is_some());
+                let Some(frames) = unproven else { return read };
+                frames.push(frame);
+                match read {
+                    Ok(Some(picture)) => {
+                        *unproven = None;
+                        return Ok(Some(picture));
+                    }
+                    Ok(None) if frames.len() < PROOF => return Ok(None),
+                    Ok(None) => log::info!("the graphics card shows nothing"),
+                    Err(error) => log::info!("the graphics card cannot show this: {error:#}"),
+                }
+                let (mut decoder, mut last) = (Decoder::new()?, None);
+                for frame in frames {
+                    last = decode(&mut decoder, frame, true)?.or(last);
+                }
+                *self = Self::Plain(decoder);
+                Ok(last)
+            }
+        }
+    }
+}
+
+pub(crate) fn decode(decoder: &mut Decoder, frame: &[u8], wanted: bool) -> Result<Option<Picture>> {
+    let Some(decoded) = decoder.decode(frame)?.filter(|_| wanted) else { return Ok(None) };
     let (width, height) = decoded.dimensions();
     let mut bgra = vec![0; width * height * 4];
     decoded.write_rgba8(&mut bgra);
@@ -713,7 +787,7 @@ mod tests {
             let mut decoder = Decoder::new().unwrap();
             let mut shown = None;
             for n in 0..10 {
-                shown = decode(&mut decoder, &print(&mut press, &picture, n == 0).unwrap()).unwrap().or(shown);
+                shown = decode(&mut decoder, &print(&mut press, &picture, n == 0).unwrap(), true).unwrap().or(shown);
             }
             let shown = shown.unwrap();
             assert_eq!((shown.width, shown.height), (1280, 720));
@@ -722,6 +796,17 @@ mod tests {
             };
             assert!(near(1280 * 300 + 200, [30, 40, 220]) && near(1280 * 300 + 1100, [200, 60, 20]));
         }
+    }
+
+    #[test]
+    fn a_screen_nobody_looks_at_is_only_glimpsed() {
+        let (view, picture) = (View::default(), || Picture { width: 1, height: 1, bgra: vec![0; 4] });
+        assert!(view.is_watched() && view.put(picture()) && view.is_watched());
+        std::thread::sleep(UNSEEN);
+        assert!(!view.is_watched());
+        std::thread::sleep(GLIMPSE);
+        assert!(view.is_watched() && !view.put(picture()) && !view.is_watched());
+        assert!(view.take().is_some() && view.is_watched());
     }
 
     #[test]
@@ -739,7 +824,7 @@ mod tests {
                 let frame = print(&mut press, &picture, n == 0).unwrap();
                 encoding += began.elapsed();
                 let began = Instant::now();
-                decode(&mut decoder, &frame).unwrap();
+                decode(&mut decoder, &frame, true).unwrap();
                 decoding += began.elapsed();
                 size += frame.len();
             }
@@ -763,7 +848,7 @@ mod tests {
                 let picture = YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&pixels, (width, height)));
                 let frame = print(&mut press, &picture, n == 0).unwrap();
                 assert!(frame.len() <= LARGEST);
-                let shown = decode(&mut decoder, &frame).unwrap().unwrap();
+                let shown = decode(&mut decoder, &frame, true).unwrap().unwrap();
                 assert_eq!((shown.width, shown.height), (2560, 1440));
             }
         }
@@ -868,7 +953,7 @@ mod tests {
         assert!(sheet.print(true).unwrap().is_none());
         sheet.draw(&pixels, size);
         let (printed, whole) = sheet.print(false).unwrap().unwrap();
-        let shown = decode(&mut Decoder::new().unwrap(), &printed).unwrap().unwrap();
+        let shown = decode(&mut Decoder::new().unwrap(), &printed, true).unwrap().unwrap();
         assert!(whole && (shown.width, shown.height) == (480, 270));
         assert!(!sheet.print(false).unwrap().unwrap().1);
     }

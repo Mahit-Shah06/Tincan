@@ -1,3 +1,7 @@
+mod watch;
+
+pub use watch::Reader;
+
 use crate::screen::{QUIET, Rung, Studio, What, fitted, rate};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
@@ -363,27 +367,50 @@ struct Encoder {
     missed: u32,
 }
 
+fn share(device: &ID3D11Device) -> Result<IMFDXGIDeviceManager> {
+    let (mut token, mut manager) = (0, None);
+    unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager)? };
+    let manager = manager.context("The graphics card is not shared.")?;
+    unsafe { manager.ResetDevice(device, token)? };
+    Ok(manager)
+}
+
+fn offers(
+    category: GUID,
+    kind: MFT_ENUM_FLAG,
+    takes: Option<*const MFT_REGISTER_TYPE_INFO>,
+    gives: Option<*const MFT_REGISTER_TYPE_INFO>,
+) -> Result<Vec<IMFActivate>> {
+    let (mut found, mut count) = (null_mut(), 0);
+    unsafe {
+        MFTEnumEx(category, kind | MFT_ENUM_FLAG_SORTANDFILTER, takes, gives, &mut found, &mut count)?;
+        ensure!(count > 0 && !found.is_null(), "The graphics card cannot do this.");
+        let offers = slice::from_raw_parts_mut(found, count as usize).iter_mut().filter_map(Option::take).collect();
+        CoTaskMemFree(Some(found as *const _));
+        Ok(offers)
+    }
+}
+
+fn choose(transform: &IMFTransform, wanted: &GUID) -> Result<()> {
+    for n in 0.. {
+        let kind = unsafe { transform.GetOutputAvailableType(0, n)? };
+        if unsafe { kind.GetGUID(&MF_MT_SUBTYPE)? } == *wanted {
+            unsafe { transform.SetOutputType(0, &kind, 0)? };
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn sides(wide: u32, tall: u32) -> u64 {
     u64::from(wide) << 32 | u64::from(tall)
 }
 
 impl Encoder {
     fn new(device: &ID3D11Device, size: (u32, u32), smooth: bool, bitrate: u32) -> Result<Self> {
-        let (mut token, mut manager) = (0, None);
-        unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager)? };
-        let manager = manager.context("The graphics card is not shared.")?;
-        unsafe { manager.ResetDevice(device, token)? };
+        let manager = share(device)?;
         let kind = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
-        let (mut found, mut count) = (null_mut(), 0);
-        let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
-        unsafe { MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&kind), &mut found, &mut count)? };
-        ensure!(count > 0 && !found.is_null(), "The graphics card cannot record.");
-        let offers: Vec<IMFActivate> = unsafe {
-            let offers = slice::from_raw_parts_mut(found, count as usize).iter_mut().filter_map(Option::take).collect();
-            CoTaskMemFree(Some(found as *const _));
-            offers
-        };
-        for offer in offers {
+        for offer in offers(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, None, Some(&kind))? {
             match Self::set_up(&offer, manager.clone(), size, rate(smooth), bitrate) {
                 Ok(encoder) => return Ok(encoder),
                 Err(error) => log::info!("one encoder cannot be used: {error:#}"),
@@ -576,10 +603,10 @@ fn has_parameters(printed: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::decode;
+    use crate::screen::{Reader, decode};
     use openh264::decoder::Decoder;
 
-    fn painted(device: &ID3D11Device, (wide, tall): (u32, u32), shift: usize) -> ID3D11Texture2D {
+    pub(super) fn painted(device: &ID3D11Device, (wide, tall): (u32, u32), shift: usize) -> ID3D11Texture2D {
         let pixel = |n: usize| {
             let across = (n % wide as usize + shift) % wide as usize;
             if across < wide as usize / 2 { [30, 40, 220, 255] } else { [200, 60, 20, 255] }
@@ -625,7 +652,7 @@ mod tests {
                 let Some((printed, whole)) = printed else { continue };
                 wholes += u32::from(whole);
                 bytes += printed.len();
-                shown = decode(&mut decoder, &printed).unwrap().or(shown);
+                shown = decode(&mut decoder, &printed, true).unwrap().or(shown);
             }
             let shown = shown.unwrap();
             println!("{}x{}: {:?} each, {bytes} bytes, {wholes} whole", shown.width, shown.height, spent / 120);
@@ -654,7 +681,7 @@ mod tests {
             let before = Instant::now();
             let Some((printed, _)) = card.print(shown == 0).unwrap() else { continue };
             spent += before.elapsed();
-            decode(&mut decoder, &printed).unwrap();
+            decode(&mut decoder, &printed, true).unwrap();
             shown += 1;
         }
         println!("{seen} seen, {shown} printed, {:?} each", spent / shown.max(1));
@@ -662,6 +689,6 @@ mod tests {
         assert!(shown > 0 && card.print(true).unwrap().is_some());
         card.add_small(Some(Rung { widest: 480, bitrate: 250_000 })).unwrap();
         let (small, _) = card.print_small(true).unwrap().unwrap();
-        assert_eq!(decode(&mut Decoder::new().unwrap(), &small).unwrap().unwrap().width, 480);
+        assert_eq!(decode(&mut Decoder::new().unwrap(), &small, true).unwrap().unwrap().width, 480);
     }
 }

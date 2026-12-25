@@ -129,6 +129,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: LABSN/sound-ci-helpers@v1
       - run: cargo test --locked -p tincan-core --lib overhear -- --nocapture --include-ignored
+      - uses: actions/upload-artifact@v7
+        with: { name: core-tests-windows, path: target/debug/deps/tincan_core-*.exe, retention-days: 3 }
 
   look:
     name: Screenshots
