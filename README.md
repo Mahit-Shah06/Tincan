@@ -15,6 +15,8 @@ needlework.
 
 ## Send anything
 
+![Files on their way through a chat, with the thread between two people filling up](assets/readme/files.webp)
+
 Drop a file or a whole folder on someone, or paste a picture right into the chat. No size limit, no upload first, no
 waiting for a server: on your own network it goes as fast as the network does.
 
