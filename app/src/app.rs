@@ -65,6 +65,7 @@ pub struct Root {
     second: u64,
     pub list: Option<usize>,
     pub picked: Option<u64>,
+    pub folding: Option<(u64, Task<()>)>,
     pub swipe: Option<crate::swipe::Swipe>,
     pub draft: Draft,
     pub previews: Previews,
@@ -182,6 +183,7 @@ impl Root {
             second: 0,
             list: None,
             picked: None,
+            folding: None,
             swipe: None,
             draft: Draft::New,
             previews: Previews::default(),
@@ -500,6 +502,7 @@ impl Root {
         }
         self.page = page;
         self.picked = None;
+        self.folding = None;
         self.hunt = None;
         self.wanted = None;
         self.close_sheet(cx);
@@ -574,7 +577,7 @@ impl Root {
             self.composer.update(cx, |field, cx| field.set_text(text, window, cx));
         }
         self.draft = draft;
-        self.picked = None;
+        self.put_away(cx);
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }

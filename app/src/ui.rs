@@ -40,6 +40,10 @@ pub fn lively() -> SpringConfig {
     SpringConfig::new(320., 22., 1.)
 }
 
+pub fn swift() -> SpringConfig {
+    SpringConfig::new(900., 60., 1.)
+}
+
 pub fn gentle() -> SpringConfig {
     SpringConfig::new(210., 26., 1.)
 }
