@@ -126,7 +126,7 @@ impl Root {
         .detach();
     }
 
-    pub fn preview(&self, window: &Window) {
+    pub fn preview_own(&self, window: &Window) {
         let on = self.sharing.is_some() && !self.unseen && window.is_window_active();
         self.handle.tell(Command::Preview(on));
     }
@@ -200,7 +200,7 @@ impl Root {
 
     fn hide_own(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.unseen = true;
-        self.preview(window);
+        self.preview_own(window);
         cx.notify();
     }
 

@@ -117,7 +117,7 @@ impl Root {
                     cx.notify();
                 }
                 if root.sharing.is_some() {
-                    root.preview(window);
+                    root.preview_own(window);
                     cx.notify();
                 }
             }),
@@ -341,7 +341,7 @@ impl Root {
                 if what.is_none() {
                     self.screens.change_own(None, cx);
                 }
-                self.preview(window);
+                self.preview_own(window);
             }
             Event::Screen(id, view) if Some(*id) == self.me => self.screens.change_own(view.clone(), cx),
             Event::Screen(id, view) => {
