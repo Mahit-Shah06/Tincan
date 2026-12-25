@@ -183,13 +183,17 @@ fn press<F: Fn(&mut Root, &mut Context<Root>) + 'static>(
     act: F,
     cx: &mut Context<Over>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F> {
-    cx.listener(move |over, _, window, cx| {
-        over.root.update(cx, |root, cx| {
-            act(root, cx);
-            cx.notify();
-        });
-        window.focus(&over.field.focus_handle(cx), cx);
-    })
+    let over = cx.weak_entity();
+    move |_, window, cx| {
+        over.update(cx, |over, cx| {
+            over.root.update(cx, |root, cx| {
+                act(root, cx);
+                cx.notify();
+            });
+            window.focus(&over.field.focus_handle(cx), cx);
+        })
+        .ok();
+    }
 }
 
 fn control(id: &'static str, name: &'static str, label: &'static str, on: bool, cx: &App) -> Stateful<Div> {

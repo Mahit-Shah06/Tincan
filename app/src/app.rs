@@ -622,7 +622,7 @@ impl Root {
                 ("ask", cards.len()),
                 by,
                 format!("{name} is calling you"),
-                ("Answer", "Not now"),
+                ("Answer", "Not now", None),
                 move |root, yes, window, cx| {
                     root.people.hushed.insert(place);
                     if yes {
@@ -631,7 +631,6 @@ impl Root {
                         root.handle.tell(Command::EndCall(place));
                     }
                 },
-                None,
                 cx,
             ));
         }
@@ -654,13 +653,13 @@ impl Root {
             ));
             let note = "Friends connect without asking, and save each other's files by themselves.";
             let note = div().text_size(px(13.)).line_height(px(17.)).text_color(palette(cx).soft).child(note);
+            let more = div().flex().flex_col().items_start().gap(px(8.)).child(befriend).child(note);
             cards.push(self.ask(
                 ("ask", cards.len()),
                 id,
                 text,
-                ("Let in", "Not now"),
+                ("Let in", "Not now", Some(more)),
                 move |root, yes, _, _| root.handle.tell(Command::Admit(id, yes)),
-                Some(div().flex().flex_col().items_start().gap(px(8.)).child(befriend).child(note)),
                 cx,
             ));
         }
@@ -672,14 +671,13 @@ impl Root {
                     "{} wants to be friends. Friends connect without asking, and save each other's files by themselves.",
                     self.people.face(id).name
                 ),
-                ("Be friends", "Not now"),
+                ("Be friends", "Not now", None),
                 move |root, yes, _, _| {
                     root.people.wants.retain(|wants| *wants != id);
                     if yes {
                         root.handle.tell(Command::Befriend(id));
                     }
                 },
-                None,
                 cx,
             ));
         }
@@ -691,12 +689,11 @@ impl Root {
                 ("ask", cards.len()),
                 *by,
                 format!("{} invites you to {}, with {people}", self.people.face(*by).name, group.name),
-                ("Join", "Not now"),
+                ("Join", "Not now", None),
                 move |root, yes, _, _| {
                     root.people.invites.retain(|(group, _)| group.id != id);
                     root.handle.tell(Command::Join(id, yes));
                 },
-                None,
                 cx,
             ));
         }
@@ -717,9 +714,8 @@ impl Root {
         id: (&'static str, usize),
         from: EndpointId,
         text: String,
-        (yes, no): (&'static str, &'static str),
+        (yes, no, more): (&'static str, &'static str, Option<Div>),
         answer: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + Clone + 'static,
-        more: Option<Div>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let respond = |yes: bool| {
