@@ -11,6 +11,7 @@ use tincan_core::{LARGEST_PHOTO, TransferKey};
 
 const SIDE: u32 = 256;
 const PREVIEW: u32 = 720;
+const WHOLE: u32 = 4096;
 const WIDEST: u32 = 16_384;
 const MOST_MEMORY: u64 = 256 * 1024 * 1024;
 
@@ -62,7 +63,18 @@ impl Root {
     }
 }
 
+pub fn whole(path: &Path) -> Result<Vec<Frame>> {
+    match reel::moves(path) {
+        true => reel::frames(path),
+        false => Ok(vec![Frame::new(opened(path, WHOLE)?)]),
+    }
+}
+
 fn preview(path: &Path) -> Result<RgbaImage> {
+    opened(path, PREVIEW)
+}
+
+fn opened(path: &Path, widest: u32) -> Result<RgbaImage> {
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(WIDEST);
@@ -73,8 +85,8 @@ fn preview(path: &Path) -> Result<RgbaImage> {
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
-    if image.width().max(image.height()) > PREVIEW {
-        image = image.resize(PREVIEW, PREVIEW, FilterType::Triangle);
+    if image.width().max(image.height()) > widest {
+        image = image.resize(widest, widest, FilterType::Triangle);
     }
     let mut picture = image.into_rgba8();
     picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));

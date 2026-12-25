@@ -762,6 +762,10 @@ impl Root {
         let group = matches!(transfer.place, Place::Group(_));
         let look = paint(if transfer.mine { self.me.unwrap_or(key.peer) } else { key.peer });
         let voice = transfer.voice();
+        let kept = match &transfer.flow {
+            Flow::Kept(paths) if transfer.files == 1 => paths.first().cloned(),
+            _ => None,
+        };
         let plays = voice.is_some() && (transfer.mine || matches!(transfer.flow, Flow::Kept(_)));
         let heard = self.listening.filter(|(listened, _)| *listened == key).map(|(_, part)| part);
         let name = match transfer.names.as_slice() {
@@ -896,7 +900,16 @@ impl Root {
                 let picture =
                     img(ImageSource::Render(image)).id("picture").object_fit(ObjectFit::Contain).rounded(px(8.));
                 let picture = picture.absolute().inset_0().size_full();
-                div().relative().w_full().h(px(tall.min(320.))).child(picture)
+                div().id("look-closer").relative().w_full().h(px(tall.min(320.))).child(picture).children(kept.map(
+                    |path| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .id("closer")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |root, _, _, cx| root.gaze_at(key, path.clone(), cx)))
+                    },
+                ))
             }))
             .child(
                 div()
@@ -934,11 +947,11 @@ fn column(within: Div) -> Div {
 }
 
 #[cfg(not(target_os = "android"))]
-fn reveal(path: &std::path::Path, cx: &App) {
+pub fn reveal(path: &std::path::Path, cx: &App) {
     cx.reveal_path(path);
 }
 
 #[cfg(target_os = "android")]
-fn reveal(path: &std::path::Path, _: &App) {
+pub fn reveal(path: &std::path::Path, _: &App) {
     crate::android::open_file(path);
 }

@@ -76,6 +76,8 @@ On Windows, Tincan stays out of the way of a game:
   turns them off.
 - **Say it instead.** A voice message takes one press, up to five minutes.
 - **GIFs move** right in the chat.
+- **Look closer.** Click a picture to see it in full, scroll or double-click to come closer, and drag it around. From
+  there it also opens its folder.
 - **Find what was said.** `Ctrl+F` searches the whole chat and takes you to the message.
 - **Quiet for one friend or group:** nothing pops up for their messages and files. Calls from friends still ring.
 - **Messages stay** on your device. One for a friend who is offline waits there, and goes out when you are both online.

@@ -5,6 +5,7 @@ mod assets;
 mod card;
 mod clock;
 mod cord;
+mod gaze;
 mod hunt;
 mod input;
 mod linen;

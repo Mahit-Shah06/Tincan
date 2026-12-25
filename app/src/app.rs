@@ -67,6 +67,7 @@ pub struct Root {
     pub picked: Option<u64>,
     pub draft: Draft,
     pub previews: Previews,
+    pub gaze: Option<crate::gaze::Gaze>,
     pub attached: Vec<PathBuf>,
     pub hunt: Option<Hunt>,
     pub wanted: Option<u64>,
@@ -183,6 +184,7 @@ impl Root {
             picked: None,
             draft: Draft::New,
             previews: Previews::default(),
+            gaze: None,
             attached: Vec::new(),
             hunt: None,
             wanted: None,
@@ -491,6 +493,7 @@ impl Root {
             self.drop_draft(window, cx);
             self.drop_attached();
             self.drop_tape();
+            self.look_away(cx);
             self.previews.clear(cx);
         }
         if !self.find_field.read(cx).text().is_empty() {
@@ -1059,6 +1062,8 @@ impl Render for Root {
             .on_action(cx.listener(|root, _: &Close, window, cx| {
                 if cfg!(target_os = "android") && !root.focus.is_focused(window) {
                     window.focus(&root.focus, cx);
+                } else if root.gaze.is_some() {
+                    root.look_away(cx);
                 } else if root.filling {
                     root.fill(false, window, cx);
                 } else if root.sheet.is_some() {
@@ -1104,6 +1109,7 @@ impl Render for Root {
                     .child(div().relative().flex_1().min_w_0().h_full().child(page)),
             )
             .children(self.filled(window, cx))
+            .children(self.gazing(window, cx))
             .children(said)
             .child(self.asks(window, cx))
             .children(sheet)
