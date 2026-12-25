@@ -27,6 +27,7 @@ use tincan_core::{
 const MISSED: u64 = 15_000;
 const SETTLES: Duration = Duration::from_millis(1200);
 const LATEST: &str = "https://github.com/SpreadSheets600/Tincan/releases/latest";
+pub const RENEWS: bool = CAN_UPDATE && cfg!(not(target_os = "android"));
 pub const UPDATES: &str = if CAN_UPDATE { "Update" } else { "Get it" };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -86,6 +87,7 @@ pub struct Root {
     pub newer: Option<String>,
     later: bool,
     pub coming: Option<u8>,
+    unasked: bool,
     typed: Option<Instant>,
     pub sure: Option<&'static str>,
     pub said: Option<SharedString>,
@@ -217,6 +219,7 @@ impl Root {
             newer: None,
             later: false,
             coming: None,
+            unasked: false,
             typed: None,
             sure: None,
             said: None,
@@ -431,6 +434,7 @@ impl Root {
             Event::Newer(version) if self.coming.is_none() => {
                 self.newer = Some(version.clone());
                 self.later = false;
+                self.renew(cx);
             }
             Event::Update(update) => self.follow_update(update, cx),
             Event::Problem(text) => self.say(text.clone(), cx),
@@ -511,24 +515,45 @@ impl Root {
         cx.notify();
     }
 
+    pub fn renew(&mut self, cx: &mut Context<Self>) {
+        if RENEWS && self.people.saved.renews && self.newer.is_some() && self.coming.is_none() {
+            self.unasked = true;
+            self.fetch_newer(cx);
+        }
+    }
+
     pub fn get_newer(&mut self, cx: &mut Context<Self>) {
         let Some(version) = self.newer.clone().filter(|_| self.coming.is_none()) else { return };
         if !CAN_UPDATE {
             return open_link(LATEST, cx);
         }
+        self.unasked = false;
+        self.say(format!("Getting Tincan {version}"), cx);
+        self.fetch_newer(cx);
+    }
+
+    fn fetch_newer(&mut self, cx: &mut Context<Self>) {
+        let Some(version) = self.newer.clone() else { return };
         self.later = true;
         self.coming = Some(0);
-        self.say(format!("Getting Tincan {version}"), cx);
         self.handle.tell(Command::Update(version));
+        cx.notify();
     }
 
     fn follow_update(&mut self, update: &Update, cx: &mut Context<Self>) {
         match update {
             Update::Part(part) => {
                 self.coming = Some(*part);
-                self.say(format!("Getting the new Tincan: {part}%"), cx);
+                if !self.unasked {
+                    self.say(format!("Getting the new Tincan: {part}%"), cx);
+                }
             }
             Update::Ready(path) => self.use_newer(path, cx),
+            Update::Failed(why) if self.unasked => {
+                log::info!("could not update by itself: {why}");
+                self.coming = None;
+                self.later = false;
+            }
             Update::Failed(why) => {
                 self.coming = None;
                 self.say(format!("Tincan could not update itself: {why}. Get it from the page."), cx);
@@ -547,7 +572,7 @@ impl Root {
     #[cfg(not(target_os = "android"))]
     fn use_newer(&mut self, program: &Path, cx: &mut Context<Self>) {
         let is_writing = !self.composer.read(cx).text().is_empty();
-        if self.people.on_call.is_some() || is_writing {
+        if self.unasked || self.people.on_call.is_some() || is_writing {
             return self.say("The new Tincan is ready. It starts when you quit and open it again.", cx);
         }
         crate::AGAIN.set(program.into()).ok();

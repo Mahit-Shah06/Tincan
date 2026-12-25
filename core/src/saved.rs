@@ -192,6 +192,7 @@ pub struct Saved {
     pub smooth: bool,
     pub pace: Option<u32>,
     pub unpublished: bool,
+    pub renews: bool,
     pub phones: HashSet<EndpointId>,
     pub mood: Mood,
     pub nicks: HashMap<EndpointId, String>,

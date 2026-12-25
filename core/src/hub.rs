@@ -137,6 +137,7 @@ pub enum Command {
     Online(bool),
     Retry,
     Hide(bool),
+    Renew(bool),
     Mood(Mood),
     Nick(EndpointId, String),
     Enter { account: Account, name: String, password: String },
@@ -1117,6 +1118,10 @@ impl Hub {
             Command::Hide(hidden) => {
                 self.saved.hidden = hidden;
                 return self.reopen().await;
+            }
+            Command::Renew(renews) => {
+                self.saved.renews = renews;
+                self.keep_and_tell();
             }
             Command::Mood(mood) => self.change_mood(mood),
             Command::Nick(id, nick) => {

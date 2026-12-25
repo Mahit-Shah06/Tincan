@@ -141,7 +141,8 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
 - Files in a group start over when Tincan is closed. Files between two people go on.
 - Tincan asks GitHub every six hours whether there is a newer version, and tells you. Press **Update**, and it gets it, checks
   that it is ours and opens again. Android asks you before it installs, and macOS opens the page. Nothing is installed
-  before you press.
+  before you press, unless you turn on **Update by itself** in the settings on Windows or Linux. Then a new version is
+  there the next time you open Tincan.
 - Android shows screens and plays their sound, but does not share its own.
 - On Wayland, the system chooses what can be shared.
 - Keys do not reach Tincan from a game that runs as administrator, unless Tincan does too.
