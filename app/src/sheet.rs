@@ -1,8 +1,8 @@
 use crate::app::{Root, UPDATES};
 use crate::card::{Finding, acts};
+use crate::crop::Crop;
 use crate::input::{FieldEvent, TextField, command};
 use crate::linen::{patch, sampler, sewing};
-use crate::photo;
 use crate::theme::palette;
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -37,6 +37,7 @@ pub enum Sheet {
         speakers: Vec<Device>,
         testing: bool,
     },
+    Photo(Crop),
     Share(Option<Vec<Preview>>),
     Check(EndpointId, Safety),
     Details(Place),
@@ -108,6 +109,7 @@ impl Root {
             Some(Sheet::Share(Some(shown))) => {
                 shown.into_iter().filter_map(|shown| shown.image).for_each(|image| cx.drop_image(image, None));
             }
+            Some(Sheet::Photo(crop)) => Self::drop_crop(crop, cx),
             Some(Sheet::Settings { testing: true, .. }) => self.handle.tell(Command::TestMic(false)),
             _ => {}
         }
@@ -228,7 +230,7 @@ impl Root {
         cx.notify();
     }
 
-    fn my_profile(&self) -> Profile {
+    pub fn my_profile(&self) -> Profile {
         self.me.and_then(|me| self.people.profiles.get(&me)).cloned().unwrap_or_default()
     }
 
@@ -244,23 +246,6 @@ impl Root {
             self.handle.tell(Command::Rename(name));
         }
         self.say("Saved.", cx);
-    }
-
-    fn choose_photo(&self, cx: &mut Context<Self>) {
-        let options =
-            PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use".into()) };
-        let chosen = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let photo = cx.background_executor().spawn(async move { photo::choose(&path) }).await;
-            this.update(cx, |root, cx| match photo {
-                Ok(photo) => root.handle.tell(Command::Profile(Profile { photo, ..root.my_profile() })),
-                Err(error) => root.say(format!("This picture cannot be used. {error:#}"), cx),
-            })
-            .ok();
-        })
-        .detach();
     }
 
     pub fn devices_found(&mut self, mics: &[Device], outs: &[Device], cx: &mut Context<Self>) {
@@ -282,6 +267,7 @@ impl Root {
                 };
                 (heading, self.account(login, window, cx))
             }
+            Sheet::Photo(crop) => ("Your photo", self.crop(crop, cx)),
             Sheet::Settings { tab, name, line, microphones, speakers, testing } => {
                 let page = match tab {
                     Tab::You => self.about_me(name.clone(), line.clone(), cx),
