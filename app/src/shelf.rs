@@ -115,11 +115,16 @@ impl Root {
         let status = self.people.going_on(place);
         let color = if status.is_some() || face.is_open() { colors.good } else { colors.soft };
         let status = status.unwrap_or_else(|| face.status().into());
+        let sign = match face.phone {
+            _ if self.people.is_quiet(place) => Some("bell-off"),
+            true => Some("smartphone"),
+            false => None,
+        };
         spot(
             ElementId::Name(format!("person-{id}").into()),
             face.name.clone().into(),
             figure,
-            (status.into(), color, face.phone),
+            (status.into(), color, sign),
             self.people.unread(place),
             window,
             cx,
@@ -158,7 +163,7 @@ impl Root {
                     ElementId::Name(format!("group-{}", group.id).into()),
                     group.name.clone().into(),
                     figure,
-                    (status.into(), color, false),
+                    (status.into(), color, self.people.is_quiet(place).then_some("bell-off")),
                     self.people.unread(place),
                     window,
                     cx,
@@ -344,7 +349,7 @@ fn spot(
     id: ElementId,
     name: SharedString,
     figure: impl IntoElement,
-    (status, color, phone): (SharedString, Hsla, bool),
+    (status, color, sign): (SharedString, Hsla, Option<&'static str>),
     unread: usize,
     window: &Window,
     cx: &App,
@@ -363,7 +368,7 @@ fn spot(
         .line_height(px(18.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
-        .when(phone, |el| el.child(icon("smartphone", 13., color)))
+        .children(sign.map(|sign| icon(sign, 13., color)))
         .child(div().min_w_0().truncate().child(status));
     pressable(div().id(id), label, cx)
         .rounded(px(14.))

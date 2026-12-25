@@ -1,4 +1,5 @@
 use crate::app::Root;
+use crate::pane::kept;
 use crate::theme::palette;
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -31,22 +32,29 @@ impl Screens {
         }
     }
 
-    pub fn draw(&mut self, id: EndpointId, window: &mut Window, cx: &mut App) {
-        let Some((view, shown)) = self.0.get_mut(&id) else { return };
-        let picture = view.take().and_then(|picture| RgbaImage::from_raw(picture.width, picture.height, picture.bgra));
-        let Some(picture) = picture else { return };
-        if let Some(old) = shown.replace(Arc::new(RenderImage::new(vec![Frame::new(picture)]))) {
-            cx.drop_image(old, Some(window));
+    fn refresh(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let before = self.shape();
+        for (view, shown) in self.0.values_mut() {
+            let picture = view.take();
+            let picture = picture.and_then(|new| RgbaImage::from_raw(new.width, new.height, new.bgra));
+            let Some(picture) = picture else { continue };
+            if let Some(old) = shown.replace(Arc::new(RenderImage::new(vec![Frame::new(picture)]))) {
+                cx.drop_image(old, Some(window));
+            }
         }
+        self.shape() != before
     }
 
-    fn height(&self, wide: Pixels, most: Pixels) -> Pixels {
+    fn shape(&self) -> f32 {
         let tall = self.0.values().filter_map(|(_, image)| image.as_ref()).map(|image| {
             let size = image.size(0);
             size.height.0 as f32 / size.width.0.max(1) as f32
         });
-        let tall = tall.reduce(f32::max).unwrap_or(0.5625) / self.0.len().max(1) as f32;
-        ((wide - RIM * 2.) * tall + RIM * 2.).min(most)
+        tall.reduce(f32::max).unwrap_or(0.5625) / self.0.len().max(1) as f32
+    }
+
+    fn height(&self, wide: Pixels, most: Pixels) -> Pixels {
+        ((wide - RIM * 2.) * self.shape() + RIM * 2.).min(most)
     }
 }
 
@@ -77,7 +85,12 @@ impl Root {
         });
     }
 
-    fn pictures(&self, rim: Pixels) -> Div {
+    pub fn pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.screens.refresh(window, cx) {
+            let root = cx.weak_entity();
+            window.on_next_frame(move |_, cx| drop(root.update(cx, |_, cx| cx.notify())));
+        }
+        let rim = if self.filling { Pixels::ZERO } else { RIM };
         let images = self.screens.0.values().filter_map(|(_, image)| image.clone());
         let images = images.map(|image| {
             let picture = img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(rim);
@@ -103,7 +116,7 @@ impl Root {
             .rounded(PANE)
             .border_color(edge)
             .bg(colors.stage)
-            .child(self.pictures(RIM))
+            .when(!self.filling, |el| el.child(div().absolute().inset_0().child(kept(&self.pictures_pane, window))))
             .on_click(cx.listener(|root, _, window, cx| root.fill(true, window, cx)));
         let talk = talk
             .flex_none()
@@ -142,7 +155,7 @@ impl Root {
             .absolute()
             .inset_0()
             .bg(palette(cx).stage)
-            .child(self.pictures(Pixels::ZERO))
+            .child(div().absolute().inset_0().child(kept(&self.pictures_pane, window)))
             .on_mouse_move(cx.listener(|root, _, _, cx| root.show_controls(cx)))
             .on_click(cx.listener(|root, _, _, cx| {
                 if root.controls && cfg!(target_os = "android") {

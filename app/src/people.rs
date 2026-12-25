@@ -31,11 +31,13 @@ pub struct Talk {
     pub entries: Vec<Entry>,
     pub unread: usize,
     pub list: ListState,
+    pub more: bool,
 }
 
 impl Talk {
     fn new() -> Self {
-        Self { entries: Vec::new(), unread: 0, list: ListState::new(0, ListAlignment::Bottom, px(400.)) }
+        let list = ListState::new(0, ListAlignment::Bottom, px(400.));
+        Self { entries: Vec::new(), unread: 0, list, more: false }
     }
 
     fn add(&mut self, at: u64, what: What) {
@@ -47,6 +49,14 @@ impl Talk {
 
     pub fn find(&self, mark: u64) -> Option<usize> {
         self.entries.iter().rposition(|entry| matches!(&entry.what, What::Text(said, _) if said.mark == mark))
+    }
+
+    pub fn place_of(&self, mark: u64) -> Option<usize> {
+        self.entries.iter().rposition(|entry| match &entry.what {
+            What::Text(said, _) => said.mark == mark,
+            What::File(key) => key.id == mark,
+            What::Note(_) => false,
+        })
     }
 
     pub fn said(&self, mark: u64) -> Option<(&Said, &SharedString)> {
@@ -159,6 +169,7 @@ pub struct People {
     pub calls: HashMap<Place, Vec<EndpointId>>,
     pub on_call: Option<Place>,
     pub answered: Option<Instant>,
+    pub lost: bool,
     pub hushed: HashSet<Place>,
     pub muted: HashSet<EndpointId>,
     pub speaking: HashSet<EndpointId>,
@@ -278,12 +289,17 @@ impl People {
         !self.saved.knows(id) && quiet
     }
 
+    pub fn is_quiet(&self, place: Place) -> bool {
+        self.saved.quiet.contains(&place)
+    }
+
     pub fn unread(&self, place: Place) -> usize {
         self.talks.get(&place).map_or(0, |talk| talk.unread)
     }
 
     pub fn unread_elsewhere(&self, place: Place) -> usize {
-        self.talks.iter().filter(|(other, _)| **other != place).map(|(_, talk)| talk.unread).sum()
+        let elsewhere = |other: Place| other != place && !self.is_quiet(other);
+        self.talks.iter().filter(|(other, _)| elsewhere(**other)).map(|(_, talk)| talk.unread).sum()
     }
 
     pub fn last_at(&self, place: Place) -> u64 {
@@ -318,8 +334,9 @@ impl People {
         let talk = self.talks.get(&place).filter(|talk| talk.unread > 0)?;
         talk.entries.iter().rev().find_map(|entry| match &entry.what {
             What::Text(said, text) if self.me != Some(said.from) => Some(text.to_string()),
-            What::File(key) if self.moving.get(key).is_some_and(|moving| !moving.transfer.mine) => {
-                Some("Sent you files".into())
+            What::File(key) => {
+                let transfer = self.moving.get(key).map(|moving| &moving.transfer).filter(|transfer| !transfer.mine)?;
+                Some(if transfer.voice().is_some() { "Sent you a voice message" } else { "Sent you files" }.into())
             }
             _ => None,
         })
@@ -366,13 +383,17 @@ impl People {
                 self.wants.retain(|id| saved.friend(*id).is_none());
                 self.saved = saved.clone();
             }
-            Event::Past(past) => {
-                for shown in past {
+            Event::Older { place, shown, more } => {
+                for shown in shown {
                     match shown {
-                        Shown::Said(said) => self.said(said),
-                        Shown::Files(transfer) => self.transfer(transfer, Some(transfer.place)),
+                        Shown::Said(said) if self.talk(*place).find(said.mark).is_none() => self.said(said),
+                        Shown::Files(transfer) if !self.moving.contains_key(&transfer.key) => {
+                            self.transfer(transfer, Some(*place));
+                        }
+                        _ => {}
                     }
                 }
+                self.talk(*place).more = *more;
             }
             Event::Link(link) => self.link = Some(link.clone()),
             Event::Nearby(nearby) => self.nearby = nearby.clone(),
@@ -404,8 +425,15 @@ impl People {
                 if let Some(ix) = talk.find(*mark) {
                     talk.entries.remove(ix);
                     talk.list.splice(ix..ix + 1, 0);
-                    talk.list.remeasure();
                 }
+                for entry in &mut talk.entries {
+                    if let What::Text(said, _) = &mut entry.what
+                        && said.answers == Some(*mark)
+                    {
+                        said.quoted = None;
+                    }
+                }
+                talk.list.remeasure();
             }
             Event::Typing(place, id) => drop(self.typing.insert((*place, *id), Instant::now())),
             Event::Arrived { place, mark } => self.change(*place, *mark, |said| said.arrived = true),
@@ -420,7 +448,7 @@ impl People {
                 }
             }
             Event::Invited { group, by } => self.invites.push((group.clone(), *by)),
-            Event::Call { place, people, mine } => self.call(*place, people, *mine),
+            Event::Call { place, people, mine, lost } => self.call(*place, people, *mine, *lost),
             Event::Muted(id, true) => drop(self.muted.insert(*id)),
             Event::Muted(id, false) => drop(self.muted.remove(id)),
             _ => {}
@@ -473,7 +501,7 @@ impl People {
         ringing.find_map(|(place, people)| Some((*place, *people.first()?)))
     }
 
-    fn call(&mut self, place: Place, people: &[EndpointId], mine: bool) {
+    fn call(&mut self, place: Place, people: &[EndpointId], mine: bool, lost: bool) {
         let was_mine = self.on_call == Some(place);
         let was_ringing = self.calls.contains_key(&place);
         if mine {
@@ -481,11 +509,13 @@ impl People {
                 self.answered = None;
             }
             self.on_call = Some(place);
+            self.lost = lost;
             if !people.is_empty() {
                 self.answered.get_or_insert_with(Instant::now);
             }
         } else if was_mine {
             self.on_call = None;
+            self.lost = false;
             self.answered = None;
             self.speaking.clear();
             self.hushed.insert(place);

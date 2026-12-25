@@ -106,7 +106,7 @@ impl Root {
             button("details-call", "Call", Tone::Quiet, cx)
                 .on_click(cx.listener(move |root, _, window, cx| root.call(place, window, cx)))
         });
-        let send = face.is_here().then(|| {
+        let send = (face.is_here() || self.can_wait(place)).then(|| {
             button("details-send", "Send files", Tone::Quiet, cx).on_click(cx.listener(move |root, _, window, cx| {
                 root.go(Some(place), window, cx);
                 root.choose(Some(place), false, cx);
@@ -149,6 +149,7 @@ impl Root {
                     ),
             )
             .when(face.friend, |el| el.child(self.trust(&face, cx)))
+            .when(self.can_wait(place), |el| el.child(self.quiet_row(place, cx)))
             .child(acts().child(check).child(clear).children(remove))
     }
 
@@ -245,7 +246,15 @@ impl Root {
                 ),
             )
             .child(div().flex().flex_col().gap(px(2.)).children(members))
+            .child(self.quiet_row(place, cx))
             .child(acts().children(add).child(self.clear_button(place, cx)).child(leave))
+    }
+
+    fn quiet_row(&self, place: Place, cx: &mut Context<Self>) -> Div {
+        let quiet = self.people.is_quiet(place);
+        let switch = switch("quiet", "Quiet", quiet, cx)
+            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Quiet(place, !quiet))));
+        row(about("Quiet", "Nothing pops up for new messages and files. Calls still ring.", cx), switch)
     }
 
     fn clear_button(&self, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -284,7 +293,8 @@ impl Root {
             0 => names.join(", "),
             more => format!("{} and {more} more", names.join(", ")),
         };
-        let people = self.people.faces().into_iter().filter(Face::is_here);
+        let people =
+            self.people.faces().into_iter().filter(|face| face.is_here() || self.can_wait(Place::Peer(face.id)));
         let people = people.map(|face| (Place::Peer(face.id), face.name.clone(), patch(face.id, 62.)));
         let groups = self.people.saved.groups.iter().map(|group| {
             let place = Place::Group(group.id);

@@ -1,6 +1,10 @@
+use crate::clock;
 use crate::cord::Cords;
+use crate::hunt::Hunt;
 use crate::input::{FieldEvent, TextField};
 use crate::linen::{Places, patch, seam, show_photo};
+use crate::links::open_link;
+use crate::pane::{Pane, Part};
 use crate::people::{Face, People, TYPES_FOR};
 use crate::photo::{self, Previews};
 use crate::screen::Screens;
@@ -13,7 +17,11 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use tincan_core::{Account, Command, EndpointId, Event, Flow, Handle, Link, Mood, Place, Reach, Standing, What};
+use tincan_core::{
+    Account, Command, EndpointId, Event, Flow, Handle, Link, Mood, Place, Reach, Standing, TransferKey, What,
+};
+
+const LATEST: &str = "https://github.com/SpreadSheets600/Tincan/releases/latest";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Draft {
@@ -24,6 +32,10 @@ pub enum Draft {
 
 pub struct Root {
     pub handle: Handle,
+    pub home: PathBuf,
+    pub side_pane: Entity<Pane>,
+    pub lines_pane: Entity<Pane>,
+    pub pictures_pane: Entity<Pane>,
     pub people: People,
     pub me: Option<EndpointId>,
     pub page: Option<Place>,
@@ -49,6 +61,12 @@ pub struct Root {
     pub picked: Option<u64>,
     pub draft: Draft,
     pub previews: Previews,
+    pub attached: Vec<PathBuf>,
+    pub hunt: Option<Hunt>,
+    pub wanted: Option<u64>,
+    pub recording: Option<(f32, Duration)>,
+    pub listening: Option<(TransferKey, f32)>,
+    newer: Option<String>,
     typed: Option<Instant>,
     pub sure: Option<&'static str>,
     pub said: Option<SharedString>,
@@ -58,6 +76,7 @@ pub struct Root {
 
 impl Root {
     pub fn new(
+        home: PathBuf,
         handle: Handle,
         mut events: UnboundedReceiver<Event>,
         #[cfg(windows)] pc: crate::pc::Pc,
@@ -73,12 +92,13 @@ impl Root {
         })
         .detach();
         follow_system(window.appearance(), cx);
-        let composer = cx.new(|cx| TextField::new("Write something", cx));
+        let composer = cx.new(|cx| TextField::long("Write something", cx));
         let find_field = cx.new(|cx| TextField::new("Friend or username", cx));
         let watching = vec![
             cx.subscribe_in(&composer, window, |root: &mut Self, _, event, window, cx| match event {
                 FieldEvent::Submitted => root.say_it(window, cx),
                 FieldEvent::Changed => root.tell_typing(cx),
+                FieldEvent::Pasted(item) => root.paste(item, cx),
             }),
             cx.subscribe_in(&find_field, window, |root: &mut Self, field, event, window, cx| {
                 let text = field.read(cx).text().to_owned();
@@ -118,6 +138,10 @@ impl Root {
         window.focus(&focus, cx);
         Self {
             handle,
+            home,
+            side_pane: Pane::new(Part::Side, cx),
+            lines_pane: Pane::new(Part::Lines, cx),
+            pictures_pane: Pane::new(Part::Pictures, cx),
             people: People::default(),
             me: None,
             page: None,
@@ -143,6 +167,12 @@ impl Root {
             picked: None,
             draft: Draft::New,
             previews: Previews::default(),
+            attached: Vec::new(),
+            hunt: None,
+            wanted: None,
+            recording: None,
+            listening: None,
+            newer: None,
             typed: None,
             sure: None,
             said: None,
@@ -196,7 +226,7 @@ impl Root {
             }
             Event::Said(said) => {
                 let mine = Some(said.from) == self.me;
-                if !mine {
+                if !mine && !self.people.is_quiet(said.place) {
                     let name = self.people.face(said.from).name;
                     self.alert(format!("text-{}", said.from), name, &said.text, window, cx);
                 }
@@ -218,10 +248,16 @@ impl Root {
             Event::Erased(_, mark) if matches!(self.draft, Draft::Reply(of) | Draft::Edit(of) if of == *mark) => {
                 self.draft = Draft::New;
             }
-            Event::Transfer(transfer) if !transfer.mine && transfer.flow == Flow::Offered => {
+            Event::Transfer(transfer)
+                if !transfer.mine && transfer.flow == Flow::Offered && !self.people.is_quiet(transfer.place) =>
+            {
                 let name = self.people.face(transfer.key.peer).name;
-                let about = format!("{} ({})", transfer.names.join(", "), size_text(transfer.bytes));
+                let about = match transfer.voice() {
+                    Some(lasted) => clock::lasted(lasted),
+                    None => format!("{} ({})", transfer.names.join(", "), size_text(transfer.bytes)),
+                };
                 let title = match self.people.saved.takes(transfer.key.peer) {
+                    _ if transfer.voice().is_some() => format!("{name} sent you a voice message"),
                     true => format!("{name} sends you files"),
                     false => format!("{name} wants to send you files"),
                 };
@@ -237,7 +273,9 @@ impl Root {
                     let title = format!("{} is calling", self.people.face(*first).name);
                     self.alert("call".into(), title, "", window, cx);
                 }
-                if let (Place::Group(id), [first, ..], true) = (*place, people.as_slice(), was_empty) {
+                if let (Place::Group(id), [first, ..], true) = (*place, people.as_slice(), was_empty)
+                    && !self.people.is_quiet(*place)
+                {
                     let name = self.people.face(*first).name;
                     let title = format!("{name} is in the voice room of {}", self.people.title(*place));
                     self.alert(format!("room-{id}"), title.clone(), "", window, cx);
@@ -280,10 +318,30 @@ impl Root {
                     self.fill(false, window, cx);
                 }
             }
-            Event::Drawn(id) => {
-                self.screens.draw(*id, window, cx);
-                return cx.notify();
+            Event::Drawn(_) => return self.pictures_pane.update(cx, |_, cx| cx.notify()),
+            Event::Recording(tape) => {
+                let goes_on = self.recording.is_some() && tape.is_some();
+                self.recording = *tape;
+                if goes_on {
+                    return self.composer.update(cx, |_, cx| cx.notify());
+                }
             }
+            Event::Listening(heard) => {
+                let goes_on = self.listening.is_some() && heard.is_some();
+                self.listening = *heard;
+                if goes_on {
+                    return self.lines_pane.update(cx, |_, cx| cx.notify());
+                }
+            }
+            Event::Hits { place, sought, shown } => self.hits(*place, sought, shown, cx),
+            Event::Older { place, .. } if self.page == Some(*place) => {
+                if let Some(mark) = self.wanted.take()
+                    && self.people.talk(*place).place_of(mark).is_some()
+                {
+                    self.jump(*place, mark);
+                }
+            }
+            Event::Newer(version) => self.newer = Some(version.clone()),
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
         }
@@ -332,6 +390,8 @@ impl Root {
     pub fn go(&mut self, page: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.drop_draft(window, cx);
+            self.drop_attached();
+            self.drop_tape();
             self.previews.clear(cx);
         }
         if !self.find_field.read(cx).text().is_empty() {
@@ -339,17 +399,22 @@ impl Root {
         }
         self.page = page;
         self.picked = None;
+        self.hunt = None;
+        self.wanted = None;
         self.close_sheet(cx);
         self.hovered = None;
-        let focus = match page {
-            Some(place) => {
-                self.people.talk(place).unread = 0;
-                if cfg!(target_os = "android") { self.focus.clone() } else { self.composer.focus_handle(cx) }
-            }
-            None => self.focus.clone(),
-        };
-        window.focus(&focus, cx);
+        if let Some(place) = page {
+            self.people.talk(place).unread = 0;
+        }
+        window.focus(&self.resting(cx), cx);
         cx.notify();
+    }
+
+    pub fn resting(&self, cx: &App) -> FocusHandle {
+        match self.page.filter(|_| !cfg!(target_os = "android")) {
+            Some(_) => self.composer.focus_handle(cx),
+            None => self.focus.clone(),
+        }
     }
 
     pub fn find(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -375,8 +440,15 @@ impl Root {
 
     pub fn say_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text().trim().to_owned();
-        let Some(place) = self.page.filter(|_| !text.is_empty()) else { return };
+        let Some(place) = self.page else { return };
         let is_kept = self.can_write(place);
+        if is_kept && !self.attached.is_empty() {
+            let paths = std::mem::take(&mut self.attached);
+            self.send(place, paths, cx);
+        }
+        if text.is_empty() {
+            return cx.notify();
+        }
         self.handle.tell(match self.draft {
             Draft::New => Command::Say(place, text),
             Draft::Reply(to) => Command::Reply(place, to, text),
@@ -450,10 +522,9 @@ impl Root {
     }
 
     pub fn send(&mut self, place: Place, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let away = matches!(place, Place::Peer(id) if !self.people.face(id).is_here());
-        if away {
+        if !self.can_write(place) && !self.people.others(place).iter().any(Face::is_here) {
             let name = self.people.title(place);
-            return self.say(format!("{name} is offline. Files can be sent when you are both online."), cx);
+            return self.say(format!("{name} is offline. Files wait only for friends."), cx);
         }
         self.handle.tell(Command::Send(place, paths));
     }
@@ -484,6 +555,7 @@ impl Root {
             self.say(format!("{name} is offline and cannot pick up."), cx);
             return false;
         }
+        self.drop_tape();
         self.muted = false;
         self.deaf = false;
         true
@@ -697,6 +769,21 @@ impl Root {
                 cx,
             ));
         }
+        if let (Some(version), Some(me)) = (&self.newer, self.me) {
+            cards.push(self.ask(
+                ("ask", cards.len()),
+                me,
+                format!("Tincan {version} is out"),
+                ("Get it", "Later", None),
+                |root, yes, _, cx| {
+                    root.newer = None;
+                    if yes {
+                        open_link(LATEST, cx);
+                    }
+                },
+                cx,
+            ));
+        }
         let wide = (window.viewport_size().width - px(24.)).min(px(380.));
         div()
             .absolute()
@@ -830,7 +917,7 @@ impl Render for Root {
             Some(place) => self.talk_page(place, window, cx).into_any_element(),
             None => self.shelf_page(window, cx).into_any_element(),
         };
-        let side = self.side(window, cx);
+        let side = self.side(window);
         let edges = edges(window);
         let below = px(if self.elsewhere().is_some() { 112. } else { 50. }) + edges.top;
         let said = self.said.clone().map(|text| {
@@ -870,6 +957,10 @@ impl Render for Root {
                     root.fill(false, window, cx);
                 } else if root.sheet.is_some() {
                     root.close_sheet(cx);
+                } else if root.hunt.is_some() {
+                    root.end_hunt(window, cx);
+                } else if root.recording.is_some() {
+                    root.drop_tape();
                 } else if root.draft != Draft::New {
                     root.drop_draft(window, cx);
                 } else if root.sought(cx).is_some() {
@@ -883,6 +974,7 @@ impl Render for Root {
                 cx.notify();
             }))
             .on_action(cx.listener(Self::search))
+            .on_action(cx.listener(Self::search_here))
             .relative()
             .flex()
             .flex_col()
