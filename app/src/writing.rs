@@ -1,7 +1,7 @@
 use crate::app::{Draft, Root};
 use crate::clock;
 use crate::linen::sewing;
-use crate::theme::palette;
+use crate::theme::{paint, palette};
 use crate::ui::*;
 use anyhow::{Result, bail};
 use gpui::{prelude::*, *};
@@ -28,9 +28,11 @@ impl Root {
         let is_empty = self.composer.read(cx).text().trim().is_empty() && self.attached.is_empty();
         let speaks = is_empty && can_write && self.draft == Draft::New && self.people.on_call.is_none();
         let send = match speaks {
-            true => go_button("speak", "mic", "Record a voice message", cx)
+            true => self
+                .go_button("speak", "mic", "Record a voice message", cx)
                 .on_click(cx.listener(|root, _, _, cx| root.tape(cx))),
-            false => go_button("send", "arrow-up", "Send", cx)
+            false => self
+                .go_button("send", "arrow-up", "Send", cx)
                 .on_click(cx.listener(|root, _, window, cx| root.say_it(window, cx))),
         };
         div()
@@ -43,11 +45,28 @@ impl Root {
             .child(send)
     }
 
+    fn go_button(&self, id: &'static str, name: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+        let colors = palette(cx);
+        let (ground, ink) = self.me.map(paint).map_or((colors.thread, colors.on_thread), |look| (look.fill, look.ink));
+        pressable(div().id(id), label, cx)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(40.))
+            .rounded(RADIUS)
+            .bg(ground)
+            .hover(|s| s.opacity(0.88))
+            .active(|s| s.opacity(0.7))
+            .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+            .child(icon(name, 20., ink))
+    }
+
     fn taping(&self, place: Place, level: f32, lasted: Duration, cx: &mut Context<Self>) -> Div {
         let colors = palette(cx);
         let drop = icon_button("drop-tape", "trash-2", "Throw it away", cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Record(false))));
-        let send = go_button("send-tape", "arrow-up", "Send the voice message", cx).on_click(cx.listener(
+        let send = self.go_button("send-tape", "arrow-up", "Send the voice message", cx).on_click(cx.listener(
             move |root, _, _, _| {
                 root.handle.tell(Command::Speak(place));
                 root.handle.tell(Command::Chime(Cue::Sent));
@@ -182,20 +201,4 @@ fn keep(picture: &Image, folder: &Path) -> Result<PathBuf> {
     let path = folder.join(format!("Picture {}.{ending}", Zoned::now().strftime("%Y-%m-%d %H.%M.%S%.3f")));
     fs::write(&path, bytes)?;
     Ok(path)
-}
-
-fn go_button(id: &'static str, name: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
-    let colors = palette(cx);
-    pressable(div().id(id), label, cx)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(40.))
-        .rounded(RADIUS)
-        .bg(colors.thread)
-        .hover(|s| s.opacity(0.88))
-        .active(|s| s.opacity(0.7))
-        .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
-        .child(icon(name, 20., colors.on_thread))
 }
