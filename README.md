@@ -82,6 +82,7 @@ On Windows, Tincan stays out of the way of a game:
 - **Quiet for one friend or group:** nothing pops up for their messages and files. Calls from friends still ring.
 - **Messages stay** on your device. One for a friend who is offline waits there, and goes out when you are both online.
 - **Groups catch up.** Whoever was away gets the messages and files from anyone who was there, signed by who wrote them.
+  One notice says how many there are.
 - **All your devices** share one username, find each other, and connect without asking. What you send from your phone is
   saved on your computer right away.
 
