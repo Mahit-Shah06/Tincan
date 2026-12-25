@@ -17,6 +17,7 @@ pub struct Over {
     field: Entity<TextField>,
     scroll: ScrollHandle,
     said: usize,
+    pointed: Option<&'static str>,
     _watching: Vec<Subscription>,
 }
 
@@ -48,7 +49,7 @@ impl Over {
                 }
             }),
         ];
-        let mut over = Self { root, field, scroll: ScrollHandle::new(), said: 0, _watching: watching };
+        let mut over = Self { root, field, scroll: ScrollHandle::new(), said: 0, pointed: None, _watching: watching };
         over.follow(cx);
         over
     }
@@ -126,13 +127,20 @@ impl Over {
         }
         if let Some(at) = people.on_call {
             let lasts = people.answered.map_or("Waiting for an answer".into(), |since| clock::lasted(since.elapsed()));
-            let about = about(if at == place { lasts } else { format!("{}, {lasts}", people.title(at)) });
+            let lasts = if at == place { lasts } else { format!("{}, {lasts}", people.title(at)) };
             let (muted, deaf, sharing) = (root.muted, root.deaf, root.sharing.is_some());
             let (mic, mute) = if muted { ("mic-off", "Unmute") } else { ("mic", "Mute") };
             let (ears, deafen) =
                 if deaf { ("headphone-off", "Hear them again") } else { ("headphones", "Hear nobody") };
             let (screen, share) =
                 if sharing { ("monitor-x", "Stop sharing") } else { ("monitor-up", "Share this game") };
+            let about = about(match self.pointed {
+                Some("mute") => mute.into(),
+                Some("deafen") => deafen.into(),
+                Some("share") => share.into(),
+                Some("end") => "Hang up".into(),
+                _ => lasts,
+            });
             let toggles = |on| if on { Toggled::True } else { Toggled::False };
             return Some(
                 row.child(about)
@@ -196,7 +204,13 @@ fn press<F: Fn(&mut Root, &mut Context<Root>) + 'static>(
     }
 }
 
-fn control(id: &'static str, name: &'static str, label: &'static str, on: bool, cx: &App) -> Stateful<Div> {
+fn control(
+    id: &'static str,
+    name: &'static str,
+    label: &'static str,
+    on: bool,
+    cx: &mut Context<Over>,
+) -> Stateful<Div> {
     let ink = night().ink;
     pressable(div().id(id), label, cx)
         .flex()
@@ -208,7 +222,14 @@ fn control(id: &'static str, name: &'static str, label: &'static str, on: bool, 
         .when(on, |el| el.bg(ink.opacity(0.24)))
         .hover(|s| s.opacity(0.75))
         .active(|s| s.opacity(0.55))
-        .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+        .on_hover(cx.listener(move |over, on, _, cx| {
+            if *on {
+                over.pointed = Some(id);
+            } else {
+                over.pointed.take_if(|pointed| *pointed == id);
+            }
+            cx.notify();
+        }))
         .child(icon(name, 20., ink))
 }
 
@@ -287,6 +308,7 @@ impl Render for Over {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let night = night();
         let root = self.root.read(cx);
+        self.pointed.take_if(|_| root.people.on_call.is_none());
         let Some(place) = root.pc.chatting else { return Empty.into_any_element() };
         let people = &root.people;
         let name = people.title(place);
