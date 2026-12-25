@@ -48,6 +48,7 @@ icons![
     "search",
     "settings",
     "smartphone",
+    "smile",
     "square",
     "trash-2",
     "user-plus",

@@ -22,6 +22,7 @@ mod shelf;
 mod side;
 #[cfg(windows)]
 mod small;
+mod smile;
 mod stitch;
 mod talk;
 mod theme;
