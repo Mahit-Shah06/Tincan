@@ -9,7 +9,7 @@ What Tincan protects, how, and where it stops. Last reviewed on 25 December 2026
 | The person you are connected to | Your name, your IP addresses, what you send them, and your status if you are friends | Anything you send to someone else |
 | The username server (`server/`, on Cloudflare) | Your username, name, line and photo, the public keys of your devices, when you are online, your IP address, and whose devices look for whom | Your password, files, messages, calls, screens |
 | The relays run by n0 | The IP addresses and keys of two devices that look for each other. When their networks allow no direct path, also when and how much they send | Anything readable: messages, files, calls and screens are encrypted on your device, and only the other person can open them |
-| GitHub | Your IP address, when Tincan starts and once a day, to ask which version is the newest | Who you are: nothing else is sent, and nothing at all while you are set to be offline |
+| GitHub | Your IP address, when Tincan starts and once a day, to ask which version is the newest, and when you press **Update** | Who you are: nothing else is sent, and nothing at all while you are set to be offline |
 | Someone on the same Wi-Fi | Your name, key and local address, unless **Hide on this network** is on | Anything readable |
 | Someone who only knows your username | Your name, your line and your photo | Your key, your IP address, or whether you are online, until you let them in |
 
@@ -90,6 +90,13 @@ A **link** holds the key itself, so it needs no such check when it reached you s
   person joined. Every message is signed by who wrote it, so nobody can change it or make one up on the way.
 - Being let in shows them your IP address, also when a relay is used, because both devices keep trying to reach each
   other directly.
+
+## Updates
+
+Nothing is installed before you press **Update**. Then Tincan gets a list of the files in that version and their SHA-256,
+and takes it only if it is signed with a key that is on neither GitHub nor the server. The file has to match the list, and
+the version has to be newer than yours. So someone who breaks into the GitHub account can offer a file on the page, but not
+put it on a computer through **Update**. On Android the phone also checks that the app is signed like the one you have.
 
 ## Known limits
 

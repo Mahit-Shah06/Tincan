@@ -14,14 +14,16 @@ use crate::ui::*;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{prelude::*, *};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tincan_core::{
-    Account, Command, Cue, EndpointId, Event, Flow, Handle, Link, Mood, Place, Reach, Standing, TransferKey, What,
+    Account, CAN_UPDATE, Command, Cue, EndpointId, Event, Flow, Handle, Link, Mood, Place, Reach, Standing,
+    TransferKey, Update, What,
 };
 
 const LATEST: &str = "https://github.com/SpreadSheets600/Tincan/releases/latest";
+pub const UPDATES: &str = if CAN_UPDATE { "Update" } else { "Get it" };
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Draft {
@@ -70,7 +72,9 @@ pub struct Root {
     pub wanted: Option<u64>,
     pub recording: Option<(f32, Duration)>,
     pub listening: Option<(TransferKey, f32)>,
-    newer: Option<String>,
+    pub newer: Option<String>,
+    later: bool,
+    pub coming: Option<u8>,
     typed: Option<Instant>,
     pub sure: Option<&'static str>,
     pub said: Option<SharedString>,
@@ -185,6 +189,8 @@ impl Root {
             recording: None,
             listening: None,
             newer: None,
+            later: false,
+            coming: None,
             typed: None,
             sure: None,
             said: None,
@@ -380,7 +386,11 @@ impl Root {
                     self.jump(*place, mark);
                 }
             }
-            Event::Newer(version) => self.newer = Some(version.clone()),
+            Event::Newer(version) if self.coming.is_none() => {
+                self.newer = Some(version.clone());
+                self.later = false;
+            }
+            Event::Update(update) => self.follow_update(update, cx),
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
         }
@@ -431,6 +441,49 @@ impl Root {
             .ok();
         });
         cx.notify();
+    }
+
+    pub fn get_newer(&mut self, cx: &mut Context<Self>) {
+        let Some(version) = self.newer.clone().filter(|_| self.coming.is_none()) else { return };
+        if !CAN_UPDATE {
+            return open_link(LATEST, cx);
+        }
+        self.later = true;
+        self.coming = Some(0);
+        self.say(format!("Getting Tincan {version}"), cx);
+        self.handle.tell(Command::Update(version));
+    }
+
+    fn follow_update(&mut self, update: &Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Part(part) => {
+                self.coming = Some(*part);
+                self.say(format!("Getting the new Tincan: {part}%"), cx);
+            }
+            Update::Ready(path) => self.use_newer(path, cx),
+            Update::Failed(why) => {
+                self.coming = None;
+                self.say(format!("Tincan could not update itself: {why}. Get it from the page."), cx);
+                open_link(LATEST, cx);
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn use_newer(&mut self, package: &Path, cx: &mut Context<Self>) {
+        self.coming = None;
+        self.say("Your phone asks whether to install it.", cx);
+        crate::android::install(package);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn use_newer(&mut self, program: &Path, cx: &mut Context<Self>) {
+        let is_writing = !self.composer.read(cx).text().is_empty();
+        if self.people.on_call.is_some() || is_writing {
+            return self.say("The new Tincan is ready. It starts when you quit and open it again.", cx);
+        }
+        crate::AGAIN.set(program.into()).ok();
+        cx.quit();
     }
 
     pub fn go(&mut self, page: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
@@ -819,16 +872,16 @@ impl Root {
                 cx,
             ));
         }
-        if let (Some(version), Some(me)) = (&self.newer, self.me) {
+        if let (Some(version), Some(me), false) = (&self.newer, self.me, self.later) {
             cards.push(self.ask(
                 ("ask", cards.len()),
                 me,
                 format!("Tincan {version} is out"),
-                ("Get it", "Later", None),
+                (UPDATES, "Later", None),
                 |root, yes, _, cx| {
-                    root.newer = None;
+                    root.later = true;
                     if yes {
-                        open_link(LATEST, cx);
+                        root.get_newer(cx);
                     }
                 },
                 cx,

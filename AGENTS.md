@@ -39,7 +39,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/screen.rs` | Recording, encoding and watching a screen |
 | `core/src/graphics.rs` | Recording and encoding on the graphics card, on Windows |
 | `core/src/graphics/watch.rs` | Watching a screen on the graphics card, on Windows |
-| `core/src/newer.rs` | Whether GitHub has a newer version |
+| `core/src/newer.rs` | Whether GitHub has a newer version, getting it, checking its seal and putting it in place |
 | `core/src/saved.rs` | Name, key, friends, groups and settings on disk |
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |
 | `app/src/app.rs` | The window: events, pages, asking, calls |
@@ -55,5 +55,6 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/pc.rs`, `small.rs`, `over.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game, and the chat over it |
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare |
+| `packaging/seal.sh` | Signs the list of a release's files. Its output goes into every release as `tincan.seal`, or nobody can update to it |
 | `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |
 | `tests/screenshots.sh` | Uses the app with real peers: files, a call that must be heard, screens that must arrive |

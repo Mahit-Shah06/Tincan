@@ -1,4 +1,4 @@
-use crate::app::Root;
+use crate::app::{Root, UPDATES};
 use crate::card::{Finding, acts};
 use crate::input::{FieldEvent, TextField, command};
 use crate::linen::{patch, sampler, sewing};
@@ -481,6 +481,22 @@ impl Root {
         None
     }
 
+    fn version(&self, cx: &mut Context<Self>) -> Div {
+        let ours = format!("Tincan {}", env!("CARGO_PKG_VERSION"));
+        let Some(version) = &self.newer else {
+            return div().text_color(palette(cx).soft).text_size(px(14.)).child(ours);
+        };
+        let news = match self.coming {
+            None => format!("Tincan {version} is out."),
+            Some(100) => format!("Tincan {version} is here. It starts when you quit and open Tincan again."),
+            Some(part) => format!("Getting Tincan {version}: {part}%"),
+        };
+        let update = self.coming.is_none().then(|| {
+            button("update", UPDATES, Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.get_newer(cx)))
+        });
+        row(about(ours, news, cx), div().children(update))
+    }
+
     fn test_mic(&mut self, on: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "android")]
         if on && !crate::android::may_record() {
@@ -721,8 +737,6 @@ impl Root {
                 ),
                 link,
             ))
-            .child(
-                div().text_color(colors.soft).text_size(px(14.)).child(format!("Tincan {}", env!("CARGO_PKG_VERSION"))),
-            )
+            .child(self.version(cx))
     }
 }

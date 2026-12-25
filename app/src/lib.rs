@@ -36,6 +36,9 @@ use std::path::PathBuf;
 use tincan_core::{Event, Handle};
 
 #[cfg(not(target_os = "android"))]
+static AGAIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(not(target_os = "android"))]
 pub fn run() -> anyhow::Result<()> {
     use anyhow::Context as _;
 
@@ -70,6 +73,21 @@ pub fn run() -> anyhow::Result<()> {
             cx,
         );
     });
+    match AGAIN.get() {
+        Some(program) => start_again(program),
+        None => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+#[cfg(not(target_os = "android"))]
+fn start_again(program: &std::path::Path) -> anyhow::Result<()> {
+    Err(std::os::unix::process::CommandExt::exec(&mut std::process::Command::new(program)).into())
+}
+
+#[cfg(windows)]
+fn start_again(program: &std::path::Path) -> anyhow::Result<()> {
+    std::process::Command::new(program).arg(pc::AGAIN).spawn()?;
     Ok(())
 }
 

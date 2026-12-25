@@ -192,7 +192,15 @@ pub enum Command {
     Preview(bool),
     Silent(bool),
     Smooth(bool),
+    Update(String),
     Quit(oneshot::Sender<()>),
+}
+
+#[derive(Clone, Debug)]
+pub enum Update {
+    Part(u8),
+    Ready(PathBuf),
+    Failed(String),
 }
 
 #[derive(Clone, Debug)]
@@ -235,6 +243,7 @@ pub enum Event {
     Screen(EndpointId, Option<View>),
     Drawn(EndpointId),
     Newer(String),
+    Update(Update),
     Problem(String),
 }
 
@@ -243,6 +252,7 @@ pub struct Handle(mpsc::UnboundedSender<Command>);
 impl Handle {
     pub fn start(folder: PathBuf, first: Saved) -> Result<(Self, outward::UnboundedReceiver<Event>)> {
         std::fs::create_dir_all(&folder).with_context(|| format!("{} could not be made", folder.display()))?;
+        newer::tidy();
         let mut saved = Saved::read(&folder)?;
         if saved.name.is_empty() {
             saved = first;
@@ -573,6 +583,18 @@ impl Hub {
                 Ok(None) => {}
                 Err(error) => log::info!("no word of a newer version: {error:#}"),
             }
+        });
+    }
+
+    fn update(&self, version: String) {
+        let (events, home) = (self.events.clone(), self.folder.clone());
+        tokio::spawn(async move {
+            let told = |part| drop(events.unbounded_send(Event::Update(Update::Part(part))));
+            let update = match newer::fetch(&version, home, told).await {
+                Ok(path) => Update::Ready(path),
+                Err(error) => Update::Failed(format!("{error:#}")),
+            };
+            events.unbounded_send(Event::Update(update)).ok();
         });
     }
 
@@ -1329,6 +1351,7 @@ impl Hub {
                     share.change(*what, self.is_smooth(*what));
                 }
             }
+            Command::Update(version) => self.update(version),
             Command::Quit(_) => {}
         }
         Ok(())

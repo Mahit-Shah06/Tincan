@@ -11,6 +11,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -19,6 +20,7 @@ import android.os.Build
 import android.util.Log
 import android.view.WindowManager
 import java.io.File
+import java.io.IOException
 import kotlin.concurrent.thread
 
 object Phone {
@@ -34,6 +36,7 @@ object Phone {
             "notify" -> message.split("\n", limit = 3).let { (tag, title, body) -> notify(activity, tag, title, body) }
             "show" -> show(activity, message.split("\n"))
             "file" -> openFile(activity, File(message))
+            "install" -> install(activity.applicationContext, File(message))
             "open" -> openLink(activity, message)
             "turn" -> activity.runOnUiThread {
                 activity.requestedOrientation =
@@ -101,6 +104,28 @@ object Phone {
             activity.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
         } catch (error: ActivityNotFoundException) {
             Log.w("tincan", "nothing shows downloads", error)
+        }
+    }
+
+    private fun install(context: Context, apk: File) {
+        thread {
+            try {
+                val installer = context.packageManager.packageInstaller
+                val about = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                about.setAppPackageName(context.packageName)
+                installer.openSession(installer.createSession(about)).use { session ->
+                    session.openWrite("tincan", 0, apk.length()).use { written ->
+                        apk.inputStream().use { it.copyTo(written) }
+                        session.fsync(written)
+                    }
+                    session.commit(Installed.sender(context))
+                }
+            } catch (error: IOException) {
+                Installed.failed(context, error.message)
+            } catch (error: RuntimeException) {
+                Installed.failed(context, error.message)
+            }
+            apk.delete()
         }
     }
 

@@ -71,6 +71,10 @@ pub fn open_file(path: &Path) {
     ask("file", &path.to_string_lossy());
 }
 
+pub fn install(package: &Path) {
+    ask("install", &package.to_string_lossy());
+}
+
 pub fn open_link(url: &str) {
     ask("open", url);
 }

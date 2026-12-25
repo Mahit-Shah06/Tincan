@@ -5,4 +5,5 @@
     <string name="connection">While you are connected</string>
     <string name="connected_to">Connected to %1$s</string>
     <string name="on_a_call">On a call with %1$s</string>
+    <string name="not_installed">The new Tincan was not installed. %1$s</string>
 </resources>

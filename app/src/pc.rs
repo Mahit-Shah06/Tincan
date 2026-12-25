@@ -26,7 +26,10 @@ use tray_icon::{
 };
 use windows::{
     Win32::{
-        Foundation::{COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0, WPARAM},
+        Foundation::{
+            COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0,
+            WPARAM,
+        },
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
         Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_FLAGS, SND_LOOP, SND_NODEFAULT},
         System::Threading::{CreateEventW, GetCurrentThreadId, INFINITE, SetEvent, WaitForSingleObject},
@@ -52,8 +55,11 @@ use windows_registry::CURRENT_USER;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "Tincan";
 const HIDDEN: &str = "--hidden";
+pub const AGAIN: &str = "--again";
+const LETS_END: Duration = Duration::from_secs(20);
 const LOOKS_AGAIN: Duration = Duration::from_millis(10);
 const LETS_GO: Duration = Duration::from_millis(200);
+const LOOKS_FOR_END: Duration = Duration::from_millis(100);
 const ESCAPE: u16 = 0x1B;
 const EITHER_SIDE: std::ops::RangeInclusive<u16> = SHIFT..=ALT;
 const ONE_SIDE: std::ops::RangeInclusive<u16> = 0xA0..=0xA5;
@@ -110,14 +116,24 @@ pub fn is_first(home: &Path, news: UnboundedSender<News>) -> bool {
     let mut name = DefaultHasher::new();
     home.hash(&mut name);
     let name = HSTRING::from(format!("tincan-{:x}", name.finish()));
-    let Ok(called) = (unsafe { CreateEventW(None, false, false, &name) }) else { return true };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+    let patience = Instant::now() + LETS_END;
+    let called = loop {
+        let Ok(called) = (unsafe { CreateEventW(None, false, false, &name) }) else { return true };
+        let runs_already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if !runs_already {
+            break called;
+        }
+        if was_given(AGAIN) && Instant::now() < patience {
+            unsafe { CloseHandle(called).ok() };
+            thread::sleep(LOOKS_FOR_END);
+            continue;
+        }
         unsafe {
             AllowSetForegroundWindow(ASFW_ANY).ok();
             SetEvent(called).ok();
         }
         return false;
-    }
+    };
     let called = called.0 as usize;
     thread::spawn(move || {
         while unsafe { WaitForSingleObject(HANDLE(called as *mut _), INFINITE) } == WAIT_OBJECT_0 {
@@ -130,7 +146,11 @@ pub fn is_first(home: &Path, news: UnboundedSender<News>) -> bool {
 }
 
 pub fn starts_hidden() -> bool {
-    std::env::args().any(|word| word == HIDDEN)
+    was_given(HIDDEN)
+}
+
+fn was_given(word: &str) -> bool {
+    std::env::args().any(|given| given == word)
 }
 
 fn starts_with_computer() -> bool {
