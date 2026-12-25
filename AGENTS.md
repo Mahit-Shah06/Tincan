@@ -63,5 +63,6 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `site/art.ts`, `stitch.ts`, `cord.ts` | The app's thread in a browser. The animals and letters are read from `app/src/stitch.rs` |
 | `docs/guide/` | How Tincan works, for everyone. Change it together with what it describes |
 | `packaging/seal.sh` | Signs the list of a release's files. Its output goes into every release as `tincan.seal`, or nobody can update to it |
+| `packaging/install.sh` | Installs the newest release on Linux, with what it needs |
 | `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |
 | `tests/screenshots.sh` | Uses the app with real peers: files, a call that must be heard, screens that must arrive |
