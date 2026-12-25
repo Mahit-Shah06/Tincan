@@ -12,11 +12,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import android.view.WindowManager
+import java.io.File
+import kotlin.concurrent.thread
 
 object Phone {
     const val NEWS = "news"
@@ -29,7 +32,8 @@ object Phone {
             "start" -> return start(activity)
             "record" -> return if (may(activity, Manifest.permission.RECORD_AUDIO)) "yes" else ""
             "notify" -> message.split("\n", limit = 3).let { (tag, title, body) -> notify(activity, tag, title, body) }
-            "downloads" -> openDownloads(activity)
+            "show" -> show(activity, message.split("\n"))
+            "file" -> openFile(activity, File(message))
             "open" -> openLink(activity, message)
             "turn" -> activity.runOnUiThread {
                 activity.requestedOrientation =
@@ -63,6 +67,33 @@ object Phone {
         val granted = activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
         if (!granted) activity.runOnUiThread { activity.requestPermissions(arrayOf(permission), 1) }
         return granted
+    }
+
+    private fun show(context: Context, paths: List<String>) {
+        val application = context.applicationContext
+        thread {
+            val files = paths.flatMap { File(it).walkTopDown().filter(File::isFile).map(File::getCanonicalPath) }
+            if (files.isNotEmpty()) MediaScannerConnection.scanFile(application, files.toTypedArray(), null, null)
+        }
+    }
+
+    private fun openFile(activity: Activity, file: File) {
+        if (!file.isFile) return openDownloads(activity)
+        MediaScannerConnection.scanFile(activity.applicationContext, arrayOf(file.canonicalPath), null) { _, found ->
+            activity.runOnUiThread { if (found == null) openDownloads(activity) else view(activity, found) }
+        }
+    }
+
+    private fun view(activity: Activity, found: Uri) {
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(found, activity.contentResolver.getType(found))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            activity.startActivity(view)
+        } catch (error: RuntimeException) {
+            Log.w("tincan", "nothing opens this file", error)
+            openDownloads(activity)
+        }
     }
 
     private fun openDownloads(activity: Activity) {

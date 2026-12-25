@@ -32,8 +32,9 @@ waiting for a server: on your own network it goes as fast as the network does.
 
 Talk with one person or a group, and show a window or the whole screen. **Sharp** keeps every letter clear. **Smooth**
 gives films and games 60 pictures a second. On Windows, the sound of what you share comes along. Everybody has a volume of
-their own, noise stays out of your voice, and you can hear yourself before you call. When the network drops for a moment,
-the call holds on and comes back by itself.
+their own, noise stays out of your voice, and you can hear yourself before you call. A small picture shows you what you
+share, and messages appear over a screen you watch in full. When the network drops for a moment, the call holds on and
+comes back by itself.
 
 A group has a **voice room**: walk in when you like, leave when you like. Nobody's device rings, and the group sees who is
 in it.
@@ -62,6 +63,8 @@ On Windows, Tincan stays out of the way of a game:
   cut when you press **Disconnect**.
 - **Reply, react, change or delete** a message, also in groups. Pictures are shown in the chat, links open with a click,
   and `Shift+Enter` starts a new line.
+- **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. One switch
+  turns them off.
 - **Say it instead.** A voice message takes one press, up to five minutes.
 - **Find what was said.** `Ctrl+F` searches the whole chat and takes you to the message.
 - **Quiet for one friend or group:** nothing pops up for their messages and files. Calls from friends still ring.

@@ -286,11 +286,6 @@ fn ring(on: bool) {
     unsafe { PlaySoundW(sound, None, how) }.ok().ok();
 }
 
-pub fn chime() {
-    let how = SND_ALIAS | SND_ASYNC | SND_NODEFAULT;
-    unsafe { PlaySoundW(w!("Notification.IM"), None, how) }.ok().ok();
-}
-
 fn hwnd(window: &Window) -> Option<HWND> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),

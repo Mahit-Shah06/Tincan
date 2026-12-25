@@ -170,6 +170,7 @@ pub struct Saved {
     pub choice: Choice,
     pub volumes: HashMap<EndpointId, f32>,
     pub silent: bool,
+    pub hushed: bool,
     pub smooth: bool,
     pub unpublished: bool,
     pub phones: HashSet<EndpointId>,

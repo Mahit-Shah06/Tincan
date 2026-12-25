@@ -2,7 +2,7 @@ mod watch;
 
 pub use watch::Reader;
 
-use crate::screen::{QUIET, Rung, Studio, What, fitted, rate};
+use crate::screen::{Picture, QUIET, Rung, SMALL, Studio, What, fitted, rate};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use std::{
@@ -12,6 +12,7 @@ use std::{
     sync::mpsc::{Receiver, RecvTimeoutError, channel},
     time::{Duration, Instant},
 };
+use watch::Easel;
 use windows::{
     Foundation::TypedEventHandler,
     Graphics::{
@@ -72,6 +73,7 @@ pub struct Card {
     rung: Rung,
     press: Option<Press>,
     small: Option<(Press, Rung)>,
+    easel: Option<Easel>,
 }
 
 fn device() -> Result<ID3D11Device> {
@@ -133,8 +135,20 @@ impl Card {
             closes.send(Sight::Closed).ok();
             Ok(())
         }))?;
-        let mut card =
-            Self { device, handed, pool, session, _item: item, sights, size, smooth, rung, press: None, small: None };
+        let mut card = Self {
+            device,
+            handed,
+            pool,
+            session,
+            _item: item,
+            sights,
+            size,
+            smooth,
+            rung,
+            press: None,
+            small: None,
+            easel: None,
+        };
         card.press = Some(card.press_for(size, rung)?);
         card.session.StartCapture()?;
         Ok(card)
@@ -167,7 +181,7 @@ impl Studio for Card {
             drop(frame);
             if size.Width >= 16 && size.Height >= 16 {
                 self.pool.Recreate(&self.handed, DirectXPixelFormat::B8G8R8A8UIntNormalized, FRAMES_AHEAD, size)?;
-                self.press = None;
+                (self.press, self.easel) = (None, None);
                 self.press = Some(self.press_for(size, self.rung)?);
                 if let Some((_, rung)) = self.small.take() {
                     self.small = Some((self.press_for(size, rung)?, rung));
@@ -213,6 +227,17 @@ impl Studio for Card {
         }
         self.press = Some(press);
         Ok(())
+    }
+
+    fn glimpse(&mut self) -> Result<Option<Picture>> {
+        let Some(press) = self.press.as_ref().filter(|press| press.is_drawn) else { return Ok(None) };
+        if self.easel.is_none() {
+            let (wide, tall) = (self.size.Width as u32, self.size.Height as u32);
+            let (_, (across, down)) = fitted(wide as usize, tall as usize, SMALL);
+            let onto = (across as u32, down as u32);
+            self.easel = Some(Easel::new(&self.device, &press.from, (wide, tall), onto, ALL_LEVELS)?);
+        }
+        self.easel.as_ref().context("nothing to draw on")?.draw(&press.from, 0).map(Some)
     }
 
     fn can_fail(&self) -> bool {
@@ -690,5 +715,6 @@ mod tests {
         card.add_small(Some(Rung { widest: 480, bitrate: 250_000 })).unwrap();
         let (small, _) = card.print_small(true).unwrap().unwrap();
         assert_eq!(decode(&mut Decoder::new().unwrap(), &small, true).unwrap().unwrap().width, 480);
+        assert_eq!(card.glimpse().unwrap().unwrap().width, 480);
     }
 }

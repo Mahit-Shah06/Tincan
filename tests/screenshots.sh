@@ -66,6 +66,7 @@ open() {
         sleep 1
     done
     sleep 7
+    DISPLAY=:77 xdotool search --onlyvisible --name Tincan windowfocus
 }
 
 shoot() {
@@ -155,6 +156,8 @@ shoot 06-call
 audible heard "The call"
 click 1114 142
 sleep 2
+printf 'Look at the left side, that is our field!' >"$work/say" && mv "$work/say" "$work/Dilnoza/say"
+sleep 1.5
 shoot 06-screen-filled
 act key Escape
 sleep 1

@@ -7,7 +7,7 @@ use crate::sheet::Close;
 use crate::theme::{night, palette};
 use crate::ui::*;
 use gpui::{prelude::*, *};
-use tincan_core::{Command, EndpointId, Place};
+use tincan_core::{Command, Cue, EndpointId, Place};
 
 const SHOWN: usize = 40;
 const CHOICES: usize = 5;
@@ -69,6 +69,7 @@ impl Over {
         let place = root.pc.chatting.filter(|place| !text.is_empty() && root.can_write(*place));
         let Some(place) = place else { return };
         root.handle.tell(Command::Say(place, text));
+        root.handle.tell(Command::Chime(Cue::Sent));
         self.field.update(cx, |field, cx| field.set_text("", window, cx));
         self.scroll.scroll_to_bottom();
     }

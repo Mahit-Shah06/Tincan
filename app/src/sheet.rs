@@ -426,6 +426,10 @@ impl Root {
             let choice = root.people.saved.choice.clone();
             root.handle.tell(Command::Sound(Choice { noisy: !choice.noisy, ..choice }));
         }));
+        let hushed = self.people.saved.hushed;
+        let sounds = switch("sounds", "Sounds for messages", !hushed, cx)
+            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Hush(!hushed))));
+        let heard = "A short sound when you send or get something, and when someone joins or leaves your call.";
         let test = self.people.on_call.is_none().then(|| {
             let label = if testing { "Stop" } else { "Hear yourself" };
             let test = button("test-mic", label, Tone::Quiet, cx)
@@ -452,6 +456,7 @@ impl Root {
                     .child(self.devices("Speaker", speakers, speaker, cx, |choice, id| choice.speaker = id))
             })
             .child(row(about("Quieten noise", "Fans, keys and streets are left out of your voice.", cx), noise))
+            .child(row(about("Sounds for messages", heard, cx), sounds))
             .children(test)
             .children(self.while_playing(cx))
     }

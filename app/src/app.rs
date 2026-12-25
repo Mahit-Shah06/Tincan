@@ -7,7 +7,7 @@ use crate::links::open_link;
 use crate::pane::{Pane, Part};
 use crate::people::{Face, People, TYPES_FOR};
 use crate::photo::{self, Previews};
-use crate::screen::Screens;
+use crate::screen::{Pop, Screens};
 use crate::sheet::{Close, Purpose, Sheet};
 use crate::theme::{follow_system, palette};
 use crate::ui::*;
@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tincan_core::{
-    Account, Command, EndpointId, Event, Flow, Handle, Link, Mood, Place, Reach, Standing, TransferKey, What,
+    Account, Command, Cue, EndpointId, Event, Flow, Handle, Link, Mood, Place, Reach, Standing, TransferKey, What,
 };
 
 const LATEST: &str = "https://github.com/SpreadSheets600/Tincan/releases/latest";
@@ -36,6 +36,7 @@ pub struct Root {
     pub side_pane: Entity<Pane>,
     pub lines_pane: Entity<Pane>,
     pub pictures_pane: Entity<Pane>,
+    pub own_pane: Entity<Pane>,
     pub people: People,
     pub me: Option<EndpointId>,
     pub page: Option<Place>,
@@ -51,8 +52,11 @@ pub struct Root {
     #[cfg(windows)]
     pub pc: crate::pc::Pc,
     pub sharing: Option<What>,
+    pub unseen: bool,
     pub screens: Screens,
     pub filling: bool,
+    pub pops: Vec<Pop>,
+    pub popped: usize,
     pub controls: bool,
     pub hiding: Task<()>,
     pub level: f32,
@@ -108,8 +112,12 @@ impl Root {
                 cx.notify();
             }),
             cx.observe_window_activation(window, |root, window, cx| {
-                if let Some(place) = root.page.filter(|_| window.is_window_active()) {
+                if let Some(place) = root.reading(window) {
                     root.people.talk(place).unread = 0;
+                    cx.notify();
+                }
+                if root.sharing.is_some() {
+                    root.preview_own(window);
                     cx.notify();
                 }
             }),
@@ -142,6 +150,7 @@ impl Root {
             side_pane: Pane::new(Part::Side, cx),
             lines_pane: Pane::new(Part::Lines, cx),
             pictures_pane: Pane::new(Part::Pictures, cx),
+            own_pane: Pane::new(Part::Own, cx),
             people: People::default(),
             me: None,
             page: None,
@@ -157,8 +166,11 @@ impl Root {
             #[cfg(windows)]
             pc,
             sharing: None,
+            unseen: false,
             screens: Screens::default(),
             filling: false,
+            pops: Vec::new(),
+            popped: 0,
             controls: true,
             hiding: Task::ready(()),
             level: 0.,
@@ -182,8 +194,11 @@ impl Root {
     }
 
     fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        let looking_at = self.chatting().or(self.page.filter(|_| window.is_window_active()));
-        let was_empty = matches!(event, Event::Call { place, .. } if self.people.in_room(place) == 0);
+        let looking_at = self.chatting().or(self.reading(window));
+        let (before, was_on) = match &event {
+            Event::Call { place, .. } => (self.people.in_room(*place), self.people.on_call == Some(*place)),
+            _ => (0, false),
+        };
         self.people.hear(&event, looking_at);
         match &event {
             Event::Ready(me, saved) => {
@@ -228,7 +243,8 @@ impl Root {
                 let mine = Some(said.from) == self.me;
                 if !mine && !self.people.is_quiet(said.place) {
                     let name = self.people.face(said.from).name;
-                    self.alert(format!("text-{}", said.from), name, &said.text, window, cx);
+                    self.alert(format!("text-{}", said.from), name.clone(), &said.text, window, cx);
+                    self.pop(said.place, said.from, name, &said.text, cx);
                 }
                 let ids = match mine {
                     true => self.people.others(said.place).into_iter().map(|face| face.id).collect(),
@@ -261,19 +277,34 @@ impl Root {
                     true => format!("{name} sends you files"),
                     false => format!("{name} wants to send you files"),
                 };
-                self.alert(format!("file-{}", transfer.key.id), title, &about, window, cx);
+                self.alert(format!("file-{}", transfer.key.id), title.clone(), &about, window, cx);
+                self.pop(transfer.place, transfer.key.peer, title, &about, cx);
+            }
+            #[cfg(target_os = "android")]
+            Event::Transfer(transfer) if !transfer.mine && transfer.voice().is_none() => {
+                if let Flow::Kept(paths) = &transfer.flow {
+                    crate::android::show(paths);
+                }
             }
             Event::Call { place, people, .. } => {
                 self.muted &= self.people.on_call.is_some();
                 self.deaf &= self.people.on_call.is_some();
-                self.sharing = self.sharing.filter(|_| self.people.on_call.is_some());
+                if self.people.on_call.is_none() {
+                    self.sharing = None;
+                    self.screens.change_own(None, cx);
+                }
+                match self.people.in_room(*place) {
+                    after if was_on && after > before => self.handle.tell(Command::Chime(Cue::Joined)),
+                    after if was_on && after < before => self.handle.tell(Command::Chime(Cue::Left)),
+                    _ => {}
+                }
                 if let Some(first) =
                     people.first().filter(|_| self.people.ringing().is_some_and(|(at, _)| at == *place))
                 {
                     let title = format!("{} is calling", self.people.face(*first).name);
                     self.alert("call".into(), title, "", window, cx);
                 }
-                if let (Place::Group(id), [first, ..], true) = (*place, people.as_slice(), was_empty)
+                if let (Place::Group(id), [first, ..], 0) = (*place, people.as_slice(), before)
                     && !self.people.is_quiet(*place)
                 {
                     let name = self.people.face(*first).name;
@@ -311,13 +342,21 @@ impl Root {
             }
             Event::Devices { microphones, speakers } => self.devices_found(microphones, speakers, cx),
             Event::Sources(sources) => self.sources_found(sources, cx),
-            Event::Sharing(what) => self.sharing = *what,
+            Event::Sharing(what) => {
+                (self.sharing, self.unseen) = (*what, false);
+                if what.is_none() {
+                    self.screens.change_own(None, cx);
+                }
+                self.preview_own(window);
+            }
+            Event::Screen(id, view) if Some(*id) == self.me => self.screens.change_own(view.clone(), cx),
             Event::Screen(id, view) => {
                 self.screens.change(*id, view.clone(), cx);
                 if self.screens.is_empty() && self.filling {
                     self.fill(false, window, cx);
                 }
             }
+            Event::Drawn(id) if Some(*id) == self.me => return self.own_pane.update(cx, |_, cx| cx.notify()),
             Event::Drawn(_) => return self.pictures_pane.update(cx, |_, cx| cx.notify()),
             Event::Recording(tape) => {
                 let goes_on = self.recording.is_some() && tape.is_some();
@@ -353,14 +392,17 @@ impl Root {
     }
 
     fn alert(&self, tag: String, title: String, body: &str, window: &Window, cx: &App) {
-        if !window.is_window_active() && !self.is_busy() && self.chatting().is_none() {
+        if self.is_busy() {
+            return;
+        }
+        let away = !window.is_window_active() && self.chatting().is_none();
+        if tag != "call" && !(away && cfg!(target_os = "android")) {
+            self.handle.tell(Command::Chime(Cue::Received));
+        }
+        if away {
             let body: String = body.chars().take(160).collect();
             #[cfg(target_os = "android")]
             crate::android::notify(&tag, &title, &body);
-            #[cfg(windows)]
-            if tag != "call" {
-                crate::pc::chime();
-            }
             cx.show_system_notification(SystemNotification {
                 tag: tag.into(),
                 title: title.into(),
@@ -368,6 +410,10 @@ impl Root {
                 actions: Vec::new(),
             });
         }
+    }
+
+    fn reading(&self, window: &Window) -> Option<Place> {
+        self.page.filter(|_| window.is_window_active() && !self.filling)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -455,6 +501,9 @@ impl Root {
             Draft::Edit(of) => Command::Edit(place, of, text),
         });
         if is_kept {
+            if !matches!(self.draft, Draft::Edit(_)) {
+                self.handle.tell(Command::Chime(Cue::Sent));
+            }
             self.draft = Draft::New;
             self.typed = None;
             self.composer.update(cx, |field, cx| field.set_text("", window, cx));
@@ -527,6 +576,7 @@ impl Root {
             return self.say(format!("{name} is offline. Files wait only for friends."), cx);
         }
         self.handle.tell(Command::Send(place, paths));
+        self.handle.tell(Command::Chime(Cue::Sent));
     }
 
     pub fn choose(&mut self, place: Option<Place>, folders: bool, cx: &mut Context<Self>) {
@@ -997,9 +1047,9 @@ impl Render for Root {
                     .children(side)
                     .child(div().relative().flex_1().min_w_0().h_full().child(page)),
             )
+            .children(self.filled(window, cx))
             .children(said)
             .child(self.asks(window, cx))
             .children(sheet)
-            .children(self.filled(window, cx))
     }
 }

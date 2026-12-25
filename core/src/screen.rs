@@ -25,7 +25,7 @@ use xcap::{FrameReceiver, Monitor, VideoRecorder, Window, image::RgbaImage};
 
 pub const SCREEN: u8 = 2;
 
-const SMALL: usize = 480;
+pub(crate) const SMALL: usize = 480;
 const LARGEST: usize = 8 * 1024 * 1024;
 const MOST_WAITING: usize = 12;
 const SLICE: u32 = 200_000;
@@ -34,6 +34,7 @@ pub(crate) const QUIET: Duration = Duration::from_millis(250);
 const SETTLING: usize = 8;
 const UNSEEN: Duration = Duration::from_millis(200);
 const GLIMPSE: Duration = Duration::from_secs(1);
+const MIRRORED: Duration = Duration::from_millis(100);
 #[cfg(windows)]
 const PROOF: usize = 8;
 const SLOWER_AFTER: Duration = Duration::from_secs(2);
@@ -129,9 +130,13 @@ fn is_wayland() -> bool {
 
 fn small(image: RgbaImage) -> Option<Arc<Picture>> {
     let (width, height) = (image.width() as usize, image.height() as usize);
-    let (mut bgra, (width, height)) = fit(&mut Resizer::new(), image.into_raw(), width, height, SMALL).ok()?;
+    miniature(&mut Resizer::new(), image.into_raw(), width, height).ok().map(Arc::new)
+}
+
+fn miniature(resizer: &mut Resizer, pixels: Vec<u8>, width: usize, height: usize) -> Result<Picture> {
+    let (mut bgra, (width, height)) = fit(resizer, pixels, width, height, SMALL)?;
     bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
-    Some(Arc::new(Picture { width: width as u32, height: height as u32, bgra }))
+    Ok(Picture { width: width as u32, height: height as u32, bgra })
 }
 
 #[derive(Clone, Default)]
@@ -215,24 +220,43 @@ impl Viewers {
     }
 }
 
+struct Mirror {
+    view: View,
+    wanted: Arc<AtomicBool>,
+    drew: Box<dyn Fn() + Send>,
+}
+
 pub struct Share {
     viewers: Arc<Viewers>,
     wanted: Arc<Mutex<Option<(What, bool)>>>,
+    mirrored: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
 
 impl Share {
-    pub fn start(what: What, smooth: bool, ended: impl FnOnce(Result<()>) + Send + 'static) -> Result<Self> {
-        let share = Self { viewers: Arc::default(), wanted: Arc::default(), stop: Arc::default() };
+    pub fn start(
+        what: What,
+        smooth: bool,
+        view: View,
+        drew: impl Fn() + Send + 'static,
+        ended: impl FnOnce(Result<()>) + Send + 'static,
+    ) -> Result<Self> {
+        let share =
+            Self { viewers: Arc::default(), wanted: Arc::default(), mirrored: Arc::default(), stop: Arc::default() };
+        let mirror = Mirror { view, wanted: share.mirrored.clone(), drew: Box::new(drew) };
         let (viewers, wanted, stop) = (share.viewers.clone(), share.wanted.clone(), share.stop.clone());
         std::thread::Builder::new()
             .name("tincan-screen".into())
-            .spawn(move || ended(record(what, smooth, &viewers, &wanted, &stop)))?;
+            .spawn(move || ended(record(what, smooth, &viewers, &wanted, &mirror, &stop)))?;
         Ok(share)
     }
 
     pub fn change(&self, what: What, smooth: bool) {
         *self.wanted.lock().unwrap() = Some((what, smooth));
+    }
+
+    pub fn mirror(&self, on: bool) {
+        self.mirrored.store(on, Relaxed);
     }
 
     pub fn show_to(&self, people: &[(EndpointId, Connection, Arc<AtomicBool>)]) {
@@ -428,6 +452,7 @@ pub(crate) trait Studio {
     fn print_small(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>>;
     fn add_small(&mut self, rung: Option<Rung>) -> Result<()>;
     fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()>;
+    fn glimpse(&mut self) -> Result<Option<Picture>>;
     fn can_fail(&self) -> bool;
 }
 
@@ -520,6 +545,14 @@ impl Studio for Plain {
         Ok(())
     }
 
+    fn glimpse(&mut self) -> Result<Option<Picture>> {
+        let (pixels, width, height) = match (&self.seen, &self.drawn) {
+            (Some((pixels, width, height)), _) | (None, Some((pixels, (width, height)))) => (pixels, *width, *height),
+            (None, None) => return Ok(None),
+        };
+        miniature(&mut self.resizer, pixels.clone(), width, height).map(Some)
+    }
+
     fn can_fail(&self) -> bool {
         false
     }
@@ -546,6 +579,9 @@ struct Recording<'a> {
     film: Film,
     studio: Box<dyn Studio>,
     viewers: &'a Viewers,
+    mirror: &'a Mirror,
+    mirrored: Instant,
+    stale: bool,
     fresh: bool,
     fell_behind: bool,
     still: usize,
@@ -569,11 +605,34 @@ impl Recording<'_> {
 
     fn next(&mut self) -> Result<()> {
         self.divide();
-        let split = self.split;
         let is_new = self.studio.look()?;
-        if !self.viewers.any(true) && !self.viewers.any(false) {
-            return Ok(());
+        self.stale |= is_new;
+        if self.viewers.any(true) || self.viewers.any(false) {
+            self.print(is_new)?;
         }
+        self.reflect();
+        Ok(())
+    }
+
+    fn reflect(&mut self) {
+        let is_due = self.stale && self.mirrored.elapsed() >= MIRRORED;
+        if !is_due || !self.mirror.wanted.load(Relaxed) || !self.mirror.view.is_watched() {
+            return;
+        }
+        (self.stale, self.mirrored) = (false, Instant::now());
+        match self.studio.glimpse() {
+            Ok(Some(picture)) => {
+                if self.mirror.view.put(picture) {
+                    (self.mirror.drew)();
+                }
+            }
+            Ok(None) => {}
+            Err(error) => log::info!("your own screen is not shown: {error:#}"),
+        }
+    }
+
+    fn print(&mut self, is_new: bool) -> Result<()> {
+        let split = self.split;
         if is_new {
             self.still = 0;
         } else if self.viewers.need_whole(false, split) || self.viewers.need_whole(true, split) || self.still < SETTLING
@@ -618,6 +677,7 @@ fn record(
     smooth: bool,
     viewers: &Viewers,
     wanted: &Mutex<Option<(What, bool)>>,
+    mirror: &Mirror,
     stop: &AtomicBool,
 ) -> Result<()> {
     let film = Film::new(smooth);
@@ -627,6 +687,9 @@ fn record(
         film,
         studio,
         viewers,
+        mirror,
+        mirrored: Instant::now(),
+        stale: false,
         fresh: true,
         fell_behind: false,
         still: 0,
@@ -898,6 +961,7 @@ mod tests {
         let share = Share {
             viewers: Arc::new(Viewers(Mutex::new(vec![viewer]))),
             wanted: Arc::default(),
+            mirrored: Arc::default(),
             stop: Arc::default(),
         };
         let id = share.viewers.0.lock().unwrap()[0].id;

@@ -110,6 +110,7 @@ impl Root {
                     .child(self.head(place, faces, window, cx))
                     .children(self.hunting(cx))
                     .children(self.call_strip(place, window, cx))
+                    .children(self.own_screen(place, window, cx))
                     .child(self.beside_screens(place, talk, window, cx))
                     .when(paned, |el| el.child(round_off(colors.tin)).child(seam(12., colors.ink.opacity(0.3)))),
             )
@@ -799,12 +800,12 @@ impl Root {
             }
             Flow::Kept(paths) if !paths.is_empty() && !transfer.mine && voice.is_none() => {
                 let path = paths[0].clone();
-                let show = button(
-                    "show",
-                    if cfg!(target_os = "android") { "Open downloads" } else { "Show in folder" },
-                    Tone::Quiet,
-                    cx,
-                );
+                let label = match transfer.files {
+                    _ if !cfg!(target_os = "android") => "Show in folder",
+                    1 => "Open",
+                    _ => "Open downloads",
+                };
+                let show = button("show", label, Tone::Quiet, cx);
                 Some(div().flex().child(show.on_click(move |_, _, cx| reveal(&path, cx))))
             }
             _ => None,
@@ -911,6 +912,6 @@ fn reveal(path: &std::path::Path, cx: &App) {
 }
 
 #[cfg(target_os = "android")]
-fn reveal(_: &std::path::Path, _: &App) {
-    crate::android::open_downloads();
+fn reveal(path: &std::path::Path, _: &App) {
+    crate::android::open_file(path);
 }

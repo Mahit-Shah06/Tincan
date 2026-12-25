@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tincan_core::{Command, Place};
+use tincan_core::{Command, Cue, Place};
 
 const PASTED: &str = "pasted";
 
@@ -47,8 +47,12 @@ impl Root {
         let colors = palette(cx);
         let drop = icon_button("drop-tape", "trash-2", "Throw it away", cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Record(false))));
-        let send = go_button("send-tape", "arrow-up", "Send the voice message", cx)
-            .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Speak(place))));
+        let send = go_button("send-tape", "arrow-up", "Send the voice message", cx).on_click(cx.listener(
+            move |root, _, _, _| {
+                root.handle.tell(Command::Speak(place));
+                root.handle.tell(Command::Chime(Cue::Sent));
+            },
+        ));
         let level = sewing((level * 2.5).min(1.), colors.thread, colors.ink.opacity(0.25));
         div()
             .flex()
