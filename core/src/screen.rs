@@ -43,6 +43,8 @@ const MIRRORED: Duration = Duration::from_millis(100);
 #[cfg(windows)]
 const PROOF: usize = 8;
 const CLOGGED: Duration = Duration::from_millis(250);
+const HICCUP: Duration = Duration::from_millis(500);
+const FORGIVEN: Duration = Duration::from_secs(1);
 const SLACK: Duration = Duration::from_millis(30);
 const MEASURED: Duration = Duration::from_millis(100);
 const NARROW: u32 = 1_000_000;
@@ -236,6 +238,7 @@ struct Viewer {
     carried: usize,
     busy: Duration,
     carries: Option<u32>,
+    stuck: Option<(Instant, Instant)>,
     crowded: Option<Instant>,
     weak: Option<Instant>,
     behind: bool,
@@ -253,6 +256,7 @@ impl Viewer {
             carried: 0,
             busy: Duration::ZERO,
             carries: None,
+            stuck: None,
             crowded: None,
             weak: None,
             behind: true,
@@ -279,6 +283,11 @@ impl Viewer {
     fn is_clogged(&self, now: Instant) -> bool {
         let is_late = |(sent, _): &(Instant, usize)| now.saturating_duration_since(*sent) > self.delay() + CLOGGED;
         self.waiting.len() >= MOST_WAITING || self.waiting.front().is_some_and(is_late)
+    }
+
+    fn is_strained(&self, now: Instant) -> bool {
+        let lasts = |(first, _)| now.saturating_duration_since(first) >= HICCUP;
+        self.is_clogged(now) && self.stuck.is_some_and(lasts)
     }
 
     fn on_the_way(&self, now: Instant) -> Option<(usize, Duration)> {
@@ -314,14 +323,18 @@ impl Viewer {
 
     fn judge(&mut self, now: Instant, caught_up: bool) {
         self.behind |= !self.looks();
-        let clogged = self.is_clogged(now);
-        if clogged && self.carries(now) < NARROW {
+        self.stuck.take_if(|(_, last)| now.saturating_duration_since(*last) > FORGIVEN);
+        if self.is_clogged(now) {
+            self.stuck.get_or_insert((now, now)).1 = now;
+        }
+        let strained = self.is_strained(now);
+        if strained && self.carries(now) < NARROW {
             self.crowded = Some(now);
         }
         self.crowded.take_if(|since| now.saturating_duration_since(*since) > CROWDED_FOR);
         self.road.crowded.store(self.crowded.is_some(), Relaxed);
         self.weak.take_if(|since| caught_up || now.saturating_duration_since(*since) > WEAK_FOR);
-        if clogged && self.weak.is_some() {
+        if strained && self.weak.is_some() {
             self.weak = Some(now);
         }
     }
@@ -361,7 +374,7 @@ impl Viewers {
         viewers.iter_mut().for_each(|viewer| viewer.judge(now, caught_up));
         if viewers.iter().any(|viewer| viewer.looks() && !viewer.is_apart() && !viewer.is_clogged(now)) {
             for viewer in viewers.iter_mut().filter(|viewer| viewer.looks() && !viewer.is_apart()) {
-                if viewer.is_clogged(now) && viewer.affords(now) < bitrate {
+                if viewer.is_strained(now) && viewer.affords(now) < bitrate {
                     viewer.weak = Some(now);
                 }
             }
@@ -384,7 +397,7 @@ impl Viewers {
             crowd.ready |= starts || !is_new && !clogged;
             crowd.whole |= starts;
             crowd.relayed |= viewer.road.relayed.load(Relaxed);
-            if let Some((since, _)) = viewer.waiting.front().filter(|_| clogged) {
+            if let Some((since, _)) = viewer.waiting.front().filter(|_| viewer.is_strained(now)) {
                 let affords = viewer.affords(now);
                 if crowd.strain.is_none_or(|strain| affords < strain.affords) {
                     crowd.strain = Some(Strain { affords, since: *since });
@@ -1372,6 +1385,19 @@ mod tests {
                     assert!(bitrate >= 2_000_000, "{bitrate} on a good line");
                     assert!(!show.lines[0].road.crowded.load(Relaxed));
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn one_hiccup_of_a_good_line_changes_nothing() {
+        let mut show = Show::new(&[100_000_000]);
+        show.run(&[Duration::from_secs(1), Duration::from_secs(2)], |part, show| {
+            assert_eq!(show.all(), ladder(false)[BEGINS_AT].bitrate);
+            if part == 0 {
+                show.lines[0].free = show.now + Duration::from_millis(400);
+            } else {
+                assert!(show.lines[0].longest >= Duration::from_millis(400));
             }
         });
     }
