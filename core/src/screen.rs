@@ -621,8 +621,12 @@ impl Recording<'_> {
         }
         (self.stale, self.mirrored) = (false, Instant::now());
         match self.studio.glimpse() {
-            Ok(Some(picture)) if self.mirror.view.put(picture) => (self.mirror.drew)(),
-            Ok(_) => {}
+            Ok(Some(picture)) => {
+                if self.mirror.view.put(picture) {
+                    (self.mirror.drew)();
+                }
+            }
+            Ok(None) => {}
             Err(error) => log::info!("your own screen is not shown: {error:#}"),
         }
     }
