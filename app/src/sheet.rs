@@ -683,6 +683,8 @@ impl Root {
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Online(!root.people.saved.online))));
         let hidden = switch("hidden", "Hide on this network", saved.hidden, cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Hide(!root.people.saved.hidden))));
+        let rushes = switch("rushes", "Send dropped files at once", saved.rushes, cx)
+            .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Rush(!root.people.saved.rushes))));
         let folder = button("folder", "Change", Tone::Quiet, cx).on_click(cx.listener(|_, _, _, cx| {
             let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
             let chosen = cx.prompt_for_paths(options);
@@ -739,6 +741,10 @@ impl Root {
             .child(match cfg!(target_os = "android") {
                 true => downloads,
                 false => row(downloads, folder),
+            })
+            .when(!cfg!(target_os = "android"), |el| {
+                let text = "Otherwise what you drop on a chat waits above the field until you press Enter.";
+                el.child(row(about("Send dropped files at once", text, cx), rushes))
             })
             .children(self.while_closed(cx))
             .child(row(about("Reach people anywhere", ONLINE, cx), online).items_start())

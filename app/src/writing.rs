@@ -116,6 +116,44 @@ impl Root {
         (!chips.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.)).children(chips))
     }
 
+    pub fn dropped(&mut self, place: Place, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Some(place) {
+            self.go(Some(place), window, cx);
+        }
+        let paths = paths.paths().to_vec();
+        if self.people.saved.rushes || !self.can_write(place) {
+            return self.send(place, paths, cx);
+        }
+        self.attached.extend(paths);
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn drop_hint(&self, place: Place, cx: &App) -> Div {
+        let colors = palette(cx);
+        let name = self.people.title(place);
+        let (heading, text) = match self.people.saved.rushes {
+            true => (format!("Drop to send to {name}"), "It goes at once."),
+            false => (format!("Drop it here for {name}"), "It waits above the field until you press Enter."),
+        };
+        let sign = div().p(px(16.)).rounded(px(20.)).bg(colors.thread).child(icon("paperclip", 30., colors.on_thread));
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .bg(colors.ground.opacity(0.9))
+            .child(
+                div().absolute().inset(px(16.)).rounded(px(16.)).border_2().border_dashed().border_color(colors.thread),
+            )
+            .child(sign)
+            .child(title(heading, 24.).max_w_full().truncate())
+            .child(div().text_color(colors.soft).child(text))
+    }
+
     pub fn drop_attached(&mut self) {
         let attached = std::mem::take(&mut self.attached);
         self.forget_pasted(&attached);

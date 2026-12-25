@@ -455,7 +455,7 @@ impl People {
             Event::Changed(said) => self.change(said.place, said.mark, |old| *old = said.clone()),
             Event::Erased(place, mark) => {
                 let talk = self.talk(*place);
-                if let Some(ix) = talk.find(*mark) {
+                if let Some(ix) = talk.place_of(*mark) {
                     talk.entries.remove(ix);
                     talk.list.splice(ix..ix + 1, 0);
                 }
@@ -467,6 +467,7 @@ impl People {
                     }
                 }
                 talk.list.remeasure();
+                self.moving.retain(|key, moving| key.id != *mark || moving.transfer.place != *place);
             }
             Event::Typing(place, id) => drop(self.typing.insert((*place, *id), Instant::now())),
             Event::Arrived { place, mark } => self.change(*place, *mark, |said| said.arrived = true),

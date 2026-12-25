@@ -83,6 +83,7 @@ impl Hub {
             Body::Edit { of, .. } | Body::React { of, .. } => self.tell_said(place, of, Event::Changed),
             Body::Erase { of } => {
                 if self.talks.get(place, of).is_some_and(|kept| kept.letter.from == from) {
+                    self.drop_bundle(place, of);
                     self.talks.erase(place, of);
                     self.tell(Event::Erased(place, of));
                 }
@@ -301,6 +302,14 @@ impl Hub {
             job.halt(Flow::Offered);
             self.say(key.peer, Message::Stop { id: key.id });
         }
+    }
+
+    fn drop_bundle(&mut self, place: Place, mark: u64) {
+        let Place::Group(group) = place else { return };
+        self.due.remove(&(group, mark));
+        let moves = self.jobs.iter().filter(|(key, job)| key.id == mark && job.transfer.place == place);
+        let moves: Vec<_> = moves.map(|(key, _)| *key).collect();
+        moves.into_iter().for_each(|key| self.drop_job(key));
     }
 
     fn drop_fetches(&mut self, group: u64) {

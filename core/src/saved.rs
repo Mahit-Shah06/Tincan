@@ -197,6 +197,7 @@ pub struct Saved {
     pub play: Play,
     pub folded: bool,
     pub quiet: HashSet<Place>,
+    pub rushes: bool,
 }
 
 impl Saved {
