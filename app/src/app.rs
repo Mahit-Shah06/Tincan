@@ -8,7 +8,7 @@ use crate::pane::{Pane, Part};
 use crate::people::{Face, People, TYPES_FOR};
 use crate::photo::{self, Previews};
 use crate::screen::{Pop, Screens};
-use crate::sheet::{Close, Purpose, Sheet};
+use crate::sheet::{Close, Purpose, Sheet, Tab};
 use crate::theme::{follow_system, palette};
 use crate::ui::*;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
@@ -329,7 +329,10 @@ impl Root {
                 self.level = mine.map_or(0., |(_, level)| *level);
                 let second = self.people.answered.map_or(0, |since| since.elapsed().as_secs());
                 let ticked = std::mem::replace(&mut self.second, second) != second;
-                if self.people.speaks(levels) || ticked || matches!(self.sheet, Some(Sheet::Sound { .. })) {
+                if self.people.speaks(levels)
+                    || ticked
+                    || matches!(self.sheet, Some(Sheet::Settings { tab: Tab::Sound, .. }))
+                {
                     cx.notify();
                 }
                 return;

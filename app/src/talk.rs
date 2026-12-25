@@ -5,6 +5,7 @@ use crate::links::{linked, links, open_link};
 use crate::pane::kept;
 use crate::people::{Entry, Face, Moving, What, signal_name};
 use crate::sheet::SearchHere;
+use crate::sheet::Tab;
 use crate::theme::{paint, palette};
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -428,7 +429,7 @@ impl Root {
             if root.filling {
                 root.fill(false, window, cx);
             }
-            root.open_sound(cx);
+            root.open_settings(Tab::Sound, window, cx);
         }));
         let (name, label) = match self.filling {
             true => ("minimize", "Back to the window"),
