@@ -438,6 +438,17 @@ impl Talks {
         self.disk.remove(self.folder.join(file_name(place)));
     }
 
+    pub fn paths(&self, place: Place) -> Vec<PathBuf> {
+        let Some(talk) = self.talks.get(&place) else { return Vec::new() };
+        let posted =
+            talk.letters.values().filter_map(|kept| kept.items.as_ref()).flatten().map(|item| item.path.clone());
+        let sent = talk.files.values().filter_map(|transfer| match &transfer.flow {
+            Flow::Kept(paths) => Some(paths.clone()),
+            _ => None,
+        });
+        posted.chain(sent.flatten()).collect()
+    }
+
     pub fn file(&self, key: TransferKey) -> Option<&Transfer> {
         self.talks.get(&Place::Peer(key.peer))?.files.get(&key)
     }

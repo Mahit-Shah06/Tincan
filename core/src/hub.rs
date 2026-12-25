@@ -6,11 +6,13 @@ use crate::{
     disk::Disk,
     files::{self, End, Intake, Item, Mark, Taken},
     link::Link,
+    newer,
     node::{self, Heard, Net, Opened, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
     screen::{self, SCREEN, Share, Source, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Stamp, Talks, now},
+    tape::{self, Recorder},
     voice::{self, Device, Kind, Listeners, Mixer, Sound},
     wire::{self, FILES, LONGEST_NAME, Message, Room},
 };
@@ -47,6 +49,7 @@ const RELAY_WITHIN: Duration = Duration::from_secs(8);
 const UNANSWERED: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(60);
 const MENDS_AFTER: Duration = Duration::from_secs(1);
+const CHECK: Duration = Duration::from_secs(6 * 60 * 60);
 const BEAT: Duration = Duration::from_millis(40);
 const REDIAL: Duration = Duration::from_secs(2);
 const GIVES_UP: Duration = Duration::from_secs(45);
@@ -98,6 +101,13 @@ pub struct Transfer {
     pub bytes: u64,
     pub at: u64,
     pub flow: Flow,
+}
+
+impl Transfer {
+    pub fn voice(&self) -> Option<Duration> {
+        let [name] = &self.names[..] else { return None };
+        tape::length(name).filter(|_| self.files == 1 && self.bytes <= tape::MOST_BYTES)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -171,6 +181,9 @@ pub enum Command {
     Devices,
     Sound(Choice),
     TestMic(bool),
+    Record(bool),
+    Speak(Place),
+    Listen(Option<TransferKey>),
     Sources,
     Share(Option<What>),
     Silent(bool),
@@ -210,11 +223,14 @@ pub enum Event {
     Call { place: Place, people: Vec<EndpointId>, mine: bool, lost: bool },
     Levels(Vec<(EndpointId, f32)>),
     Muted(EndpointId, bool),
+    Recording(Option<(f32, Duration)>),
+    Listening(Option<(TransferKey, f32)>),
     Devices { microphones: Vec<Device>, speakers: Vec<Device> },
     Sources(Vec<Source>),
     Sharing(Option<What>),
     Screen(EndpointId, Option<View>),
     Drawn(EndpointId),
+    Newer(String),
     Problem(String),
 }
 
@@ -383,6 +399,8 @@ struct Hub {
     calls: HashMap<Place, HashSet<EndpointId>>,
     call: Option<Call>,
     test: Option<Sound>,
+    recorder: Option<Recorder>,
+    listening: Option<(TransferKey, Option<Sound>)>,
     mixer: Arc<Mixer>,
     listeners: Arc<Listeners>,
     disk: Disk,
@@ -443,6 +461,8 @@ async fn run(
         calls: HashMap::new(),
         call: None,
         test: None,
+        recorder: None,
+        listening: None,
         mixer: Arc::default(),
         listeners: Arc::default(),
         disk,
@@ -478,6 +498,8 @@ async fn run(
     redial.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut glance = interval(GLANCE);
     glance.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut check = interval(CHECK);
+    check.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut awake = SystemTime::now();
     loop {
         tokio::select! {
@@ -504,12 +526,16 @@ async fn run(
                 hub.report();
                 hub.mend();
             }
-            _ = beat.tick(), if hub.call.is_some() || hub.test.is_some() => hub.tell_levels(),
+            _ = beat.tick(), if hub.is_loud() => {
+                hub.tell_levels();
+                hub.tell_tapes();
+            }
             _ = redial.tick(), if !hub.dropped.is_empty() => hub.redial(),
             _ = again.tick() => {
                 hub.rest();
                 hub.go_on();
             }
+            _ = check.tick(), if hub.saved.online => hub.look_for_newer(),
             _ = glance.tick() => {
                 if std::mem::replace(&mut awake, SystemTime::now()).elapsed().is_ok_and(|gap| gap > ASLEEP) {
                     hub.net.endpoint.network_change().await;
@@ -533,6 +559,17 @@ impl Hub {
         self.events.unbounded_send(event).ok();
     }
 
+    fn look_for_newer(&self) {
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            match newer::newer().await {
+                Ok(Some(version)) => drop(events.unbounded_send(Event::Newer(version))),
+                Ok(None) => {}
+                Err(error) => log::info!("no word of a newer version: {error:#}"),
+            }
+        });
+    }
+
     fn problem(&self, text: impl Into<String>) {
         self.tell(Event::Problem(text.into()));
     }
@@ -543,7 +580,7 @@ impl Hub {
         self.saved.write(&self.folder, &self.disk);
     }
 
-    async fn close(&mut self) {
+    async fn close(mut self) {
         if let Some(place) = self.call.as_ref().map(|call| call.place) {
             self.end_call(place);
             tokio::time::sleep(TICK).await;
@@ -1185,16 +1222,7 @@ impl Hub {
                 self.refresh(&mut shown);
                 self.tell(Event::Hits { place, sought, shown });
             }
-            Command::Send(place, paths) => {
-                let news = self.news.clone();
-                tokio::task::spawn_blocking(move || {
-                    let gathered = files::gather(&paths).and_then(|items| {
-                        let digest = if matches!(place, Place::Group(_)) { files::digest(&items)? } else { [0; 32] };
-                        Ok((items, digest))
-                    });
-                    news.blocking_send(News::Gathered(place, gathered)).ok();
-                });
-            }
+            Command::Send(place, paths) => self.gather_for(place, move || Ok(paths)),
             Command::Take(key, yes) if self.bundle(key).is_some() => self.take_bundle(key, yes),
             Command::Take(key, yes) => self.take(key, yes),
             Command::Stop(key) if self.bundle(key).is_some() => self.stop_bundle(key),
@@ -1258,6 +1286,14 @@ impl Hub {
                 self.keep_and_tell();
             }
             Command::TestMic(on) => self.test_mic(on),
+            Command::Record(on) => self.record(on),
+            Command::Speak(place) => {
+                let Some(recorder) = self.recorder.take() else { return };
+                self.tell(Event::Recording(None));
+                let folder = self.folder.join("voices").join(now().to_string());
+                self.gather_for(place, move || Ok(vec![tape::keep(&folder, &recorder.stop())?]));
+            }
+            Command::Listen(key) => self.listen(key),
             Command::Sources => {
                 let events = self.events.clone();
                 tokio::task::spawn_blocking(move || events.unbounded_send(Event::Sources(screen::sources())).ok());
@@ -1657,8 +1693,9 @@ impl Hub {
                 let place = Place::Peer(id);
                 let transfer =
                     Transfer { key, place, mine: false, names, files, bytes, at: now(), flow: Flow::Offered };
+                let wanted = self.saved.takes(id) || self.saved.knows(id) && transfer.voice().is_some();
                 self.begin(transfer, Arc::default());
-                if self.saved.takes(id) {
+                if wanted {
                     self.take(key, true);
                 }
             }
@@ -1796,6 +1833,8 @@ impl Hub {
             self.end_call(place);
         }
         self.test = None;
+        self.hush();
+        self.record(false);
         for (id, volume) in &self.saved.volumes {
             self.mixer.set_volume(*id, Kind::Voice, *volume);
         }
@@ -1842,8 +1881,81 @@ impl Hub {
         }
     }
 
+    fn record(&mut self, on: bool) {
+        if self.recorder.take().is_some() {
+            self.tell(Event::Recording(None));
+        }
+        if !on {
+            return;
+        }
+        if self.call.is_some() {
+            return self.problem("Your microphone is in the call. Hang up to record a voice message.");
+        }
+        self.hush();
+        match Recorder::start(self.saved.choice.clone(), self.trouble()) {
+            Ok(recorder) => self.recorder = Some(recorder),
+            Err(error) => self.problem(format!("Your voice cannot be recorded: {error:#}")),
+        }
+    }
+
+    fn voice_path(&self, key: TransferKey) -> Option<PathBuf> {
+        if let Some(job) = self.jobs.get(&key).filter(|job| job.transfer.mine) {
+            return job.items.first().map(|item| item.path.clone());
+        }
+        if let Some(group) = self.bundle(key) {
+            return self.talks.get(Place::Group(group), key.id)?.items.as_ref()?.first().map(|item| item.path.clone());
+        }
+        match &self.talks.file(key)?.flow {
+            Flow::Kept(paths) => paths.first().cloned(),
+            _ => None,
+        }
+    }
+
+    fn listen(&mut self, key: Option<TransferKey>) {
+        self.hush();
+        let Some(key) = key else { return };
+        let Some(path) = self.voice_path(key) else {
+            return self.problem("This voice message is not here yet.");
+        };
+        let started = tape::open(&path).and_then(|packets| self.mixer.play(packets)).and_then(|()| {
+            let alone = self.call.is_none();
+            let speaker =
+                alone.then(|| Sound::open(Some(self.mixer.clone()), None, self.saved.choice.clone(), self.trouble()));
+            speaker.transpose()
+        });
+        match started {
+            Ok(speaker) => self.listening = Some((key, speaker)),
+            Err(error) => self.problem(format!("{error:#}")),
+        }
+    }
+
+    fn hush(&mut self) {
+        self.mixer.silence();
+        if self.listening.take().is_some() {
+            self.tell(Event::Listening(None));
+        }
+    }
+
+    fn is_loud(&self) -> bool {
+        self.call.is_some() || self.test.is_some() || self.recorder.is_some() || self.listening.is_some()
+    }
+
+    fn tell_tapes(&mut self) {
+        if let Some(recorder) = &self.recorder {
+            self.tell(Event::Recording(Some((recorder.level(), recorder.length()))));
+        }
+        if let Some((key, _)) = &self.listening {
+            match self.mixer.played() {
+                Some(part) => self.tell(Event::Listening(Some((*key, part)))),
+                None => self.hush(),
+            }
+        }
+    }
+
     fn end_call(&mut self, place: Place) {
-        if self.call.take_if(|call| call.place == place).is_none() && !self.calls.contains_key(&place) {
+        if self.call.take_if(|call| call.place == place).is_some() {
+            self.hush();
+        } else if !self.calls.contains_key(&place) {
             return;
         }
         if let Place::Peer(id) = place
@@ -1997,6 +2109,17 @@ impl Hub {
         self.tell(Event::Levels(levels));
     }
 
+    fn gather_for(&self, place: Place, find: impl FnOnce() -> Result<Vec<PathBuf>> + Send + 'static) {
+        let news = self.news.clone();
+        tokio::task::spawn_blocking(move || {
+            let gathered = find().and_then(|paths| files::gather(&paths)).and_then(|items| {
+                let digest = if matches!(place, Place::Group(_)) { files::digest(&items)? } else { [0; 32] };
+                Ok((items, digest))
+            });
+            news.blocking_send(News::Gathered(place, gathered)).ok();
+        });
+    }
+
     fn offer(&mut self, place: Place, items: Vec<Item>, digest: [u8; 32]) {
         if items.is_empty() {
             return self.problem("There are no files in there.");
@@ -2018,7 +2141,9 @@ impl Hub {
 
     fn receive(&self, key: TransferKey, job: &mut Job, mark: Mark, digest: Option<[u8; 32]>) {
         let note = digest.is_none().then(|| self.note(key));
-        let (intake, writing) = files::intake(self.saved.downloads.clone(), mark, digest, note);
+        let into =
+            if job.transfer.voice().is_some() { self.folder.join("voices") } else { self.saved.downloads.clone() };
+        let (intake, writing) = files::intake(into, mark, digest, note);
         job.intake = Some(intake);
         job.transfer.flow = Flow::Going;
         let (taking, news) = (job.taking, self.news.clone());

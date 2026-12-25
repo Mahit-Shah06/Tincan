@@ -108,6 +108,12 @@ impl Hub {
                 self.drop_fetches(id);
             }
         }
+        let voices = self.folder.join("voices");
+        self.talks
+            .paths(place)
+            .into_iter()
+            .filter(|path| path.starts_with(&voices))
+            .for_each(|path| self.disk.remove(path));
         self.talks.clear(place);
         self.told.remove(&place);
         self.tell(Event::Cleared(place));
@@ -180,9 +186,12 @@ impl Hub {
             return self.talks.erase(place, mark);
         }
         let at = if late { letter.at.min(now()) } else { now() };
-        self.keep_letter(place, Kept { letter: letter.clone(), at, arrived: true, items: None });
+        let kept = Kept { letter: letter.clone(), at, arrived: true, items: None };
+        let files = kept.transfer(place, mark, self.me());
+        self.keep_letter(place, kept);
         let Place::Group(group) = place else { return };
-        if matches!(letter.body, Body::Files(_)) && letter.from != self.me() && self.saved.takes(letter.from) {
+        let wanted = |files: Transfer| files.voice().is_some() || self.saved.takes(letter.from);
+        if letter.from != self.me() && files.is_some_and(wanted) {
             self.due.insert((group, mark), HashSet::new());
             self.fetch(group, mark);
         }

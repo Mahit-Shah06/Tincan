@@ -27,10 +27,14 @@ use std::{
 const RATE: u32 = 48_000;
 const BLOCK: usize = 480;
 const FRAME: usize = 960;
+const LONGEST_FRAME: usize = 5760;
 const HEAD_START: usize = 3;
-const FURTHEST_BEHIND: usize = 9;
+const LEAST_WAIT: usize = 2;
+const MOST_WAIT: usize = 8;
+const FURTHEST_BEHIND: usize = 12;
 const MOST_LOST: usize = 5;
 const WATCHED: usize = 50;
+const CALM: usize = 10;
 const PAUSE: Duration = Duration::from_secs(2);
 const LOUDEST: f32 = 2.;
 const ECHO_AFTER: usize = 50;
@@ -50,6 +54,9 @@ struct Voice {
     level: f32,
     watched: usize,
     spare: usize,
+    wait: usize,
+    calm: usize,
+    starved: bool,
 }
 
 impl Voice {
@@ -63,12 +70,19 @@ impl Voice {
             level: 0.,
             watched: 0,
             spare: usize::MAX,
+            wait: HEAD_START,
+            calm: 0,
+            starved: false,
         })
     }
 
     fn hear(&mut self, number: u32, sound: &[u8]) {
         if self.next.is_none_or(|next| number >= next) {
             self.packets.insert(number, sound.to_vec());
+            if std::mem::take(&mut self.starved) {
+                self.wait = (self.wait + 1).min(MOST_WAIT);
+                self.calm = 0;
+            }
         }
         while self.packets.len() > FURTHEST_BEHIND {
             self.packets.pop_first();
@@ -81,7 +95,7 @@ impl Voice {
         self.watched += 1;
         self.spare = self.spare.min(self.packets.len());
         if self.watched == WATCHED {
-            if self.spare >= HEAD_START
+            if self.spare >= self.wait
                 && let Some(later) = self.frame()
             {
                 let length = sound.len() as f32;
@@ -90,6 +104,11 @@ impl Voice {
                 }
             }
             (self.watched, self.spare) = (0, usize::MAX);
+            self.calm += 1;
+            if self.calm == CALM {
+                self.wait = (self.wait - 1).max(LEAST_WAIT);
+                self.calm = 0;
+            }
         }
         self.ready.extend(sound);
         Some(())
@@ -98,7 +117,7 @@ impl Voice {
     fn frame(&mut self) -> Option<Vec<f32>> {
         let next = match self.next {
             Some(next) => next,
-            None if self.packets.len() < HEAD_START => return None,
+            None if self.packets.len() < self.wait => return None,
             None => *self.packets.keys().next()?,
         };
         let mut sound = vec![0.; FRAME * 2];
@@ -110,14 +129,16 @@ impl Voice {
             if self.lost > MOST_LOST {
                 self.lost = 0;
                 self.next = None;
+                self.starved = false;
                 return None;
             }
+            self.starved = self.packets.is_empty();
             match next.checked_add(1).and_then(|after| self.packets.get(&after)) {
                 Some(after) => self.decoder.decode_float(after, &mut sound, true),
                 None => self.decoder.decode_float(&[], &mut sound, false),
             }
         };
-        self.next = next.checked_add(1);
+        self.next = if self.starved { Some(next) } else { next.checked_add(1) };
         sound.truncate(decoded.unwrap_or(FRAME) * 2);
         Some(sound)
     }
@@ -145,8 +166,33 @@ fn follow(before: f32, block: &[f32]) -> f32 {
 
 type Stereo = [[f32; BLOCK]; 2];
 
+struct Tape {
+    decoder: Decoder,
+    packets: Vec<Vec<u8>>,
+    at: usize,
+    ready: VecDeque<f32>,
+}
+
+impl Tape {
+    fn add_to(&mut self, [left, right]: &mut Stereo) -> bool {
+        while self.ready.len() < BLOCK * 2 {
+            let Some(packet) = self.packets.get(self.at) else { return false };
+            let mut sound = vec![0.; LONGEST_FRAME * 2];
+            let decoded = self.decoder.decode_float(packet, &mut sound, false).unwrap_or(FRAME);
+            self.ready.extend(&sound[..decoded * 2]);
+            self.at += 1;
+        }
+        for (left, right) in left.iter_mut().zip(right) {
+            *left += self.ready.pop_front().unwrap_or_default();
+            *right += self.ready.pop_front().unwrap_or_default();
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 struct Heard {
+    tape: Option<Tape>,
     voices: HashMap<(EndpointId, Kind), Voice>,
     volumes: HashMap<(EndpointId, Kind), f32>,
 }
@@ -193,14 +239,31 @@ impl Mixer {
         voices.map(|((id, _), voice)| (*id, voice.level)).collect()
     }
 
+    pub fn play(&self, packets: Vec<Vec<u8>>) -> Result<()> {
+        let decoder = Decoder::new(RATE, Channels::Stereo)?;
+        self.0.lock().unwrap().tape = Some(Tape { decoder, packets, at: 0, ready: VecDeque::new() });
+        Ok(())
+    }
+
+    pub fn silence(&self) {
+        self.0.lock().unwrap().tape = None;
+    }
+
+    pub fn played(&self) -> Option<f32> {
+        self.0.lock().unwrap().tape.as_ref().map(|tape| tape.at as f32 / tape.packets.len() as f32)
+    }
+
     fn mix(&self) -> Stereo {
         let mut block = [[0.; BLOCK]; 2];
-        let Heard { voices, volumes } = &mut *self.0.lock().unwrap();
+        let Heard { tape, voices, volumes } = &mut *self.0.lock().unwrap();
         for (who, voice) in voices {
             voice.add_to(&mut block, volumes.get(who).copied().unwrap_or(1.));
         }
         if self.1.load(Relaxed) {
-            return [[0.; BLOCK]; 2];
+            block = [[0.; BLOCK]; 2];
+        }
+        if tape.as_mut().is_some_and(|tape| !tape.add_to(&mut block)) {
+            *tape = None;
         }
         block.map(|side| side.map(|sample| sample.clamp(-1., 1.)))
     }
@@ -353,6 +416,15 @@ impl Sound {
         send: Sending,
         problem: impl Fn(String) + Send + 'static,
     ) -> Result<Self> {
+        Self::open(Some(mixer), Some(send), choice, problem)
+    }
+
+    pub fn open(
+        plays: Option<Arc<Mixer>>,
+        records: Option<Sending>,
+        choice: Choice,
+        problem: impl Fn(String) + Send + 'static,
+    ) -> Result<Self> {
         let mic = Arc::new(Mic::default());
         let choice = Arc::new(Mutex::new(choice));
         let (wake, woken) = mpsc::channel();
@@ -361,12 +433,13 @@ impl Sound {
             loop {
                 let choice = chosen.lock().unwrap().clone();
                 let cleaner = Arc::new(Mutex::new(cleaner(choice.noisy)));
-                let speaker = speaker(&choice, mixer.clone(), cleaner.clone(), again.clone());
-                let microphone = microphone(&choice, hears.clone(), cleaner, send.clone(), again.clone());
-                if let Err(error) = &speaker {
+                let speaker = plays.clone().map(|mixer| speaker(&choice, mixer, cleaner.clone(), again.clone()));
+                let microphone =
+                    records.clone().map(|send| microphone(&choice, hears.clone(), cleaner, send, again.clone()));
+                if let Some(Err(error)) = &speaker {
                     problem(format!("You cannot hear anyone: {error:#}"));
                 }
-                if let Err(error) = &microphone {
+                if let Some(Err(error)) = &microphone {
                     problem(format!("Nobody can hear you: {error:#}"));
                 }
                 let woke = woken.recv();
@@ -666,6 +739,33 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_waits_as_long_as_the_network_makes_it() {
+        let mut talker = Talker::new(Kind::Voice).unwrap();
+        let packets = RefCell::new(VecDeque::new());
+        talker.say(&vec![0.1; FRAME * 2000], &|packet: Vec<u8>| packets.borrow_mut().push_back(packet));
+        let (mut packets, mut voice) = (packets.into_inner(), Voice::new().unwrap());
+        let mut play = |voice: &mut Voice, frames: usize, at_once: usize| {
+            let mut gaps = 0;
+            for frame in 1..=frames {
+                if frame % at_once == 0 {
+                    for packet in packets.drain(..at_once) {
+                        voice.hear(u32::from_be_bytes(packet[1..5].try_into().unwrap()), &packet[5..]);
+                    }
+                }
+                voice.decode();
+                gaps += usize::from(voice.starved);
+            }
+            gaps
+        };
+        play(&mut voice, 60, 1);
+        assert!(play(&mut voice, 60, 6) > 0 && voice.wait > HEAD_START);
+        assert_eq!(play(&mut voice, 300, 6), 0);
+        assert_eq!(play(&mut voice, 1200, 1), 0);
+        assert_eq!(voice.wait, LEAST_WAIT);
+        assert!(voice.packets.len() <= LEAST_WAIT + 1, "{} are waiting", voice.packets.len());
+    }
+
+    #[test]
     fn a_relay_carries_less() {
         struct Both(RefCell<[usize; 2]>);
         impl Line for Both {
@@ -689,6 +789,20 @@ mod tests {
             let [direct, relayed] = sent.0.into_inner();
             assert!(relayed > 0 && relayed * 3 < direct * 2, "{relayed} of {direct}");
         }
+    }
+
+    #[test]
+    fn a_voice_message_plays_to_its_end() {
+        let (mixer, packets) = (Mixer::default(), RefCell::new(Vec::new()));
+        let tone: Vec<_> = (0..FRAME * 50).map(|n| (n as f32 * 0.0576).sin() * 0.3).collect();
+        Talker::new(Kind::Voice)
+            .unwrap()
+            .say(&tone, &|packet: Vec<u8>| packets.borrow_mut().push(packet[5..].to_vec()));
+        mixer.deafen(true);
+        mixer.play(packets.into_inner()).unwrap();
+        let blocks: Vec<_> = std::iter::from_fn(|| mixer.played().map(|_| follow(0., &mixer.mix()[0]))).collect();
+        assert_eq!(blocks.len(), 101);
+        assert!(blocks[10..100].iter().all(|loudness| *loudness > 0.5));
     }
 
     #[test]

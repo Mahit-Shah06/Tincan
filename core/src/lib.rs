@@ -5,12 +5,14 @@ mod files;
 mod graphics;
 mod hub;
 mod link;
+mod newer;
 mod node;
 mod overhear;
 mod safety;
 mod saved;
 mod screen;
 mod talks;
+mod tape;
 mod voice;
 mod wire;
 
