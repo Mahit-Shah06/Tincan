@@ -9,6 +9,7 @@ What Tincan protects, how, and where it stops. Last reviewed on 25 December 2026
 | The person you are connected to | Your name, your IP addresses, what you send them, and your status if you are friends | Anything you send to someone else |
 | The username server (`server/`, on Cloudflare) | Your username, name, line and photo, the public keys of your devices, when you are online, your IP address, and whose devices look for whom | Your password, files, messages, calls, screens |
 | The relays run by n0 | The IP addresses and keys of two devices that look for each other. When their networks allow no direct path, also when and how much they send | Anything readable: messages, files, calls and screens are encrypted on your device, and only the other person can open them |
+| A relay that you or a friend runs | The same as those of n0 | The same |
 | GitHub | Your IP address, when Tincan starts and every six hours, to ask which version is the newest, and when you press **Update** | Who you are: nothing else is sent, and nothing at all while you are set to be offline |
 | Someone on the same Wi-Fi | Your name, key and local address, unless **Hide on this network** is on | Anything readable |
 | Someone who only knows your username | Your name, your line and your photo | Your key, your IP address, or whether you are online, until you let them in |
@@ -76,6 +77,8 @@ A **link** holds the key itself, so it needs no such check when it reached you s
 - Except for your own devices, nobody gets a message, a file or a call to you before you press **Let in**. At most eight can wait at once.
 - Through a relay, a device you do not know is dropped before it gets any reply. Without that, knowing your key would be
   enough to learn your IP address.
+- Nobody can send you to a relay of their choice. Tincan uses the public ones, your own, and the one that a person you
+  were connected to named over that connection. What the server names is refused if it is none of these.
 - The server takes 200 requests a minute from one device, passes on 60 a minute to one person, and takes 30 connections a
   minute from one address. A request needs a signature made in the last minute for this server only.
 - Asking for a username says the same whether its owner is online or not.

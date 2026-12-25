@@ -1,6 +1,6 @@
 use crate::{disk::Disk, hub::Place, wire::plain};
 use anyhow::{Context, Result};
-use iroh::{EndpointAddr, EndpointId, SecretKey};
+use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -194,6 +194,8 @@ pub struct Saved {
     pub unpublished: bool,
     pub renews: bool,
     pub phones: HashSet<EndpointId>,
+    pub relay: Option<RelayUrl>,
+    pub relays: HashMap<EndpointId, RelayUrl>,
     pub mood: Mood,
     pub nicks: HashMap<EndpointId, String>,
     pub play: Play,

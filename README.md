@@ -142,6 +142,8 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
   that it cannot read it, and the chat says **Through a relay**. Press the name to see which way you are connected, how
   long it takes and how strong the signal is. A relay carries about 50 KB a second: enough to write and talk, but a
   shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the whole picture.
+- A relay of your own has no such limit, and can stand near you. Put its address under **Network** in the settings. The
+  [guide](docs/guide/connecting.md#a-relay-of-your-own) says how to run one.
 - Files in a group start over when Tincan is closed. Files between two people go on.
 - Tincan asks GitHub every six hours whether there is a newer version, and tells you. Press **Update**, and it gets it, checks
   that it is ours and opens again. Android asks you before it installs, and macOS opens the page. Nothing is installed

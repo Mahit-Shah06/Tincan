@@ -16,6 +16,7 @@ use tincan_core::{
 actions!(tincan, [Close, Search, SearchHere]);
 
 const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. Relays run by n0 help the two devices find a way to each other, and see their IP addresses. Files, messages and calls go straight between you. Where two networks do not allow that, a relay passes them on, locked so that it cannot read them.";
+const RELAY: &str = "Where no direct path works, a relay passes everything on, and the public ones are slow. With the address of your own iroh relay, friends reach you through it too.";
 
 pub fn bind_keys(cx: &mut App) {
     let window = Some("Tincan");
@@ -33,6 +34,7 @@ pub enum Sheet {
         tab: Tab,
         name: Entity<TextField>,
         line: Entity<TextField>,
+        relay: Entity<TextField>,
         microphones: Vec<Device>,
         speakers: Vec<Device>,
         testing: bool,
@@ -216,8 +218,10 @@ impl Root {
             })
         };
         let (name, line) = (field("Your name", mine), field("A line about you", line));
+        let relay = self.people.saved.relay.as_ref().map(ToString::to_string).unwrap_or_default();
+        let relay = field("https://relay.example.org", relay.trim_end_matches('/').to_owned());
         let (microphones, speakers) = (Vec::new(), Vec::new());
-        self.show_sheet(Sheet::Settings { tab, name, line, microphones, speakers, testing: false }, cx);
+        self.show_sheet(Sheet::Settings { tab, name, line, relay, microphones, speakers, testing: false }, cx);
         self.handle.tell(Command::Devices);
     }
 
@@ -259,6 +263,20 @@ impl Root {
         self.say("Saved.", cx);
     }
 
+    fn keep_relay(&mut self, cx: &mut Context<Self>) {
+        let Some(Sheet::Settings { relay, .. }) = &self.sheet else { return };
+        let text = relay.read(cx).text().trim().to_owned();
+        let relay = if text.is_empty() { Ok(None) } else { tincan_core::relay(&text).map(Some) };
+        match relay {
+            Ok(_) if self.people.on_call.is_some() => self.say("Hang up first. This connects you again.", cx),
+            Ok(relay) => {
+                self.handle.tell(Command::Relay(relay));
+                self.say("Saved.", cx);
+            }
+            Err(error) => self.say(error.to_string(), cx),
+        }
+    }
+
     pub fn devices_found(&mut self, mics: &[Device], outs: &[Device], cx: &mut Context<Self>) {
         if let Some(Sheet::Settings { microphones, speakers, .. }) = &mut self.sheet {
             *microphones = mics.to_vec();
@@ -279,14 +297,14 @@ impl Root {
                 (heading, self.account(login, window, cx))
             }
             Sheet::Photo(crop) => ("Your photo", self.crop(crop, cx)),
-            Sheet::Settings { tab, name, line, microphones, speakers, testing } => {
+            Sheet::Settings { tab, name, line, relay, microphones, speakers, testing } => {
                 let page = match tab {
                     Tab::You => self.about_me(name.clone(), line.clone(), cx),
                     Tab::Sound => self.sound(microphones, speakers, *testing, cx),
                     #[cfg(any(windows, target_os = "linux"))]
                     Tab::Shortcuts => self.shortcuts(cx),
                     Tab::Files => self.files(cx),
-                    Tab::Network => self.network(cx),
+                    Tab::Network => self.network(relay.clone(), cx),
                     Tab::App => self.about_app(cx),
                 };
                 ("Settings", page)
@@ -803,13 +821,21 @@ impl Root {
             ))
     }
 
-    fn network(&self, cx: &mut Context<Self>) -> Div {
+    fn network(&self, relay: Entity<TextField>, cx: &mut Context<Self>) -> Div {
         let saved = &self.people.saved;
         let online = switch("online", "Reach people anywhere", saved.online, cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Online(!root.people.saved.online))));
         let hidden = switch("hidden", "Hide on this network", saved.hidden, cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Hide(!root.people.saved.hidden))));
         let link = button("link", "Copy", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.copy_link(cx)));
+        let keep =
+            button("keep-relay", "Save", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.keep_relay(cx)));
+        let own = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(about("A relay of your own", RELAY, cx))
+            .child(div().flex().items_center().gap(px(12.)).child(well(relay, cx).flex_1().min_w_0()).child(keep));
         div()
             .flex()
             .flex_col()
@@ -834,6 +860,7 @@ impl Root {
                 ),
                 link,
             ))
+            .when(saved.online, |el| el.child(own))
     }
 
     fn about_app(&self, cx: &mut Context<Self>) -> Div {

@@ -25,7 +25,7 @@ pub use hub::{Account, Command, Event, Flow, Handle, Nearby, Place, Reach, Stand
 pub use iroh::EndpointId;
 pub use link::Link;
 pub use newer::CAN_UPDATE;
-pub use node::{Signal, Way};
+pub use node::{Signal, Way, relay};
 pub use overhear::CAN_OVERHEAR;
 pub use safety::{Safety, safety};
 pub use saved::{

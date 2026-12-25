@@ -19,7 +19,13 @@ a direct connection. Without one it goes on through a relay, says **Through a re
 delay in the details, and moves to a direct path as soon as there is one. The relays are shared by many and let about 50
 KB a second through (measured in December 2026). A screen shared through one stays small and coarse, and sound
 takes half the usual room or less, so that voices get through. Whoever has a direct path gets a picture and sound of
-their own, as good as that path allows. [`security.md`](security.md) says who sees what.
+their own, as good as that path allows.
+
+Someone can add a relay of their own in the settings. When it is the nearest, they wait for others there, and it carries
+as much as a direct path. Friends learn its address the first time they are connected. Until then, and for versions
+that know only the public relays, the server names a public one to meet at.
+
+[`security.md`](security.md) says who sees what.
 
 ## The server
 

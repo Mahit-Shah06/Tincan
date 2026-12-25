@@ -33,6 +33,31 @@ The relay is needed for the introduction only. Relays are run by n0, who make th
 
 You always see which one it is, beside the name of the person. [`node.rs`](../../core/src/node.rs) looks at the path every two seconds, because it can change in the middle of a call. A laptop leaves the Wi-Fi, the line moves to the phone's network, and nobody has to reconnect.
 
+## A relay of your own
+
+The public relays are shared by everybody, and carry about 50 KB a second for each. If your network never allows a straight path, a relay of your own is the way out: it carries as much as its computer does, and it can stand in your own city.
+
+It needs a computer with a public address, a name that leads to it, and three open doors: 80 and 443 for TCP, and 7842 for UDP. The last one is how Tincan measures how near the relay is, so without it the relay is never chosen.
+
+```sh
+cargo install iroh-relay --version 1.7.0 --features server
+iroh-relay --config-path relay.toml
+```
+
+```toml
+enable_quic_addr_discovery = true
+
+[tls]
+cert_mode = "LetsEncrypt"
+hostname = "relay.example.org"
+contact = "you@example.org"
+cert_dir = "/var/lib/iroh-relay"
+```
+
+Then write its address in the settings, under **Network**. It works best when both of you do. If only you have it, a friend finds you there from the second connection on, and you still find your friend through a public one.
+
+A relay lets anyone through who knows its address. To keep it for your friends, name their keys in `access.allowlist`.
+
 ## How good is the line
 
 The same look measures three things: how long a packet takes to come back, how many are lost, and which path is in use. They become the bars you see.

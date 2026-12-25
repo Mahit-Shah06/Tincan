@@ -20,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 use data_encoding::BASE64;
 use futures::channel::mpsc as outward;
 use iroh::{
-    EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey,
+    EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr,
     endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt},
 };
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,6 @@ const MOST_ASKING: usize = 8;
 const AGAIN: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(100);
 const RINGS_FOR: Duration = Duration::from_secs(120);
-const RELAY_WITHIN: Duration = Duration::from_secs(8);
 const UNANSWERED: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(60);
 const MENDS_AFTER: Duration = Duration::from_secs(1);
@@ -144,6 +143,7 @@ pub enum Account {
 pub enum Command {
     Rename(String),
     Online(bool),
+    Relay(Option<RelayUrl>),
     Retry,
     Hide(bool),
     Renew(bool),
@@ -1048,8 +1048,7 @@ impl Hub {
     fn answer(&self, id: EndpointId, settles: bool) {
         let (endpoint, news) = (self.net.endpoint.clone(), self.news.clone());
         tokio::spawn(async move {
-            timeout(RELAY_WITHIN, endpoint.online()).await.ok();
-            let relay = endpoint.addr().relay_urls().next().cloned();
+            let relay = node::meeting_point(&endpoint, id).await;
             news.send(News::Answering(id, relay, settles)).await.ok();
         });
     }
@@ -1063,7 +1062,7 @@ impl Hub {
         let by_key = self.sought.remove(&Whom::Key(id));
         let asked = by_key.or(by_name).filter(|(since, _)| since.elapsed() < RINGS_FOR);
         let Some((_, aim)) = asked else { return };
-        if id == self.me() || !RelayMode::Default.relay_map().contains(&relay) {
+        if id == self.me() || !self.trusts(id, &relay) {
             return;
         }
         self.learn_username(id, username.clone());
@@ -1121,6 +1120,11 @@ impl Hub {
                     return self.reopen().await;
                 }
                 self.keep_and_tell();
+            }
+            Command::Relay(relay) if relay == self.saved.relay => {}
+            Command::Relay(relay) => {
+                self.saved.relay = relay;
+                return self.reopen().await;
             }
             Command::Retry if self.reach == Reach::Trying => self.visit_desk(),
             Command::Retry => {}
@@ -1208,6 +1212,7 @@ impl Hub {
                 self.wanted.insert(link.addr.id, Instant::now());
                 self.stay(link.addr.id);
                 self.knock(Whom::Key(link.addr.id), Aim::Connect);
+                self.learn_relay(&link.addr);
                 self.call(link.addr, link.name, true);
             }
             Command::Meet(id) => drop(self.connect(id)),
@@ -1407,8 +1412,21 @@ impl Hub {
         }
     }
 
-    fn call(&mut self, addr: EndpointAddr, name: String, loud: bool) {
+    fn trusts(&self, id: EndpointId, relay: &RelayUrl) -> bool {
+        let told = [self.saved.relay.as_ref(), self.saved.relays.get(&id)];
+        node::is_public(relay) || told.contains(&Some(relay))
+    }
+
+    fn learn_relay(&mut self, addr: &EndpointAddr) {
+        match addr.relay_urls().find(|relay| !node::is_public(relay) && node::is_fit(relay)) {
+            Some(relay) => self.saved.relays.insert(addr.id, relay.clone()),
+            None => self.saved.relays.remove(&addr.id),
+        };
+    }
+
+    fn call(&mut self, mut addr: EndpointAddr, name: String, loud: bool) {
         let id = addr.id;
+        addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(relay) if !self.trusts(id, relay)));
         if self.peers.contains_key(&id) {
             return;
         }
@@ -1537,6 +1555,7 @@ impl Hub {
         let (name, addr, quiet) = (peer.name.clone(), peer.addr.clone(), peer.quiet);
         tokio::spawn(take_streams(peer.conn.clone(), self.news.clone()));
         tokio::spawn(take_voice(peer.conn.clone(), self.mixer.clone()));
+        self.learn_relay(&addr);
         if self.saved.knows(id) {
             self.saved.refresh(&name, &addr);
             self.keep_and_tell();

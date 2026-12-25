@@ -145,7 +145,7 @@ impl Face {
             Way::Near => "Straight to them on this network".into(),
             Way::Direct => "Straight to them over the internet".into(),
             Way::Relay(Some(region)) => format!("Through a public relay in {region}"),
-            Way::Relay(None) => "Through a public relay".into(),
+            Way::Relay(None) => "Through a relay of your own or theirs".into(),
         };
         let delay = match signal.delay {
             0 => "under 10 ms".into(),
