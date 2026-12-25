@@ -19,7 +19,7 @@ use std::{
     thread::{self, Thread},
     time::{Duration, Instant},
 };
-use tincan_core::{Command, Place, Play, Shortcut};
+use tincan_core::{Command, Place, Play, Shortcut, What};
 use tray_icon::{
     Icon, MouseButton as Button, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
@@ -488,6 +488,7 @@ impl Root {
             (_, Some(_)) => Look::For([play.talk.filter(|_| play.push), play.mute, play.deafen]),
             _ => Look::Nothing,
         };
+        let look = if look == Look::For([None; 3]) { Look::Nothing } else { look };
         let before = std::mem::replace(&mut *self.pc.look.lock().unwrap(), look);
         if before != look {
             self.pc.watcher.unpark();
@@ -549,7 +550,8 @@ impl Root {
         self.mind_the_game(cx);
         let latest = self.people.latest();
         let new = latest.first().filter(|place| self.people.unread(**place) > 0).copied();
-        let place = self.people.on_call.or(new).or(self.page).or(latest.first().copied());
+        let ringing = self.people.ringing().map(|(place, _)| place);
+        let place = self.people.on_call.or(ringing).or(new).or(self.page).or(latest.first().copied());
         let (Some(game), Some(place)) = (self.pc.game, place) else { return };
         self.chat_with(place, cx);
         let root = cx.entity();
@@ -581,6 +583,12 @@ impl Root {
                 }
             }
         });
+    }
+
+    pub fn share_game(&self) {
+        if let Some(game) = self.pc.game {
+            self.handle.tell(Command::Share(Some(What::Game(game.0 as usize as u32))));
+        }
     }
 
     pub fn chat_with(&mut self, place: Place, cx: &mut Context<Self>) {
@@ -647,7 +655,7 @@ impl Root {
         let small = switch("small", "Show who talks over games", !play.bare, cx)
             .on_click(cx.listener(|root, _, _, _| root.change_play(|play| play.bare = !play.bare)));
         let text = "A small list while a game fills the screen. Clicks go through it. A game that takes the screen for itself hides it: choose borderless in its settings.";
-        let chat = "Opens a chat over the game, and closes it again. While it is open, drag it and the voices to where you like them.";
+        let chat = "Opens the chat and the buttons of a call over the game, and closes them again. While it is open, drag it and the voices to where you like them.";
         let key = |key: Option<u16>| key.map(key_name);
         let inside = "Works inside a game too. Mouse buttons on the side are fine.";
         div()

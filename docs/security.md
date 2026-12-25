@@ -1,6 +1,6 @@
 # Security
 
-What Tincan protects, how, and where it stops. Last reviewed on 24 December 2026.
+What Tincan protects, how, and where it stops. Last reviewed on 25 December 2026.
 
 ## Who sees what
 
@@ -21,8 +21,8 @@ never written down. Its logs are switched off.
 ## Online and connected
 
 Friends, members of your groups and your own devices see that you are online. Nobody else does: Tincan does not answer
-them. Being online connects nobody. A connection begins when one of two friends presses **Connect**, calls or sends
-files, and ends when either presses **Disconnect**. In between, two Tincans that know each other connect for a moment by
+them. Being online connects nobody. A connection begins when one of two friends, or of your own devices, presses
+**Connect**, calls or sends files, and ends when either presses **Disconnect**. In between, two Tincans that know each other connect for a moment by
 themselves only to hand over a message that waited, to catch up a group, or to tell a friend your status.
 
 ## What is kept
@@ -46,7 +46,10 @@ during a call. It does not look at any other key, except in the moment you choos
   can keep you from logging in on a new device for an hour, but not from using the ones that are logged in.
 - Logging in adds the key of a device to your account. The key itself never leaves the device, so your password lets
   someone answer to your username, but not read what you send or pose as a device your friends already know.
-- A device that is logged in can set a new password, which logs out all others. There is no other way back into an
+- Devices that are logged in to your account connect to each other without asking, and save each other's files. So your
+  password opens your own devices to whoever knows it. A server that was broken into could claim that a strange device
+  is yours, too. If a device you do not own appears among yours, log out, and change your password from one you trust.
+- A device that is logged in can set a new password, which logs out all others and removes them from its friends. There is no other way back into an
   account: the server has no email address of yours.
 
 ## Someone in the middle
@@ -67,7 +70,7 @@ A **link** holds the key itself, so it needs no such check when it reached you s
 
 ## What strangers can do
 
-- Nobody gets a message, a file or a call to you before you press **Let in**. At most eight can wait at once.
+- Except for your own devices, nobody gets a message, a file or a call to you before you press **Let in**. At most eight can wait at once.
 - Through a relay, a device you do not know is dropped before it gets any reply. Without that, knowing your key would be
   enough to learn your IP address.
 - The server takes 60 requests a minute from one person, passes on 60 a minute to one person, and takes 30 connections a

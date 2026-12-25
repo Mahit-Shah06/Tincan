@@ -1,6 +1,6 @@
 use crate::{
     screen::{self, What},
-    voice::Sending,
+    voice::{Line, Sending},
 };
 use anyhow::{Context, Result};
 use std::sync::{
@@ -22,7 +22,7 @@ impl Overheard {
     pub fn start(what: What, send: Sending, ended: impl FnOnce(Result<()>) + Send + 'static) -> Result<Self> {
         let heard = match what {
             What::Screen(_) => Heard::AllBut(std::process::id()),
-            What::Window(id) => Heard::Only(screen::owner(id).context("That window is closed.")?),
+            What::Window(id) | What::Game(id) => Heard::Only(screen::owner(id).context("That window is closed.")?),
         };
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -40,13 +40,13 @@ impl Drop for Overheard {
 }
 
 #[cfg(not(windows))]
-fn capture(heard: Heard, _: &AtomicBool, _: &dyn Fn(Vec<u8>)) -> Result<()> {
+fn capture(heard: Heard, _: &AtomicBool, _: &dyn Line) -> Result<()> {
     let (Heard::Only(program) | Heard::AllBut(program)) = heard;
     anyhow::bail!("The sound of program {program} cannot be shared on this system.")
 }
 
 #[cfg(windows)]
-fn capture(heard: Heard, stop: &AtomicBool, send: &dyn Fn(Vec<u8>)) -> Result<()> {
+fn capture(heard: Heard, stop: &AtomicBool, send: &dyn Line) -> Result<()> {
     use crate::voice::{Kind, Talker};
     use std::collections::VecDeque;
     use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat, initialize_mta};
@@ -92,7 +92,7 @@ mod tests {
         let packets = Mutex::new(Vec::new());
         let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            scope.spawn(|| capture(heard, &stop, &|packet| packets.lock().unwrap().push(packet)).unwrap());
+            scope.spawn(|| capture(heard, &stop, &|packet: Vec<u8>| packets.lock().unwrap().push(packet)).unwrap());
             std::thread::sleep(Duration::from_secs(3));
             stop.store(true, Relaxed);
         });

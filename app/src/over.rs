@@ -1,7 +1,8 @@
 use crate::app::{Root, cluster};
+use crate::clock;
 use crate::input::{FieldEvent, TextField};
 use crate::linen::{patch, seam};
-use crate::people::{Entry, People, What};
+use crate::people::{Entry, Face, People, What};
 use crate::sheet::Close;
 use crate::theme::{night, palette};
 use crate::ui::*;
@@ -21,7 +22,7 @@ pub struct Over {
 
 impl Over {
     pub fn options() -> WindowOptions {
-        let bounds = Bounds::new(point(px(16.), px(16.)), size(px(380.), px(420.)));
+        let bounds = Bounds::new(point(px(16.), px(16.)), size(px(380.), px(470.)));
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
@@ -95,6 +96,132 @@ impl Over {
                 window.focus(&over.field.focus_handle(cx), cx);
             }))
     }
+
+    fn talking(&self, place: Place, cx: &mut Context<Self>) -> Option<Div> {
+        let night = night();
+        let root = self.root.read(cx);
+        let people = &root.people;
+        let about = |text: String| div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(text);
+        let row = div().flex().flex_none().items_center().gap(px(6.)).min_h(px(40.)).px(px(16.)).pb(px(8.));
+        if let Some((at, by)) = people.ringing() {
+            let about = about(format!("{} is calling", people.face(by).name));
+            let answer = pill("answer", "Answer", night.thread, night.on_thread, cx).on_click(press(
+                move |root, cx| {
+                    root.people.hushed.insert(at);
+                    root.chat_with(at, cx);
+                    if root.may_call(at, cx) {
+                        root.handle.tell(Command::Call(at));
+                    }
+                },
+                cx,
+            ));
+            let refuse = pill("refuse", "Not now", night.ink.opacity(0.14), night.ink, cx).on_click(press(
+                move |root, _| {
+                    root.people.hushed.insert(at);
+                    root.handle.tell(Command::EndCall(at));
+                },
+                cx,
+            ));
+            return Some(row.child(about).child(answer).child(refuse));
+        }
+        if let Some(at) = people.on_call {
+            let lasts = people.answered.map_or("Waiting for an answer".into(), |since| clock::lasted(since.elapsed()));
+            let about = about(if at == place { lasts } else { format!("{}, {lasts}", people.title(at)) });
+            let (muted, deaf, sharing) = (root.muted, root.deaf, root.sharing.is_some());
+            let (mic, mute) = if muted { ("mic-off", "Unmute") } else { ("mic", "Mute") };
+            let (ears, deafen) =
+                if deaf { ("headphone-off", "Hear them again") } else { ("headphones", "Hear nobody") };
+            let (screen, share) =
+                if sharing { ("monitor-x", "Stop sharing") } else { ("monitor-up", "Share this game") };
+            let toggles = |on| if on { Toggled::True } else { Toggled::False };
+            return Some(
+                row.child(about)
+                    .child(
+                        control("mute", mic, mute, muted, cx)
+                            .aria_toggled(toggles(muted))
+                            .on_click(press(|root, cx| root.toggle_mute(cx), cx)),
+                    )
+                    .child(
+                        control("deafen", ears, deafen, deaf, cx)
+                            .aria_toggled(toggles(deaf))
+                            .on_click(press(|root, cx| root.toggle_deaf(cx), cx)),
+                    )
+                    .child(control("share", screen, share, sharing, cx).on_click(press(
+                        |root, _| match root.sharing {
+                            Some(_) => root.handle.tell(Command::Share(None)),
+                            None => root.share_game(),
+                        },
+                        cx,
+                    )))
+                    .child(
+                        control("end", "phone-off", "Hang up", false, cx)
+                            .bg(night.thread)
+                            .on_click(press(move |root, _| root.handle.tell(Command::EndCall(at)), cx)),
+                    ),
+            );
+        }
+        let here = people.others(place).iter().any(Face::is_here);
+        let label = match (place, people.in_room(place)) {
+            (Place::Peer(_), _) if here => "Call",
+            (Place::Group(_), 0) if here => "Start a voice room",
+            (Place::Group(_), 1..) => "Join the voice room",
+            _ => return None,
+        };
+        let call = pill("call", label, night.thread, night.on_thread, cx).on_click(press(
+            move |root, cx| {
+                if root.may_call(place, cx) {
+                    root.handle.tell(Command::Call(place));
+                }
+            },
+            cx,
+        ));
+        Some(row.child(call))
+    }
+}
+
+fn press<F: Fn(&mut Root, &mut Context<Root>) + 'static>(
+    act: F,
+    cx: &mut Context<Over>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F> {
+    cx.listener(move |over, _, window, cx| {
+        over.root.update(cx, |root, cx| {
+            act(root, cx);
+            cx.notify();
+        });
+        window.focus(&over.field.focus_handle(cx), cx);
+    })
+}
+
+fn control(id: &'static str, name: &'static str, label: &'static str, on: bool, cx: &App) -> Stateful<Div> {
+    let ink = night().ink;
+    pressable(div().id(id), label, cx)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(40.))
+        .rounded(RADIUS)
+        .when(on, |el| el.bg(ink.opacity(0.24)))
+        .hover(|s| s.opacity(0.75))
+        .active(|s| s.opacity(0.55))
+        .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+        .child(icon(name, 20., ink))
+}
+
+fn pill(id: &'static str, label: &'static str, ground: Hsla, ink: Hsla, cx: &App) -> Stateful<Div> {
+    pressable(div().id(id), label, cx)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(36.))
+        .px(px(14.))
+        .rounded(RADIUS)
+        .bg(ground)
+        .text_color(ink)
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(|s| s.opacity(0.85))
+        .active(|s| s.opacity(0.7))
+        .child(label)
 }
 
 struct Choice {
@@ -167,6 +294,7 @@ impl Render for Over {
             }
         });
         let hint = people.hint(place, root.can_write(place));
+        let below = root.said.clone().unwrap_or("Escape goes back to the game".into());
         let entries = people.talks.get(&place).map_or(&[][..], |talk| &talk.entries);
         let entries = &entries[entries.len().saturating_sub(SHOWN)..];
         let line = |(ix, entry): (usize, &Entry)| {
@@ -183,6 +311,7 @@ impl Render for Over {
                 self.choice(choice, open, cx)
             })
             .collect();
+        let talking = self.talking(place, cx);
         self.field.update(cx, |field, cx| field.hint(hint, cx));
         let about = div()
             .id("about")
@@ -217,7 +346,7 @@ impl Render for Over {
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(night.soft)
-            .child("Escape goes back to the game");
+            .child(below);
         div()
             .id("over")
             .key_context("Tincan")
@@ -236,6 +365,7 @@ impl Render for Over {
             .text_color(night.ink)
             .child(seam(13., night.ink.opacity(0.3)))
             .child(about)
+            .children(talking)
             .when(choices.len() > 1, |el| {
                 el.child(div().flex().flex_none().gap(px(6.)).px(px(12.)).pb(px(6.)).children(choices))
             })

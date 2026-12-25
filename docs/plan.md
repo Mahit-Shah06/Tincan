@@ -17,7 +17,8 @@ connect, and nothing else.
 The relays are the free public ones of [iroh](https://docs.iroh.computer/concepts/relays). Tincan waits five seconds for
 a direct connection. Without one it goes on through a relay, says **Through a relay** in the chat, and moves to a direct
 path as soon as there is one. The relays are shared by many and let about 50 KB a second through (measured in December
-2026). A screen shared through one starts at the lowest quality and stays there, so that voices keep their room.
+2026). A screen shared through one stays at the lowest quality, and sound takes half the usual room or less, so that voices
+get through. Whoever has a direct path gets a picture and sound of their own, as good as that path allows.
 [`security.md`](security.md) says who sees what.
 
 ## The server
@@ -62,7 +63,8 @@ Your status goes from you to your friends, not to the server: at once to whoever
 visit to whoever is online. A friend who comes online is told only when it is something other than online. Nicknames
 never leave the device.
 
-Two people become friends when both say so. Friends are let in without asking, and their files are saved without
+Two people become friends when both say so: one by adding the other's username, the other by letting them in as a
+friend. Devices of one account are friends of each other by themselves. Friends are let in without asking, and their files are saved without
 asking. Lists put friends together, with one switch for all of them to be asked again.
 Groups hold eight people at most, because everyone is connected to everyone.
 

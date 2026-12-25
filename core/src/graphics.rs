@@ -67,6 +67,7 @@ pub struct Card {
     smooth: bool,
     rung: Rung,
     press: Option<Press>,
+    small: Option<(Press, Rung)>,
 }
 
 fn device() -> Result<ID3D11Device> {
@@ -110,7 +111,7 @@ impl Card {
         let item: GraphicsCaptureItem = unsafe {
             match what {
                 What::Screen(id) => maker.CreateForMonitor(HMONITOR(id as usize as *mut _))?,
-                What::Window(id) => maker.CreateForWindow(HWND(id as usize as *mut _))?,
+                What::Window(id) | What::Game(id) => maker.CreateForWindow(HWND(id as usize as *mut _))?,
             }
         };
         let size = item.Size()?;
@@ -128,15 +129,16 @@ impl Card {
             closes.send(Sight::Closed).ok();
             Ok(())
         }))?;
-        let mut card = Self { device, handed, pool, session, _item: item, sights, size, smooth, rung, press: None };
-        card.press = Some(card.press_for(size)?);
+        let mut card =
+            Self { device, handed, pool, session, _item: item, sights, size, smooth, rung, press: None, small: None };
+        card.press = Some(card.press_for(size, rung)?);
         card.session.StartCapture()?;
         Ok(card)
     }
 
-    fn press_for(&self, from: SizeInt32) -> Result<Press> {
+    fn press_for(&self, from: SizeInt32, rung: Rung) -> Result<Press> {
         ensure!(from.Width >= 16 && from.Height >= 16, "The window is too small.");
-        Press::new(&self.device, (from.Width as u32, from.Height as u32), self.smooth, self.rung)
+        Press::new(&self.device, (from.Width as u32, from.Height as u32), self.smooth, rung)
     }
 }
 
@@ -162,7 +164,10 @@ impl Studio for Card {
             if size.Width >= 16 && size.Height >= 16 {
                 self.pool.Recreate(&self.handed, DirectXPixelFormat::B8G8R8A8UIntNormalized, FRAMES_AHEAD, size)?;
                 self.press = None;
-                self.press = Some(self.press_for(size)?);
+                self.press = Some(self.press_for(size, self.rung)?);
+                if let Some((_, rung)) = self.small.take() {
+                    self.small = Some((self.press_for(size, rung)?, rung));
+                }
                 self.size = size;
             }
             return Ok(false);
@@ -170,6 +175,9 @@ impl Studio for Card {
         let picture: ID3D11Texture2D =
             unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
         self.press.as_mut().context("nothing to draw on")?.draw(&picture)?;
+        if let Some((small, _)) = &mut self.small {
+            small.draw(&picture)?;
+        }
         Ok(true)
     }
 
@@ -177,12 +185,27 @@ impl Studio for Card {
         self.press.as_mut().context("nothing to draw on")?.print(whole)
     }
 
+    fn print_small(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
+        self.small.as_mut().context("nothing small to draw on")?.0.print(whole)
+    }
+
+    fn add_small(&mut self, rung: Option<Rung>) -> Result<()> {
+        self.small = None;
+        let Some(rung) = rung else { return Ok(()) };
+        let mut small = self.press_for(self.size, rung)?;
+        if let Some(press) = &self.press {
+            small.keep(press)?;
+        }
+        self.small = Some((small, rung));
+        Ok(())
+    }
+
     fn tune(&mut self, smooth: bool, rung: Rung) -> Result<()> {
         (self.smooth, self.rung) = (smooth, rung);
         let before = self.press.take();
-        let mut press = self.press_for(self.size)?;
+        let mut press = self.press_for(self.size, rung)?;
         if let Some(before) = before {
-            press.keep(before)?;
+            press.keep(&before)?;
         }
         self.press = Some(press);
         Ok(())
@@ -279,7 +302,7 @@ impl Press {
         })
     }
 
-    fn keep(&mut self, before: Self) -> Result<()> {
+    fn keep(&mut self, before: &Self) -> Result<()> {
         if before.is_drawn {
             self.draw(&before.from)?;
         }
@@ -637,5 +660,8 @@ mod tests {
         println!("{seen} seen, {shown} printed, {:?} each", spent / shown.max(1));
         card.tune(false, Rung { widest: 1280, bitrate: 2_000_000 }).unwrap();
         assert!(shown > 0 && card.print(true).unwrap().is_some());
+        card.add_small(Some(Rung { widest: 480, bitrate: 250_000 })).unwrap();
+        let (small, _) = card.print_small(true).unwrap().unwrap();
+        assert_eq!(decode(&mut Decoder::new().unwrap(), &small).unwrap().unwrap().width, 480);
     }
 }
