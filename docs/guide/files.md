@@ -33,6 +33,8 @@ There is no compression. Films, music and pictures are compressed already, and s
 
 The trick is to never let one part wait for another. One task reads four pieces ahead from the disk while another sends. On the other side one receives while another writes. If either end is slow, the pieces in between fill up, and the sender pauses by itself. That is called **backpressure**, and it is why sending 200 GB takes no more memory than sending 2 GB.
 
+![Your computer reads four pieces of one megabyte ahead from its disk and sends them over the line. On Chidi's computer up to four wait to be written to the disk. Whoever is full makes the one before it wait.](drawings/pieces.excalidraw.svg)
+
 On one laptop, from disk to disk, that made between 245 and 454 MB a second. A wired gigabit network carries 125. So on nearly every network, Tincan is not what you are waiting for.
 
 A public relay is another matter. It is shared by everybody and passes about 50 KB a second. That is fine for messages and for voice, but a film would take all night. The window says when you are on one.

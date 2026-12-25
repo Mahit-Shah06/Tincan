@@ -35,6 +35,8 @@ A voice is a buzz from your throat, shaped by your mouth. For speech, Opus sends
 
 ## When packets are lost
 
+![Packets 6, 7 and 8 each hold one slice and a rough copy of the one before. Packet 7 is lost. What you hear is slice 6, the rough copy of 7 out of packet 8, and slice 8.](drawings/copy.excalidraw.svg)
+
 Three things are tried, in this order.
 
 1. **Look into the next one.** Each packet also has a rough copy of the slice before it. If number 7 is missing and 8 is there, the copy in 8 fills the hole. This is called **forward error correction**.
@@ -48,6 +50,8 @@ You can try the first two on the [front page](/#voice).
 ## The store
 
 Packets leave evenly and arrive in bunches. If each was played at once, you would hear stuttering. So the listener lets a few gather before beginning. That is a **jitter buffer**.
+
+![Eight slices are sent evenly, arrive in bunches, wait in the store for a moment and are played evenly again.](drawings/store.excalidraw.svg)
 
 A large store is safe and slow, a small one quick and brittle. Tincan starts with 60 ms, adds 40 when it ran dry, and takes back 20 after ten calm seconds. When it has to shorten the store, it blends two slices into each other, so you hear no click.
 

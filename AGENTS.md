@@ -59,6 +59,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `site/build.ts`, `blocks.ts` | Makes the pages of the guide from `docs/guide/`, and stops at a link that leads nowhere |
 | `site/art.ts`, `stitch.ts`, `cord.ts` | The app's thread in a browser. The animals and letters are read from `app/src/stitch.rs` |
 | `docs/guide/` | How Tincan works, for everyone. Change it together with what it describes |
+| `docs/guide/drawings/` | The drawings of the guide. Each opens in Excalidraw, and is exported as SVG with its scene embedded |
 | `packaging/seal.sh` | Signs the list of a release's files. Its output goes into every release as `tincan.seal`, or nobody can update to it |
 | `packaging/`, `assets/` | What goes into the releases, the icon and the pictures of the README |
 | `tests/screenshots.sh` | Uses the app with real peers: files, a call that must be heard, screens that must arrive |

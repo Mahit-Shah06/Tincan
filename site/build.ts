@@ -39,8 +39,8 @@ async function chapter(name: string): Promise<Chapter> {
   const source = await read(name === "security" ? `${ROOT}/docs/security.md` : `${ROOT}/docs/guide/${name}.md`)
   const [first = "", ...rest] = source.split("\n")
   if (!first.startsWith("# ")) throw new Error(`${name}.md has no title`)
-  const body = Bun.markdown
-    .html(blocks(rest.join("\n")), { headings: { ids: true } })
+  const html = Bun.markdown.html(blocks(rest.join("\n")), { headings: { ids: true } })
+  const body = (await drawn(html))
     .replace(/href="([^"]+)"/g, (_, href: string) => `href="${follow(href, name)}"`)
     .replaceAll("<table>", '<div class="ledger" tabindex="0" role="region" aria-label="Table"><table>')
     .replaceAll("</table>", "</table></div>")
@@ -52,6 +52,20 @@ async function chapter(name: string): Promise<Chapter> {
   const about = words(body.match(/<p>([\s\S]*?)<\/p>/)?.[1] ?? "").replaceAll("\n", " ")
   const key = new Bun.CryptoHasher("sha256").update(`tincan ${name}`).digest("hex")
   return { name, title: first.slice(2).trim(), about, body, headings, key }
+}
+
+async function drawn(html: string) {
+  const drawings = new Map<string, string>()
+  for (const [, path] of html.matchAll(/<img src="(drawings\/[\w-]+\.excalidraw\.svg)"/g)) {
+    const svg = await read(`${ROOT}/docs/guide/${path}`)
+    drawings.set(path!, svg.replace(/<metadata>[\s\S]*?<\/metadata>|<style[\s\S]*?<\/style>/g, ""))
+  }
+  return html.replace(/<p><img src="(drawings\/[^"]+)" alt="([^"]*)"[^>]*><\/p>/g, (_, path: string, alt: string) => {
+    const svg = drawings.get(path)!
+    const wide = svg.match(/viewBox="0 0 ([\d.]+)/)![1]
+    const role = svg.includes("<a ") ? "group" : "img"
+    return `<div class="drawing" tabindex="0" role="region" aria-label="Drawing" style="--wide:${wide}px">${svg.replace("<svg", `<svg role="${role}" aria-label="${alt}"`)}</div>`
+  })
 }
 
 function follow(href: string, from: string) {
@@ -206,6 +220,8 @@ const copies: [string, string][] = [
   ...FONTS.concat("OFL-Gabarito.txt", "OFL-InstrumentSans.txt").map((name): [string, string] => [`app/assets/fonts/${name}`, `fonts/${name}`]),
   ...SCREENS.map((name): [string, string] => [`assets/readme/${name}.webp`, `${name}.webp`]),
   ...SYSTEMS.map((name): [string, string] => [`assets/readme/${name}.svg`, `${name}.svg`]),
+  ["site/Excalifont.woff2", "fonts/Excalifont.woff2"],
+  ["site/OFL-Excalifont.txt", "fonts/OFL-Excalifont.txt"],
   ["assets/icon.svg", "icon.svg"],
   ["assets/icon.png", "icon.png"],
   ["site/preview.png", "preview.png"],

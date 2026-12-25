@@ -10,13 +10,7 @@ Most apps do have a company in the middle. A picture for the person beside you g
 
 Tincan is the string. Your computer finds the other one, ties a line to it, and everything goes over that line. When a network allows no line, a relay passes on sealed packets that it cannot read.
 
-```thread
-Your Tincan, Their Tincan
-Your Tincan -> Their Tincan: Can you hear me?
-Their Tincan -> Your Tincan: Yes. Send the file.
-Your Tincan -> Their Tincan: The file, a megabyte at a time
-Their Tincan: Checked and saved
-```
+![In most apps, what you send to Chidi goes through somebody's building, which stores it and could look inside. In Tincan, a thread goes from your tin to Chidi's with nobody in between.](drawings/idea.excalidraw.svg)
 
 ## What that costs
 

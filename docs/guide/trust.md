@@ -58,6 +58,8 @@ Split: Six groups of five digits, and the same bytes make the pattern.
 
 With Mallory in between, you see a number made from your key and Mallory's. Chidi sees one from Mallory's and Chidi's. They do not match.
 
+![With nobody in between, you and Chidi see the same number. With Mallory in between there are two threads, and you and Chidi see different numbers.](drawings/mallory.excalidraw.svg)
+
 Why ten thousand times? Mallory could make keys until the numbers happen to look alike. Each try now costs ten thousand times as much, while you wait a few thousandths of a second once.
 
 Compare them in a call, where you know the voice, or side by side. Once is enough: Tincan remembers the key, and warns you if the name ever turns up with another.

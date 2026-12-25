@@ -19,6 +19,8 @@ A picture of 1920 by 1080 dots is 8 MB. Sixty of those are almost 500 MB a secon
 
 So the first is sent whole, and is called a **key frame**. Those after it only say what moved and what is new. If you type a letter, very little is sent. If nothing changes, Tincan stops sending after a moment.
 
+![The first frame is a whole picture and large. The two after it only hold what moved, and are small.](drawings/frames.excalidraw.svg)
+
 There is a catch: whoever comes in later has nothing to add the changes to. A new watcher therefore waits for a whole picture, and Tincan makes one at once.
 
 ## Reading the line
@@ -56,6 +58,8 @@ Going down is quick: up to two steps, half a second after trouble. Going up is s
 Suppose four people watch, and one is on a train. If everybody got what the train can take, one bad line would ruin it for all. Encoding for each of the four would be too much work.
 
 Tincan makes two. The good picture goes to all who can take it. A second, smaller one is made only if somebody needs it, and only for them.
+
+![Your screen is encoded once as a good picture for Ben, Chidi and Ada, and a second time, smaller, only for Zoe on a train.](drawings/two.excalidraw.svg)
 
 ## Two ways to do the work
 

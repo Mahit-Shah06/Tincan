@@ -49,6 +49,8 @@ The slow step is the point. You do it once. Someone who stole the database would
 
 ## What it is built from
 
+![Your computer reaches a Worker on Cloudflare, which checks your signature and opens your line to your own object. That object looks into the database, D1, and passes your knock to Chidi's object, which passes it to Chidi's computer.](drawings/desk.excalidraw.svg)
+
 | Piece | What it does |
 | --- | --- |
 | Worker | Code that runs in the Cloudflare building nearest to you. It checks the signature and lets you in |
