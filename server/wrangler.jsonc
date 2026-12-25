@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "tincan",
   "main": "src/index.ts",
+  "build": { "command": "bun ../site/build.ts" },
+  "assets": { "directory": "../site/dist", "not_found_handling": "404-page", "run_worker_first": ["/desk"] },
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title} - Tincan</title>
+    <meta name="description" content="{about}" />
+    <meta property="og:title" content="{title} - Tincan" />
+    <meta property="og:description" content="{about}" />
+    <!--head-->
+    <script type="module" src="/guide.js"></script>
+  </head>
+  <body>
+    <!--bar-->
+    <div class="book">
+      <nav class="side" aria-label="Chapters">
+        <details open>
+          <summary>{icon:list} Chapters</summary>
+          <div class="chapters">{side}</div>
+        </details>
+      </nav>
+      <main id="main" class="cloth">
+        <article class="page">
+          <h1 data-sew>{title}</h1>
+          <!--body-->
+          <p class="source"><a href="{code}/blob/main/{source}">This chapter on GitHub</a></p>
+        </article>
+        <nav class="on-page" aria-label="In this chapter">
+          <p>In this chapter</p>
+          <ul>{headings}</ul>
+        </nav>
+        <nav class="around" aria-label="Other chapters">{around}</nav>
+      </main>
+    </div>
+    <!--foot-->
+  </body>
+</html>

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tincan: files, chat, calls and screens, straight from you to them</title>
+    <meta name="description" content="Tincan sends files, messages, calls and your screen straight from your device to theirs, and nobody holds them in between. Free, for Windows, Linux, macOS and Android." />
+    <meta property="og:title" content="Tincan" />
+    <meta property="og:description" content="Files, chat, calls and screens. Straight from you to them." />
+    <!--head-->
+    <script type="module" src="/landing.js"></script>
+  </head>
+  <body>
+    <!--bar-->
+    <main id="main" class="cloth landing">
+      <svg class="trail" aria-hidden="true"><path class="trail-yarn" /><g class="trail-needle"><path d="M-7 0-5 2.2 0 3 7 2.4 46 0 7-2.4 0-3-5-2.2z" fill="#8C97AE" /><path d="M-7 0-5 2.2 0 3 7 2.4 46 0z" fill="#EEF2F8" /><path d="M-4 0-2 1.1 3 1.1 5 0 3-1.1-2-1.1z" fill="#2A3350" /></g></svg>
+
+      <section class="hero" id="hero">
+        <canvas class="cords" aria-hidden="true"></canvas>
+        <figure class="hero-you">
+          <canvas data-round id="hero-you" class="patch" role="img" aria-label="Your patch"></canvas>
+          <figcaption><b>You</b> sewn from a key your browser just made</figcaption>
+        </figure>
+        <h1 data-sew data-slowly>Tincan</h1>
+        <figure class="hero-them">
+          <canvas data-round id="hero-them" class="patch" data-key="{chidi}" role="img" aria-label="Chidi's patch, a fox"></canvas>
+          <figcaption><b>Chidi</b> a sample friend</figcaption>
+        </figure>
+        <div class="hero-words">
+          <p class="lead">Files, chat, calls and screens. Straight from you to them.</p>
+          <p>Two tins and a string: that was a telephone once. Tincan is the string. Nobody holds what you send in between.</p>
+          <p class="actions">
+            <a class="button red" href="#download">Download</a>
+            <a class="button" href="/guide/">How it works</a>
+          </p>
+        </div>
+      </section>
+
+      <section class="wrap" aria-labelledby="try">
+        <header class="intro">
+          <h2 id="try" data-sew>Pull the string</h2>
+          <p>Write to Chidi, send a file, then cut the string while it is on its way. Tincan does the same when your Wi-Fi drops: nothing is lost, and nothing starts over. Chidi is made up and answers by rote.</p>
+        </header>
+        <div class="demo" id="demo">
+          <canvas class="cords" aria-hidden="true"></canvas>
+          <div class="window" id="mine">
+            <p class="window-bar">Your Tincan</p>
+            <div class="window-body cloth">
+              <div class="window-head"><canvas class="patch" data-key="{chidi}" aria-hidden="true"></canvas><p><b>Chidi</b><span class="state" role="status">Connected</span></p></div>
+              <ol class="lines" aria-label="Your chat"></ol>
+            </div>
+            <form class="composer">
+              <label class="hidden" for="words">Message to Chidi</label>
+              <input id="words" name="words" maxlength="120" autocomplete="off" placeholder="Write something" />
+              <button type="submit" aria-label="Send">{icon:arrow-up}</button>
+            </form>
+          </div>
+          <div class="window" id="theirs">
+            <p class="window-bar">Chidi's Tincan</p>
+            <div class="window-body cloth">
+              <div class="window-head"><canvas class="patch" id="demo-you" aria-hidden="true"></canvas><p><b>You</b><span class="state">Connected</span></p></div>
+              <ol class="lines" aria-label="The same chat at Chidi's"></ol>
+            </div>
+          </div>
+        </div>
+        <p class="actions middle">
+          <button class="button" id="send-file">{icon:file} Send a file</button>
+          <button class="button" id="ring" aria-pressed="false">{icon:phone} <span>Call</span></button>
+          <button class="button red" id="cut" aria-pressed="false"><span>Cut the string</span></button>
+        </p>
+      </section>
+
+      <section class="band tin" aria-labelledby="between">
+        <div class="wrap">
+          <header class="intro">
+            <h2 id="between" data-sew>Nobody in between</h2>
+            <p>Most apps hand what you send to their own computers, which hand it on. Tincan looks for a way to the other device itself, and shows you which one it found.</p>
+          </header>
+          <fieldset class="choices" id="ways">
+            <legend class="hidden">Where the two of you are</legend>
+            <label><input type="radio" name="way" value="near" /> <span>On the same Wi-Fi</span></label>
+            <label><input type="radio" name="way" value="direct" checked /> <span>In two homes</span></label>
+            <label><input type="radio" name="way" value="relay" /> <span>Behind a strict network</span></label>
+          </fieldset>
+          <div class="route" id="route" data-way="direct">
+            <canvas class="cords" aria-hidden="true"></canvas>
+            <p class="stop relay" id="stop-relay"><i data-round>{icon:link}</i><b>Relay</b></p>
+            <p class="stop you"><canvas data-round class="patch" id="route-you" aria-hidden="true"></canvas><b>You</b></p>
+            <p class="stop router-you" id="router-you"><i data-round>{icon:log-out}</i><b>Your router</b></p>
+            <p class="stop router-them" id="router-them"><i data-round>{icon:log-out}</i><b>Chidi's router</b></p>
+            <p class="stop them"><canvas data-round class="patch" id="route-them" data-key="{chidi}" aria-hidden="true"></canvas><b>Chidi</b></p>
+            <p class="stop desk" id="stop-desk"><i data-round>{icon:users}</i><b>Username server</b></p>
+          </div>
+          <div class="route-words" id="route-words" aria-live="polite">
+            <p data-way="near" hidden><b>It never leaves the room.</b> Both devices call out on the local network, hear each other and connect. A file goes as fast as your Wi-Fi or cable does.</p>
+            <p data-way="direct"><b>The straight way.</b> A relay introduces the two devices, both knock on each other's router from the inside at the same moment, and the doors open. From then on the relay carries nothing.</p>
+            <p data-way="relay" hidden><b>The long way, still sealed.</b> Some networks open no door at all. Then a public relay passes the packets on. It cannot read them, but it is slow, about 50 KB a second, and Tincan tells you so.</p>
+          </div>
+          <p class="more"><a href="/guide/connecting">How two computers find each other</a></p>
+        </div>
+      </section>
+
+      <section class="wrap show files" aria-labelledby="send">
+        <div class="show-words">
+          <h2 id="send" data-sew>Send anything</h2>
+          <p>Drop a file or a whole folder on someone. There is no size limit and no upload first: the first piece arrives while the last one is still on your disk.</p>
+          <dl class="facts">
+            <div><dt>It finishes</dt><dd>After a lost connection, a pause or a restart it goes on where it stopped.</dd></div>
+            <div><dt>It waits</dt><dd>A file for a friend who is away stays on your computer and goes once you are both online.</dd></div>
+            <div><dt>It stays in its place</dt><dd>Names are cleaned, nothing is overwritten, and programs are never opened for you.</dd></div>
+          </dl>
+          <p class="more"><a href="/guide/files">How a file travels</a></p>
+        </div>
+        <img src="/files.webp" width="1198" height="800" loading="lazy" alt="A chat in Tincan with files on their way. The thread between the two people fills up as they arrive." />
+      </section>
+
+      <section class="show call" aria-labelledby="call">
+        <img src="/call.webp" width="1800" height="1165" loading="lazy" alt="A call in Tincan with a shared screen on a computer, and the same call on a phone." />
+        <div class="show-words">
+          <h2 id="call" data-sew>Call, and show them</h2>
+          <p>Talk with one person or a group, and show a window or the whole screen, up to 60 frames a second. <b>Sharp</b> keeps every letter clear, <b>Smooth</b> is for films and games.</p>
+          <p>When somebody's line gets weak, only that person gets a smaller picture. Everybody else keeps the good one, and the voice goes first for all.</p>
+          <p class="more"><a href="/guide/screens">How a screen keeps up with the line</a></p>
+        </div>
+      </section>
+
+      <section class="band dusk" aria-labelledby="second">
+        <div class="wrap">
+          <header class="intro">
+            <h2 id="second" data-sew>One second of voice</h2>
+            <p>Your voice leaves in 50 small packets a second, 20 thousandths of a second each. On a bad line some never arrive. So each packet also carries a rough copy of the one before, so one hole can be filled from the next.</p>
+          </header>
+          <canvas id="wave" role="img" aria-label="Fifty stitched columns, one for each packet of a second of speech"></canvas>
+          <div class="wave-tools">
+            <label for="loss">Lost on the way <output id="loss-share" for="loss">10 %</output></label>
+            <input type="range" id="loss" min="0" max="50" step="2" value="10" />
+            <ul class="legend">
+              <li class="arrived"><b id="count-arrived">45</b> arrived</li>
+              <li class="mended"><b id="count-mended">5</b> filled in from the next one</li>
+              <li class="guessed"><b id="count-guessed">0</b> guessed from the sound before</li>
+            </ul>
+          </div>
+          <p class="more"><a href="/guide/voice">From microphone to ear</a></p>
+        </div>
+      </section>
+
+      <section class="wrap" aria-labelledby="who">
+        <header class="intro">
+          <h2 id="who" data-sew>Is it really them?</h2>
+          <p>Both devices draw a pattern and 30 digits from their two keys. If nobody is in the middle, they are the same on both screens. These are made in your browser, with the same sum the app does.</p>
+        </header>
+        <div class="proof" id="proof">
+          <figure>
+            <figcaption>On your screen</figcaption>
+            <canvas class="sampler" role="img" aria-label="The pattern on your screen"></canvas>
+            <p class="digits"></p>
+          </figure>
+          <div class="proof-middle">
+            <p class="verdict" role="status">Comparing</p>
+            <button class="button red" id="mallory" aria-pressed="false">Put somebody in the middle</button>
+          </div>
+          <figure>
+            <figcaption>On Chidi's screen</figcaption>
+            <canvas class="sampler" role="img" aria-label="The pattern on Chidi's screen"></canvas>
+            <p class="digits"></p>
+          </figure>
+        </div>
+        <p class="more middle"><a href="/guide/trust">Why the two of you can trust the line</a></p>
+      </section>
+
+      <section class="wrap" aria-labelledby="knows">
+        <header class="intro">
+          <h2 id="knows" data-sew>Who knows what</h2>
+          <p>Finding each other takes some help. This is all the helpers get to see.</p>
+        </header>
+        <div class="ledger knows" tabindex="0" role="region" aria-labelledby="knows">
+          <table>
+            <thead>
+              <tr><th scope="col">What</th><th scope="col">Chidi, connected to you</th><th scope="col">Username server</th><th scope="col">Relay</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">What you write, say, show and send</th><td class="yes">Sees it</td><td class="no">Never</td><td class="no">Never</td></tr>
+              <tr><th scope="row">Your password</th><td class="no">Never</td><td class="no">Never, only a locked proof of it</td><td class="no">Never</td></tr>
+              <tr><th scope="row">Your username, name and photo</th><td class="yes">Sees them</td><td class="yes">Keeps them</td><td class="no">Never</td></tr>
+              <tr><th scope="row">Your IP address</th><td class="yes">Sees it</td><td class="yes">Sees it</td><td class="yes">Sees it</td></tr>
+              <tr><th scope="row">When and how much you send</th><td class="yes">Sees it</td><td class="no">Never</td><td class="some">Only when it carries it</td></tr>
+              <tr><th scope="row">Who your friends are</th><td class="no">Only the groups you share</td><td class="some">Has no list, but sees who looks for whom</td><td class="some">Sees which two devices look for each other</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="more"><a href="/guide/security">The whole list, and where the protection stops</a></p>
+      </section>
+
+      <section class="wrap inside" aria-labelledby="inside">
+        <header class="intro">
+          <h2 id="inside" data-sew>What is in the can</h2>
+          <p>Tincan is written in Rust, on top of work by many others. Each layer talks only to the ones that touch it. Open one to read how it works, in plain words first and in detail after.</p>
+          <p class="actions"><a class="button red" href="/guide/">Read the guide</a></p>
+        </header>
+        <div class="can">
+          <span class="lid" aria-hidden="true"></span>
+          <a href="/guide/window" class="layer cream"><b>The window</b><span>Shows what happened, and passes on what you press</span><small>gpui, image, jiff</small></a>
+          <a href="/guide/architecture" class="layer red"><b>The hub</b><span>One task that owns everything Tincan knows</span><small>tokio, serde, blake3</small></a>
+          <a href="/guide/voice" class="layer green"><b>Voice and screens</b><span>Recorded, cleaned, packed, sent, and all of it back again</span><small>opus, sonora, cpal, openh264</small></a>
+          <a href="/guide/messages" class="layer yellow"><b>Messages and files</b><span>Signed, kept on your disk, handed over when you meet</span><small>postcard, ed25519, sha2</small></a>
+          <a href="/guide/connecting" class="layer blue"><b>The line</b><span>Finds the other device, opens the way and seals it</span><small>iroh, QUIC, TLS 1.3</small></a>
+        </div>
+      </section>
+
+      <section class="wrap download" id="download" aria-labelledby="get">
+        <header class="intro">
+          <h2 id="get" data-sew>Get your end of it</h2>
+          <p>Free, without ads, and open to read. Give the other end to a friend.</p>
+        </header>
+        <ul class="downloads">
+          <li><a href="{release}/tincan-windows-x64.exe"><img src="/windows.svg" alt="Download for Windows 10 and 11" /></a><p>No company vouches for it, so Windows asks once. Press <b>More info</b>, then <b>Run anyway</b>.</p></li>
+          <li><a href="{release}/tincan-linux-x64.tar.gz"><img src="/linux.svg" alt="Download for Linux, Wayland and X11" /></a><p>Needs Vulkan, and PipeWire to share a screen.</p></li>
+          <li><a href="{release}/tincan-macos-arm64.zip"><img src="/macos.svg" alt="Download for macOS on Apple silicon" /></a><p>The first time, right-click it and choose <b>Open</b>.</p></li>
+          <li><a href="{release}/tincan-android-arm64.apk"><img src="/android.svg" alt="Download for Android 11 and newer" /></a><p>For phones with a 64-bit ARM chip, which is nearly all of them.</p></li>
+        </ul>
+      </section>
+    </main>
+    <!--foot-->
+  </body>
+</html>

@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "wrangler types && tsc --noEmit",
+    "check": "wrangler types && tsc --noEmit && tsc -p ../site",
     "dev": "wrangler d1 migrations apply tincan --local && wrangler dev",
-    "test": "bun test",
+    "test": "bun test . ../site",
     "deploy": "wrangler d1 migrations apply tincan --remote && wrangler deploy"
   },
   "devDependencies": {

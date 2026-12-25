@@ -111,7 +111,7 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
   long it takes and how strong the signal is. A relay carries about 50 KB a second: enough to write and talk, but a
   shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the whole picture.
 - Files in a group start over when Tincan is closed. Files between two people go on.
-- Tincan asks GitHub once a day whether there is a newer version, and tells you. Press **Update**, and it gets it, checks
+- Tincan asks GitHub every six hours whether there is a newer version, and tells you. Press **Update**, and it gets it, checks
   that it is ours and opens again. Android asks you before it installs, and macOS opens the page. Nothing is installed
   before you press.
 - Android shows screens and plays their sound, but does not share its own.
@@ -122,6 +122,10 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
 
 GitHub does: push a branch, and [`ci.yml`](.github/workflows/ci.yml) builds and tests all four.
 [`AGENTS.md`](AGENTS.md) says what is where.
+
+[How it works](docs/guide/README.md) explains the rest from the beginning: how two computers find each other, what goes over the
+line, why nobody can listen, and what each library does. It is also on
+[the website](https://tincan.spreadsheets600.workers.dev/guide/).
 
 ## Thanks
 

@@ -44,7 +44,7 @@ jobs:
           bun run check
           (bun run dev > server.log 2>&1 &)
           timeout 60 sh -c 'until curl -s -o /dev/null http://127.0.0.1:8787; do sleep 1; done'
-          bun test
+          bun run test
       - run: cargo test -p tincan-core -- --nocapture --test-threads 1 --include-ignored
         env: { TINCAN_SERVER: "http://127.0.0.1:8787" }
       - run: cargo build -p tincan-core --example peer
