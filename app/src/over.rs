@@ -316,10 +316,7 @@ impl Render for Over {
         let name = people.title(place);
         let status = people.typing(place).unwrap_or_else(|| match place {
             Place::Peer(id) => people.face(id).status().into(),
-            Place::Group(_) => {
-                let faces = people.others(place);
-                format!("{} of {} online", faces.iter().filter(|face| face.is_here()).count(), faces.len())
-            }
+            Place::Group(_) => people.who_is_online(place),
         });
         let hint = people.hint(place, root.can_write(place));
         let below = root.said.clone().unwrap_or("Escape goes back to the game".into());

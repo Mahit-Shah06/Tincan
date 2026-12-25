@@ -172,10 +172,9 @@ impl Root {
     fn group_line(&self, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let night = night();
         let faces = self.people.others(place);
-        let there = faces.iter().filter(|face| face.is_here()).count();
         let going_on = self.people.going_on(place);
         let color = if going_on.is_some() { night.good } else { night.soft };
-        let status = going_on.unwrap_or_else(|| format!("{there} of {} online", faces.len()));
+        let status = going_on.unwrap_or_else(|| self.people.who_is_online(place));
         let figure = div().flex().flex_none().justify_center().w(px(FIGURE)).child(cluster(&faces, FIGURE * 0.7));
         self.line_to(place, self.people.title(place), figure, status, color, cx)
     }
