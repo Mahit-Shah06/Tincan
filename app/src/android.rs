@@ -4,7 +4,10 @@ use futures::channel::mpsc::UnboundedReceiver;
 use gpui::Application;
 use gpui_mobile::{StatusBarContentStyle, SystemChromeStyle, android::jni as mobile, packages::path_provider};
 use jni::objects::JValue;
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tincan_core::{Event, Handle, Saved};
 
 const PHONE: &str = "io.github.spreadsheets600.tincan.Phone";
@@ -39,6 +42,7 @@ unsafe extern "C" {
 fn open() -> Result<(PathBuf, Handle, UnboundedReceiver<Event>)> {
     let home = path_provider::support_directory().map_err(|error| anyhow!(error)).context("no folder for data")?;
     let name = ask("start", "").filter(|name| !name.is_empty()).unwrap_or("Phone".into());
+    show(&[DOWNLOADS.into()]);
     let first = Saved { name, downloads: DOWNLOADS.into(), ..Saved::default() };
     let (handle, events) = Handle::start(home.clone(), first)?;
     Ok((home, handle, events))
@@ -58,8 +62,13 @@ pub fn notify(tag: &str, title: &str, body: &str) {
     ask("notify", &format!("{tag}\n{title}\n{body}"));
 }
 
-pub fn open_downloads() {
-    ask("downloads", "");
+pub fn show(paths: &[PathBuf]) {
+    let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+    ask("show", &paths.join("\n"));
+}
+
+pub fn open_file(path: &Path) {
+    ask("file", &path.to_string_lossy());
 }
 
 pub fn open_link(url: &str) {

@@ -99,6 +99,8 @@ sleep 8
 shoot 05-saved
 kept=$(adb shell "sha256sum '/sdcard/Download/Tincan/Village film.mkv'" | cut -d' ' -f1)
 [ "$kept" = "$(sha256sum "$work/Village film.mkv" | cut -d' ' -f1)" ] || fail "The file did not arrive whole"
+adb shell content query --uri content://media/external/video/media --projection _data | tee "$out/gallery.txt"
+grep -q "Download/Tincan/Village film.mkv" "$out/gallery.txt" || fail "The gallery does not show the film"
 press "Call"
 adb exec-out screencap -p >"$out/05-asks.png"
 press "While using the app"

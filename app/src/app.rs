@@ -280,6 +280,12 @@ impl Root {
                 self.alert(format!("file-{}", transfer.key.id), title.clone(), &about, window, cx);
                 self.pop(transfer.place, transfer.key.peer, title, &about, cx);
             }
+            #[cfg(target_os = "android")]
+            Event::Transfer(transfer) if !transfer.mine && transfer.voice().is_none() => {
+                if let Flow::Kept(paths) = &transfer.flow {
+                    crate::android::show(paths);
+                }
+            }
             Event::Call { place, people, .. } => {
                 self.muted &= self.people.on_call.is_some();
                 self.deaf &= self.people.on_call.is_some();
