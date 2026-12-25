@@ -1,4 +1,5 @@
 mod desk;
+mod disk;
 mod files;
 #[cfg(windows)]
 mod graphics;

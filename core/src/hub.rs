@@ -1,14 +1,16 @@
+mod moves;
 mod post;
 
 use crate::{
     desk::{self, Ask, Note, Whom, is_password, is_username},
-    files::{self, End, Intake, Item, Taken},
+    disk::Disk,
+    files::{self, End, Intake, Item, Mark, Taken},
     link::Link,
     node::{self, Heard, Net, Opened, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
     screen::{self, SCREEN, Share, Source, View, What},
-    talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Talks, now},
+    talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Stamp, Talks, now},
     voice::{self, Device, Kind, Listeners, Mixer, Sound},
     wire::{self, FILES, LONGEST_NAME, Message, Room},
 };
@@ -32,7 +34,7 @@ use std::{
 };
 use tokio::{
     sync::{mpsc, oneshot},
-    task::AbortHandle,
+    task::{AbortHandle, JoinHandle},
     time::{MissedTickBehavior, interval, timeout},
 };
 
@@ -46,8 +48,11 @@ const UNANSWERED: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(60);
 const MENDS_AFTER: Duration = Duration::from_secs(1);
 const BEAT: Duration = Duration::from_millis(40);
+const REDIAL: Duration = Duration::from_secs(2);
+const GIVES_UP: Duration = Duration::from_secs(45);
 const GLANCE: Duration = Duration::from_secs(5);
 const ASLEEP: Duration = Duration::from_secs(30);
+const KEPT_WITHIN: Duration = Duration::from_secs(5);
 const GOODBYE: &[u8] = b"bye";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -73,6 +78,7 @@ pub struct TransferKey {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Flow {
+    Queued,
     Offered,
     Going,
     Paused,
@@ -142,6 +148,9 @@ pub enum Command {
     React(Place, u64, Reaction, bool),
     Typing(Place),
     Clear(Place),
+    Quiet(Place, bool),
+    Back(Place, Option<u64>),
+    Seek(Place, String),
     Send(Place, Vec<PathBuf>),
     Take(TransferKey, bool),
     Stop(TransferKey),
@@ -172,7 +181,8 @@ pub enum Command {
 #[derive(Clone, Debug)]
 pub enum Event {
     Ready(EndpointId, Saved),
-    Past(Vec<Shown>),
+    Older { place: Place, shown: Vec<Shown>, more: bool },
+    Hits { place: Place, sought: String, shown: Vec<Shown> },
     Saved(Saved),
     Link(Link),
     Reach(Reach),
@@ -197,7 +207,7 @@ pub enum Event {
     Transfer(Transfer),
     Progress(TransferKey, u64),
     Invited { group: Group, by: EndpointId },
-    Call { place: Place, people: Vec<EndpointId>, mine: bool },
+    Call { place: Place, people: Vec<EndpointId>, mine: bool, lost: bool },
     Levels(Vec<(EndpointId, f32)>),
     Muted(EndpointId, bool),
     Devices { microphones: Vec<Device>, speakers: Vec<Device> },
@@ -264,6 +274,7 @@ struct Job {
     told: u64,
     items: Arc<Vec<Item>>,
     intake: Option<Intake>,
+    keeping: Option<JoinHandle<()>>,
     task: Option<AbortHandle>,
     run: u32,
     taking: u64,
@@ -278,6 +289,7 @@ impl Job {
             told: 0,
             items,
             intake: None,
+            keeping: None,
             task: None,
             run: 0,
             taking: random(),
@@ -287,6 +299,10 @@ impl Job {
 
     fn is_fetched(&self) -> bool {
         matches!(self.transfer.place, Place::Group(_)) && !self.transfer.mine
+    }
+
+    fn is_lively(&self) -> bool {
+        matches!(self.transfer.flow, Flow::Offered | Flow::Going | Flow::Waiting)
     }
 
     fn halt(&mut self, flow: Flow) {
@@ -369,7 +385,9 @@ struct Hub {
     test: Option<Sound>,
     mixer: Arc<Mixer>,
     listeners: Arc<Listeners>,
+    disk: Disk,
     talks: Talks,
+    told: HashMap<Place, Option<Stamp>>,
     due: HashMap<(u64, u64), HashSet<EndpointId>>,
     faces: HashMap<EndpointId, Profile>,
     renamed: bool,
@@ -378,7 +396,8 @@ struct Hub {
     fond: HashSet<EndpointId>,
     wanted: HashMap<EndpointId, Instant>,
     owed: HashSet<EndpointId>,
-    parcels: Vec<(EndpointId, Vec<Item>)>,
+    dropped: HashMap<EndpointId, Instant>,
+    hung: Option<(EndpointId, Instant)>,
     ringing: Option<EndpointId>,
 }
 
@@ -393,7 +412,9 @@ async fn run(
     let (news, mut arrives) = mpsc::channel(256);
     let welcome = Welcome::default();
     let net = Net::open(key.clone(), &saved, welcome.clone(), heard.clone()).await?;
-    let talks = Talks::read(&folder)?;
+    let failed = events.clone();
+    let disk = Disk::start(move |trouble| drop(failed.unbounded_send(Event::Problem(trouble))))?;
+    let talks = Talks::read(&folder, disk.clone())?;
     let known =
         |(id, _): &(EndpointId, Profile)| *id == key.public() || saved.knows(*id) || saved.names.contains_key(id);
     let faces = Profile::all(&folder).into_iter().filter(known).collect();
@@ -424,7 +445,9 @@ async fn run(
         test: None,
         mixer: Arc::default(),
         listeners: Arc::default(),
+        disk,
         talks,
+        told: HashMap::new(),
         due: HashMap::new(),
         faces,
         renamed: false,
@@ -433,13 +456,16 @@ async fn run(
         fond: HashSet::new(),
         wanted: HashMap::new(),
         owed: HashSet::new(),
-        parcels: Vec::new(),
+        dropped: HashMap::new(),
+        hung: None,
         ringing: None,
     };
     hub.keep_port();
     hub.keep();
     hub.tell(Event::Ready(hub.me(), hub.saved.clone()));
+    hub.restore();
     hub.tell_past();
+    hub.report();
     hub.owe_everyone();
     hub.visit_desk();
     let mut tick = interval(TICK);
@@ -448,6 +474,8 @@ async fn run(
     let mut beat = interval(BEAT);
     beat.set_missed_tick_behavior(MissedTickBehavior::Skip);
     again.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut redial = interval(REDIAL);
+    redial.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut glance = interval(GLANCE);
     glance.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut awake = SystemTime::now();
@@ -455,13 +483,13 @@ async fn run(
         tokio::select! {
             command = commands.recv() => match command {
                 Some(Command::Quit(done)) => {
-                    hub.net.close().await;
+                    hub.close().await;
                     done.send(()).ok();
                     return Ok(());
                 }
                 Some(command) => hub.obey(command).await?,
                 None => {
-                    hub.net.close().await;
+                    hub.close().await;
                     return Ok(());
                 }
             },
@@ -472,11 +500,12 @@ async fn run(
                 }
             }
             Some(news) = arrives.recv() => hub.learn(news),
-            _ = tick.tick(), if !hub.jobs.is_empty() => {
+            _ = tick.tick(), if hub.is_moving() => {
                 hub.report();
                 hub.mend();
             }
             _ = beat.tick(), if hub.call.is_some() || hub.test.is_some() => hub.tell_levels(),
+            _ = redial.tick(), if !hub.dropped.is_empty() => hub.redial(),
             _ = again.tick() => {
                 hub.rest();
                 hub.go_on();
@@ -511,9 +540,33 @@ impl Hub {
     fn keep(&self) {
         let known = self.saved.known().map(Friend::id).chain(self.let_in.iter().chain(&self.own).copied());
         *self.welcome.lock().unwrap() = known.collect();
-        if let Err(error) = self.saved.write(&self.folder) {
-            self.problem(format!("Your friends and settings could not be saved: {error:#}"));
+        self.saved.write(&self.folder, &self.disk);
+    }
+
+    async fn close(&mut self) {
+        if let Some(place) = self.call.as_ref().map(|call| call.place) {
+            self.end_call(place);
+            tokio::time::sleep(TICK).await;
         }
+        let mut keeping = Vec::new();
+        for (_, mut job) in self.jobs.drain() {
+            if let Some(intake) = job.intake.take().filter(|_| matches!(job.transfer.place, Place::Peer(_))) {
+                intake.stays.store(true, Ordering::Relaxed);
+            }
+            if let Some(task) = job.task {
+                task.abort();
+            }
+            keeping.extend(job.keeping);
+        }
+        for kept in keeping {
+            timeout(KEPT_WITHIN, kept).await.ok();
+        }
+        self.disk.settle();
+        self.net.close().await;
+    }
+
+    fn is_moving(&self) -> bool {
+        self.jobs.values().any(|job| job.transfer.flow == Flow::Going || job.cut.is_some())
     }
 
     fn keep_and_tell(&self) {
@@ -668,14 +721,6 @@ impl Hub {
     fn settled_in(&mut self, id: EndpointId) {
         self.wanted.insert(id, Instant::now());
         self.tell(Event::Person { id, name: self.name(id), standing: Standing::Open });
-        let parcels = std::mem::take(&mut self.parcels);
-        for (to, items) in parcels {
-            if to == id {
-                self.offer(Place::Peer(id), items, [0; 32]);
-            } else {
-                self.parcels.push((to, items));
-            }
-        }
         if self.ringing.take_if(|ringing| *ringing == id).is_some() {
             self.join_call(Place::Peer(id));
         }
@@ -684,10 +729,7 @@ impl Hub {
     fn part(&mut self, id: EndpointId) {
         self.wanted.remove(&id);
         self.fond.remove(&id);
-        if self.parcels.iter().any(|(to, _)| *to == id) {
-            self.problem(format!("{} could not be reached, so nothing was sent.", self.name(id)));
-        }
-        self.parcels.retain(|(to, _)| *to != id);
+        self.drop_queued(id);
         self.ringing.take_if(|ringing| *ringing == id);
         if let Some(calling) = self.calling.remove(&id) {
             calling.abort();
@@ -723,7 +765,7 @@ impl Hub {
             }
         }
         self.wanted.retain(|id, since| {
-            if self.peers.contains_key(id) || self.jobs.keys().any(|key| key.peer == *id) {
+            if self.peers.contains_key(id) || self.jobs.iter().any(|(key, job)| key.peer == *id && job.is_lively()) {
                 *since = Instant::now();
             }
             since.elapsed() < RINGS_FOR
@@ -732,7 +774,7 @@ impl Hub {
         let busy = |id: &EndpointId| {
             talking.contains(id)
                 || self.calls.values().any(|people| people.contains(id))
-                || self.jobs.keys().any(|key| key.peer == *id)
+                || self.jobs.iter().any(|(key, job)| key.peer == *id && job.is_lively())
         };
         let idle = |peer: &Peer| peer.quiet && peer.open && peer.last.get().elapsed() > IDLE;
         let idle: Vec<_> = self.peers.iter().filter(|(id, peer)| idle(peer) && !busy(id)).map(|(id, _)| *id).collect();
@@ -845,9 +887,7 @@ impl Hub {
     }
 
     fn show_face(&mut self, id: EndpointId, profile: Profile) {
-        if let Err(error) = profile.write(&self.folder, id) {
-            log::warn!("a profile is not kept: {error:#}");
-        }
+        profile.write(&self.folder, id, &self.disk);
         self.faces.insert(id, profile.clone());
         self.tell(Event::Profile(id, profile));
     }
@@ -1131,6 +1171,20 @@ impl Hub {
                 }
             }
             Command::Clear(place) => self.clear(place),
+            Command::Quiet(place, quiet) => {
+                if quiet {
+                    self.saved.quiet.insert(place);
+                } else {
+                    self.saved.quiet.remove(&place);
+                }
+                self.keep_and_tell();
+            }
+            Command::Back(place, to) => self.tell_page(place, to),
+            Command::Seek(place, sought) => {
+                let mut shown = self.talks.seek(place, self.me(), &sought);
+                self.refresh(&mut shown);
+                self.tell(Event::Hits { place, sought, shown });
+            }
             Command::Send(place, paths) => {
                 let news = self.news.clone();
                 tokio::task::spawn_blocking(move || {
@@ -1303,7 +1357,8 @@ impl Hub {
         let asking = self.peers.values().filter(|peer| !peer.open && !peer.mine).count();
         let met = self.peers.get(&id).is_some_and(|old| old.mine || old.open);
         let own = self.own.contains(&id) && !self.refused.contains(&id);
-        let expected = self.saved.knows(id) || self.let_in.contains(&id) || own || called || met;
+        let dropped = self.dropped.contains_key(&id);
+        let expected = self.saved.knows(id) || self.let_in.contains(&id) || own || called || met || dropped;
         let invited = self.invites.values().any(|group| group.has(id)) && !self.peers.contains_key(&id);
         if !mine && !expected && (quiet || self.refused.contains(&id) || asking >= MOST_ASKING || invited) {
             return conn.close(VarInt::from_u32(2), b"not now");
@@ -1313,6 +1368,7 @@ impl Hub {
             if old.mine != mine && old.conn.close_reason().is_none() && caller(old.mine) < caller(mine) {
                 return conn.close(VarInt::from_u32(3), b"already connected");
             }
+            self.hold_call(id);
             self.lose(id, None);
         }
 
@@ -1387,6 +1443,7 @@ impl Hub {
         for key in waiting.map(|(key, _)| *key).collect::<Vec<_>>() {
             self.resume(key);
         }
+        self.offer_queued(id);
         if let Some(place) =
             self.call.as_ref().map(|call| call.place).filter(|place| self.present(*place).contains(&id))
         {
@@ -1412,7 +1469,14 @@ impl Hub {
                     self.finish(key, Flow::Stopped(format!("{} is no longer connected.", peer.name)));
                 }
                 Flow::Going | Flow::Waiting => drop(self.halt(key, Flow::Waiting)),
-                Flow::Paused => {}
+                Flow::Paused | Flow::Queued => {}
+                Flow::Offered if job.transfer.mine && self.saved.knows(id) => {
+                    if let Some(job) = self.jobs.get_mut(&key) {
+                        job.transfer.flow = Flow::Queued;
+                        let transfer = job.transfer.clone();
+                        self.tell(Event::Transfer(transfer));
+                    }
+                }
                 _ => self.finish(key, Flow::Stopped(format!("{} is no longer connected.", peer.name))),
             }
         }
@@ -1472,8 +1536,16 @@ impl Hub {
                     log::info!("{id} left: {why}");
                     if on_purpose {
                         self.part(id);
+                    } else {
+                        self.hold_call(id);
                     }
                     self.lose(id, None);
+                    let unfinished = |(key, job): (&TransferKey, &Job)| {
+                        key.peer == id && matches!(job.transfer.flow, Flow::Queued | Flow::Waiting)
+                    };
+                    if !on_purpose && self.jobs.iter().any(unfinished) {
+                        self.owed.insert(id);
+                    }
                 }
             }
             News::Gathered(place, items) => match items {
@@ -1575,7 +1647,10 @@ impl Hub {
             Message::Offer { id: transfer, names, files, bytes } => {
                 let key = TransferKey { peer: id, id: transfer };
                 let waiting = self.jobs.keys().filter(|key| key.peer == id).count();
-                if waiting >= MOST_OFFERS || self.jobs.contains_key(&key) {
+                if self.jobs.contains_key(&key) {
+                    return;
+                }
+                if waiting >= MOST_OFFERS {
                     return self.say(id, Message::Answer { id: transfer, yes: false });
                 }
                 let names = names.iter().take(MOST_NAMES).map(|name| wire::plain(name, LONGEST_FILE_NAME)).collect();
@@ -1609,10 +1684,15 @@ impl Hub {
             }
             Message::Resume { id: transfer, from } => {
                 let key = TransferKey { peer: id, id: transfer };
-                let Some(job) = self.jobs.get(&key) else { return self.say(id, Message::Stop { id: transfer }) };
-                let halted = matches!(job.transfer.flow, Flow::Paused | Flow::Waiting);
+                let Some(job) = self.jobs.get(&key) else {
+                    let kept = |transfer: &Transfer| !transfer.mine && matches!(transfer.flow, Flow::Kept(_));
+                    let kept = self.talks.file(key).is_some_and(kept);
+                    let id = transfer;
+                    return self.say(key.peer, if kept { Message::Kept { id } } else { Message::Stop { id } });
+                };
+                let halted = !job.transfer.flow.is_over() && (job.transfer.mine || job.intake.is_some());
                 match from {
-                    Some(from) if job.transfer.mine && (halted || job.transfer.flow == Flow::Going) => {
+                    Some(from) if job.transfer.mine && halted => {
                         self.start_sending(key, from);
                     }
                     None if !job.transfer.mine && halted => self.resume(key),
@@ -1629,7 +1709,15 @@ impl Hub {
             Message::Invite { group } => self.invited(id, group),
             Message::Call { room, on } => {
                 let Some(place) = self.place(id, room) else { return };
-                if on { self.joined_call(place, id) } else { self.left_call(place, id) }
+                if on && self.hung.take_if(|(hung, _)| *hung == id).is_some_and(|(_, at)| at.elapsed() < GIVES_UP) {
+                    return self.say(id, Message::Call { room, on: false });
+                }
+                if on {
+                    self.joined_call(place, id);
+                } else {
+                    self.dropped.remove(&id);
+                    self.left_call(place, id);
+                }
             }
             Message::Seen => {
                 if let Some(share) = self.call.as_ref().and_then(|call| call.share.as_ref()) {
@@ -1758,6 +1846,12 @@ impl Hub {
         if self.call.take_if(|call| call.place == place).is_none() && !self.calls.contains_key(&place) {
             return;
         }
+        if let Place::Peer(id) = place
+            && self.dropped.contains_key(&id)
+        {
+            self.hung = Some((id, Instant::now()));
+        }
+        self.dropped.clear();
         self.tell_call(place, false);
         if matches!(place, Place::Peer(_)) {
             self.calls.remove(&place);
@@ -1765,7 +1859,26 @@ impl Hub {
         self.call_changed(place);
     }
 
+    fn hold_call(&mut self, id: EndpointId) {
+        let with = self.call.as_ref().and_then(|call| self.calls.get(&call.place));
+        if with.is_some_and(|with| with.contains(&id)) {
+            self.dropped.insert(id, Instant::now());
+        }
+    }
+
+    fn redial(&mut self) {
+        for (id, since) in self.dropped.clone() {
+            if since.elapsed() < GIVES_UP {
+                self.visit(id);
+            } else {
+                self.dropped.remove(&id);
+                self.left_call(Place::Peer(id), id);
+            }
+        }
+    }
+
     fn joined_call(&mut self, place: Place, id: EndpointId) {
+        self.dropped.remove(&id);
         if self.calls.entry(place).or_default().insert(id) {
             self.call_changed(place);
             if self.call.as_ref().is_some_and(|call| call.place == place && call.is_quiet()) {
@@ -1777,7 +1890,7 @@ impl Hub {
     fn left_call(&mut self, place: Place, id: EndpointId) {
         let was_there = self.calls.get_mut(&place).is_some_and(|people| people.remove(&id));
         let ours = self.call.as_ref().is_some_and(|call| call.place == place);
-        if place == Place::Peer(id) && ours {
+        if place == Place::Peer(id) && ours && !self.dropped.contains_key(&id) {
             self.call = None;
         } else if !was_there {
             return;
@@ -1807,7 +1920,8 @@ impl Hub {
             share.0.show_to(&with);
         }
         self.listeners.set(with.into_iter().map(|(_, conn, relayed)| (conn, relayed)).collect());
-        self.tell(Event::Call { place, people, mine: ours == Some(place) });
+        let lost = matches!(place, Place::Peer(id) if self.dropped.contains_key(&id));
+        self.tell(Event::Call { place, people, mine: ours == Some(place), lost });
     }
 
     fn is_smooth(&self, what: What) -> bool {
@@ -1887,28 +2001,13 @@ impl Hub {
         if items.is_empty() {
             return self.problem("There are no files in there.");
         }
-        let first = |item: &Item| wire::plain(item.name.split('/').next().unwrap_or_default(), LONGEST_FILE_NAME);
-        let mut names: Vec<_> = items.iter().map(first).collect();
-        names.dedup();
-        names.truncate(MOST_NAMES);
-        let (files, bytes) = (items.len() as u64, items.iter().map(|item| item.size).sum());
-        let peer = match place {
-            Place::Group(_) => return self.post_files(place, Bundle { names, files, bytes, digest }, items),
-            Place::Peer(peer) if self.peers.get(&peer).is_none_or(|peer| !peer.open || peer.quiet) => {
-                if self.is_here(peer) {
-                    self.parcels.push((peer, items));
-                    self.connect(peer);
-                } else {
-                    self.problem(format!("{} is not here to take this.", self.name(peer)));
-                }
-                return;
+        match place {
+            Place::Group(_) => {
+                let (files, bytes) = (items.len() as u64, items.iter().map(|item| item.size).sum());
+                self.post_files(place, Bundle { names: moves::names(&items), files, bytes, digest }, items);
             }
-            Place::Peer(peer) => peer,
-        };
-        let key = TransferKey { peer, id: random() };
-        self.say(peer, Message::Offer { id: key.id, names: names.clone(), files, bytes });
-        let transfer = Transfer { key, place, mine: true, names, files, bytes, at: now(), flow: Flow::Offered };
-        self.begin(transfer, Arc::new(items));
+            Place::Peer(peer) => self.send_to(peer, items),
+        }
     }
 
     fn begin(&mut self, transfer: Transfer, items: Arc<Vec<Item>>) {
@@ -1917,16 +2016,16 @@ impl Hub {
         self.jobs.insert(transfer.key, Job::new(transfer, items));
     }
 
-    fn receive(&self, key: TransferKey, job: &mut Job, digest: Option<[u8; 32]>) {
-        let (files, bytes) = (job.transfer.files, job.transfer.bytes);
-        let (intake, writing) = files::intake(self.saved.downloads.clone(), files, bytes, digest);
+    fn receive(&self, key: TransferKey, job: &mut Job, mark: Mark, digest: Option<[u8; 32]>) {
+        let note = digest.is_none().then(|| self.note(key));
+        let (intake, writing) = files::intake(self.saved.downloads.clone(), mark, digest, note);
         job.intake = Some(intake);
         job.transfer.flow = Flow::Going;
         let (taking, news) = (job.taking, self.news.clone());
-        tokio::spawn(async move {
+        job.keeping = Some(tokio::spawn(async move {
             let kept = writing.await.unwrap_or_else(|error| Err(error.into()));
             news.send(News::Received(key, taking, kept)).await.ok();
-        });
+        }));
     }
 
     fn take(&mut self, key: TransferKey, yes: bool) {
@@ -1937,9 +2036,11 @@ impl Hub {
         if !yes {
             self.finish(key, Flow::Declined);
         } else if let Some(mut job) = self.jobs.remove(&key) {
-            self.receive(key, &mut job, None);
+            let mark = Mark::new(job.transfer.files, job.transfer.bytes);
+            self.receive(key, &mut job, mark, None);
             self.tell(Event::Transfer(job.transfer.clone()));
             self.jobs.insert(key, job);
+            self.keep_move(key);
         }
         self.say(key.peer, Message::Answer { id: key.id, yes });
     }
@@ -1958,6 +2059,7 @@ impl Hub {
         job.task = Some(task.abort_handle());
         let transfer = job.transfer.clone();
         self.tell(Event::Transfer(transfer));
+        self.keep_move(key);
     }
 
     fn start_receiving(&mut self, key: TransferKey, mut stream: RecvStream) {
@@ -1988,6 +2090,7 @@ impl Hub {
         job.halt(flow.clone());
         let transfer = job.transfer.clone();
         self.tell(Event::Transfer(transfer));
+        self.keep_move(key);
         true
     }
 
@@ -2018,6 +2121,7 @@ impl Hub {
         }
         job.transfer.flow = flow;
         self.keep_transfer(&job.transfer);
+        self.forget_move(key);
         self.tell(Event::Transfer(job.transfer));
     }
 

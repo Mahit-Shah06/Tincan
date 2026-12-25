@@ -1,7 +1,7 @@
 use crate::{
+    disk::Disk,
     files::Item,
     hub::{Flow, Place, Transfer, TransferKey},
-    saved,
     wire::{LONGEST_TEXT, Room, plain},
 };
 use anyhow::{Context, Result};
@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -18,6 +17,9 @@ use std::{
 pub const MOST_NAMES: usize = 100;
 pub const LONGEST_FILE_NAME: usize = 200;
 const MOST_MARKS: usize = 5000;
+const PAGE: usize = 100;
+const MOST_FOUND: usize = 100;
+const LONGEST_QUOTE: usize = 200;
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
@@ -125,9 +127,12 @@ pub struct Said {
     pub at: u64,
     pub arrived: bool,
     pub answers: Option<u64>,
+    pub quoted: Option<(EndpointId, String)>,
     pub edited: bool,
     pub reactions: Vec<(Reaction, Vec<EndpointId>)>,
 }
+
+pub type Stamp = (u64, u64);
 
 #[derive(Clone, Debug)]
 pub enum Shown {
@@ -140,6 +145,21 @@ impl Shown {
         match self {
             Self::Said(said) => said.at,
             Self::Files(transfer) => transfer.at,
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Said(said) => said.mark,
+            Self::Files(transfer) => transfer.key.id,
+        }
+    }
+
+    fn has(&self, sought: &str) -> bool {
+        let has = |text: &str| text.to_lowercase().contains(sought);
+        match self {
+            Self::Said(said) => has(&said.text),
+            Self::Files(transfer) => transfer.names.iter().any(|name| has(name)),
         }
     }
 }
@@ -247,23 +267,54 @@ impl Talk {
         }
         reactions.retain(|_, people| !people.is_empty());
         let (at, arrived, text) = (kept.at, kept.arrived, text.clone());
-        Some(Said { place, mark, from, text, at, arrived, answers, edited, reactions: reactions.into_iter().collect() })
+        let quoted = answers.and_then(|mark| self.quoted(mark));
+        let reactions = reactions.into_iter().collect();
+        Some(Said { place, mark, from, text, at, arrived, answers, quoted, edited, reactions })
     }
 
-    fn write(&self) -> Result<Vec<u8>> {
+    fn quoted(&self, mark: u64) -> Option<(EndpointId, String)> {
+        let letter = &self.letters.get(&mark)?.letter;
+        let (Body::Text(first) | Body::Reply { text: first, .. }) = &letter.body else { return None };
+        let newer = self.letters_about(mark).filter(|edit| edit.from == letter.from);
+        let newer = newer.filter_map(|edit| if let Body::Edit { text, .. } = &edit.body { Some(text) } else { None });
+        Some((letter.from, newer.last().unwrap_or(first).chars().take(LONGEST_QUOTE).collect()))
+    }
+
+    fn stamps(&self) -> Vec<Stamp> {
+        let letters = self.letters.iter().filter(|(_, kept)| kept.letter.body.about().is_none());
+        let letters = letters.map(|(mark, kept)| (kept.at, *mark));
+        let mut stamps: Vec<_> = letters.chain(self.files.values().map(|file| (file.at, file.key.id))).collect();
+        stamps.sort_unstable();
+        stamps
+    }
+
+    fn shown(&self, place: Place, me: EndpointId, id: u64) -> Option<Shown> {
+        let kept = || self.letters.get(&id)?.transfer(place, id, me);
+        let file = || self.files.values().find(|file| file.key.id == id).cloned();
+        self.said(place, id).map(Shown::Said).or_else(|| kept().or_else(file).map(Shown::Files))
+    }
+
+    fn write(&self) -> Vec<u8> {
         let letters = self.letters.values().cloned().map(Line::Letter);
         let files = self.files.values().cloned().map(Line::File);
         let mut text = Vec::new();
         for line in letters.chain(files).chain(self.erased.iter().copied().map(Line::Erased)) {
-            serde_json::to_writer(&mut text, &line)?;
-            text.push(b'\n');
+            line.write(&mut text);
         }
-        Ok(text)
+        text
+    }
+}
+
+impl Line {
+    fn write(&self, text: &mut Vec<u8>) {
+        serde_json::to_writer(&mut *text, self).expect("a line of a conversation can be written down");
+        text.push(b'\n');
     }
 }
 
 pub struct Talks {
     folder: PathBuf,
+    disk: Disk,
     talks: HashMap<Place, Talk>,
 }
 
@@ -291,7 +342,7 @@ fn place(path: &Path) -> Option<Place> {
 }
 
 impl Talks {
-    pub fn read(home: &Path) -> Result<Self> {
+    pub fn read(home: &Path, disk: Disk) -> Result<Self> {
         let folder = home.join("talks");
         fs::create_dir_all(&folder).with_context(|| format!("{} could not be made", folder.display()))?;
         let mut talks = HashMap::new();
@@ -301,38 +352,38 @@ impl Talks {
             let mut talk = Talk::default();
             let is_tidy = talk.read(room(place), &fs::read(&path)?);
             if !is_tidy {
-                saved::replace(&path, &talk.write()?)?;
-            }
-            for transfer in talk.files.values_mut() {
-                if matches!(transfer.flow, Flow::Offered | Flow::Going | Flow::Paused | Flow::Waiting) {
-                    transfer.flow = Flow::Stopped("Tincan was closed before it was done.".into());
-                }
+                disk.replace(path, talk.write());
             }
             talks.insert(place, talk);
         }
-        Ok(Self { folder, talks })
+        Ok(Self { folder, disk, talks })
     }
 
-    fn append(&self, place: Place, line: &Line) -> Result<()> {
-        let mut text = serde_json::to_vec(line)?;
-        text.push(b'\n');
-        let mut options = fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        Ok(options.open(self.folder.join(file_name(place)))?.write_all(&text)?)
+    pub fn stop_all_but(&mut self, moving: impl Fn(TransferKey) -> Option<Flow>) {
+        for transfer in self.talks.values_mut().flat_map(|talk| talk.files.values_mut()) {
+            if !transfer.flow.is_over() {
+                let stopped = || Flow::Stopped("Tincan was closed before it was done.".into());
+                transfer.flow = moving(transfer.key).unwrap_or_else(stopped);
+            }
+        }
     }
 
-    pub fn keep(&mut self, place: Place, kept: Kept) -> Result<()> {
-        let written = self.append(place, &Line::Letter(kept.clone()));
-        self.talks.entry(place).or_default().insert(kept.letter.mark(room(place)), kept);
-        written
+    fn append(&self, place: Place, line: &Line) {
+        let mut text = Vec::new();
+        line.write(&mut text);
+        self.disk.append(self.folder.join(file_name(place)), text);
     }
 
-    pub fn erase(&mut self, place: Place, mark: u64) -> Result<()> {
+    pub fn keep(&mut self, place: Place, kept: Kept) {
+        let mark = kept.letter.mark(room(place));
+        self.append(place, &Line::Letter(kept.clone()));
+        self.talks.entry(place).or_default().insert(mark, kept);
+    }
+
+    pub fn erase(&mut self, place: Place, mark: u64) {
         let talk = self.talks.entry(place).or_default();
         talk.erase(mark);
-        saved::replace(&self.folder.join(file_name(place)), &talk.write()?)
+        self.disk.replace(self.folder.join(file_name(place)), talk.write());
     }
 
     pub fn is_erased(&self, place: Place, mark: u64, letter: &Letter) -> bool {
@@ -348,31 +399,47 @@ impl Talks {
         self.talks.get(&place)?.said(place, mark)
     }
 
-    pub fn past(&self, me: EndpointId) -> Vec<Shown> {
-        let shown = |place: Place, talk: &Talk, mark: u64, kept: &Kept| {
-            let said = talk.said(place, mark).map(Shown::Said);
-            said.or_else(|| kept.transfer(place, mark, me).map(Shown::Files))
-        };
-        let letters = self.talks.iter().flat_map(|(place, talk)| {
-            talk.letters.iter().filter_map(move |(mark, kept)| shown(*place, talk, *mark, kept))
-        });
-        let mut past: Vec<_> = letters.chain(self.files().cloned().map(Shown::Files)).collect();
-        past.sort_by_key(Shown::at);
-        past
+    pub fn places(&self) -> impl Iterator<Item = Place> {
+        self.talks.keys().copied()
     }
 
-    pub fn keep_file(&mut self, transfer: &Transfer) -> Result<()> {
-        let written = self.append(transfer.place, &Line::File(transfer.clone()));
-        self.talks.entry(transfer.place).or_default().files.insert(transfer.key, transfer.clone());
-        written
-    }
-
-    pub fn clear(&mut self, place: Place) -> Result<()> {
-        self.talks.remove(&place);
-        match fs::remove_file(self.folder.join(file_name(place))) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
+    pub fn page(
+        &self,
+        place: Place,
+        me: EndpointId,
+        before: Option<Stamp>,
+        to: Option<u64>,
+    ) -> (Vec<Shown>, Option<Stamp>) {
+        let Some(talk) = self.talks.get(&place) else { return (Vec::new(), None) };
+        let mut stamps = talk.stamps();
+        if let Some(before) = before {
+            stamps.truncate(stamps.partition_point(|stamp| *stamp < before));
         }
+        let sought = to.and_then(|id| stamps.iter().position(|stamp| stamp.1 == id));
+        let start = sought.unwrap_or(stamps.len()).min(stamps.len()).saturating_sub(PAGE);
+        let shown = stamps[start..].iter().filter_map(|(_, id)| talk.shown(place, me, *id)).collect();
+        (shown, (start > 0).then(|| stamps[start]))
+    }
+
+    pub fn seek(&self, place: Place, me: EndpointId, sought: &str) -> Vec<Shown> {
+        let Some(talk) = self.talks.get(&place) else { return Vec::new() };
+        let sought = sought.to_lowercase();
+        let shown = talk.stamps().into_iter().rev().filter_map(|(_, id)| talk.shown(place, me, id));
+        shown.filter(|shown| shown.has(&sought)).take(MOST_FOUND).collect()
+    }
+
+    pub fn keep_file(&mut self, transfer: &Transfer) {
+        self.append(transfer.place, &Line::File(transfer.clone()));
+        self.talks.entry(transfer.place).or_default().files.insert(transfer.key, transfer.clone());
+    }
+
+    pub fn clear(&mut self, place: Place) {
+        self.talks.remove(&place);
+        self.disk.remove(self.folder.join(file_name(place)));
+    }
+
+    pub fn file(&self, key: TransferKey) -> Option<&Transfer> {
+        self.talks.get(&Place::Peer(key.peer))?.files.get(&key)
     }
 
     pub fn get(&self, place: Place, mark: u64) -> Option<&Kept> {
@@ -381,10 +448,6 @@ impl Talks {
 
     pub fn all(&self) -> impl Iterator<Item = (Place, u64, &Kept)> {
         self.talks.iter().flat_map(|(place, talk)| talk.letters.iter().map(|(mark, kept)| (*place, *mark, kept)))
-    }
-
-    pub fn files(&self) -> impl Iterator<Item = &Transfer> {
-        self.talks.values().flat_map(|talk| talk.files.values())
     }
 
     pub fn waiting(&self, id: EndpointId) -> Vec<Letter> {
@@ -425,6 +488,7 @@ impl Talks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     const GROUP: Room = Room::Group(7);
 
@@ -452,15 +516,16 @@ mod tests {
     #[test]
     fn a_message_is_changed_and_taken_back_by_its_writer_only() {
         let home = tempfile::tempdir().unwrap();
+        let disk = Disk::start(|trouble| panic!("{trouble}")).unwrap();
         let (ann, ben) = (SecretKey::generate(), SecretKey::generate());
         let place = Place::Group(7);
-        let mut talks = Talks::read(home.path()).unwrap();
+        let mut talks = Talks::read(home.path(), disk.clone()).unwrap();
         let mut id = 1;
         let mut post = |talks: &mut Talks, key: &SecretKey, body: Body| {
             id += 1;
             let letter = Letter { at: id, ..Letter::new(key, GROUP, id, body) };
             let mark = letter.mark(GROUP);
-            talks.keep(place, Kept { letter, at: 5, arrived: true, items: None }).unwrap();
+            talks.keep(place, Kept { letter, at: 5, arrived: true, items: None });
             mark
         };
         let of = post(&mut talks, &ann, Body::Text("a tpyo".into()));
@@ -478,44 +543,83 @@ mod tests {
         assert!(!talks.is_erased(place, of, &original));
         post(&mut talks, &ann, Body::Erase { of });
         assert!(talks.is_erased(place, of, &original));
-        talks.erase(place, of).unwrap();
-        let mut talks = Talks::read(home.path()).unwrap();
-        assert!(talks.said(place, of).is_none() && talks.past(ann.public()).is_empty());
+        talks.erase(place, of);
+        disk.settle();
+        let mut talks = Talks::read(home.path(), disk.clone()).unwrap();
+        assert!(talks.said(place, of).is_none() && talks.page(place, ann.public(), None, None).0.is_empty());
         assert!(talks.have(7, 0).1.contains(&of));
         let kept = fs::read_to_string(home.path().join("talks").join(file_name(place))).unwrap();
         assert!(!kept.contains("typo") && !kept.contains("tpyo"));
         let late = Letter::new(&ben, GROUP, 99, Body::React { of, with: Reaction::Sad, on: true });
         assert!(talks.is_erased(place, late.mark(GROUP), &late));
-        talks.clear(place).unwrap();
+        talks.clear(place);
     }
 
     #[test]
     fn conversations_stay_and_are_caught_up() {
         let home = tempfile::tempdir().unwrap();
+        let disk = Disk::start(|trouble| panic!("{trouble}")).unwrap();
         let key = SecretKey::generate();
         let (friend, group) = (Place::Peer(key.public()), Place::Group(7));
-        let mut talks = Talks::read(home.path()).unwrap();
+        let mut talks = Talks::read(home.path(), disk.clone()).unwrap();
         let keep = |letter, arrived| Kept { letter, at: 5, arrived, items: None };
         let waits = text(&key, Room::Direct, 1);
-        talks.keep(friend, keep(waits.clone(), false)).unwrap();
+        talks.keep(friend, keep(waits.clone(), false));
         for id in 0..3 {
-            talks.keep(group, keep(text(&key, GROUP, id), true)).unwrap();
+            talks.keep(group, keep(text(&key, GROUP, id), true));
         }
+        disk.settle();
         let path = home.path().join("talks").join(file_name(group));
         fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{\"Letter\":").unwrap();
 
-        let mut talks = Talks::read(home.path()).unwrap();
+        let mut talks = Talks::read(home.path(), disk.clone()).unwrap();
         assert_eq!(talks.waiting(key.public()), vec![waits.clone()]);
-        talks.keep(friend, keep(waits, true)).unwrap();
+        talks.keep(friend, keep(waits, true));
         let (since, marks) = talks.have(7, 0);
         assert_eq!((since, marks.len()), (0, 3));
         assert_eq!(talks.missing(7, 0, &marks[..2].iter().copied().collect()).len(), 1);
         assert_eq!(talks.missing(7, now() + 1000, &HashSet::new()).len(), 0);
+        disk.settle();
 
-        let mut talks = Talks::read(home.path()).unwrap();
+        let mut talks = Talks::read(home.path(), disk.clone()).unwrap();
         assert!(talks.waiting(key.public()).is_empty());
+        disk.settle();
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 3);
-        talks.clear(group).unwrap();
+        talks.clear(group);
+        disk.settle();
         assert!(!path.exists() && talks.have(7, 0).1.is_empty());
+    }
+
+    #[test]
+    fn older_messages_come_in_pages_and_are_found() {
+        let home = tempfile::tempdir().unwrap();
+        let disk = Disk::start(|trouble| panic!("{trouble}")).unwrap();
+        let key = SecretKey::generate();
+        let (me, place) = (key.public(), Place::Peer(key.public()));
+        let mut talks = Talks::read(home.path(), disk).unwrap();
+        let mut marks = Vec::new();
+        for id in 0..250 {
+            let letter = Letter::new(&key, Room::Direct, id, Body::Text(format!("Letter {id}")));
+            marks.push(letter.mark(Room::Direct));
+            talks.keep(place, Kept { letter, at: id, arrived: true, items: None });
+        }
+        let (newest, before) = talks.page(place, me, None, None);
+        assert_eq!((newest.len(), newest[0].at(), before), (100, 150, Some((150, marks[150]))));
+        let (older, before) = talks.page(place, me, before, None);
+        assert_eq!((older.len(), older[0].at()), (100, 50));
+        let (oldest, before) = talks.page(place, me, before, None);
+        assert_eq!((oldest.len(), before), (50, None));
+        let (far, before) = talks.page(place, me, Some((150, marks[150])), Some(marks[120]));
+        assert_eq!((far.len(), far[0].at(), before.is_some()), (130, 20, true));
+
+        let found = talks.seek(place, me, "lETTer 24");
+        assert_eq!(
+            found.iter().map(Shown::at).collect::<Vec<_>>(),
+            [249, 248, 247, 246, 245, 244, 243, 242, 241, 240, 24]
+        );
+        let answer = Letter::new(&key, Room::Direct, 999, Body::Reply { to: marks[3], text: "yes".into() });
+        let mark = answer.mark(Room::Direct);
+        talks.keep(place, Kept { letter: answer, at: 999, arrived: true, items: None });
+        assert_eq!(talks.said(place, mark).unwrap().quoted, Some((me, "Letter 3".into())));
     }
 }
