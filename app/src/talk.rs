@@ -110,6 +110,7 @@ impl Root {
                     .child(self.head(place, faces, window, cx))
                     .children(self.hunting(cx))
                     .children(self.call_strip(place, window, cx))
+                    .children(self.closed_screens(place, cx))
                     .children(self.own_screen(place, window, cx))
                     .child(self.beside_screens(place, talk, window, cx))
                     .when(paned, |el| el.child(round_off(colors.tin)).child(seam(12., colors.ink.opacity(0.3)))),

@@ -1,3 +1,4 @@
+use crate::node::Road;
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
@@ -12,6 +13,7 @@ use openh264::{
     formats::{RgbaSliceU8, YUVBuffer, YUVSource},
 };
 use std::{
+    collections::VecDeque,
     fmt,
     sync::{
         Arc, Mutex,
@@ -27,49 +29,69 @@ pub const SCREEN: u8 = 2;
 
 pub(crate) const SMALL: usize = 480;
 const LARGEST: usize = 8 * 1024 * 1024;
-const MOST_WAITING: usize = 12;
+const MOST_WAITING: usize = 60;
+#[cfg(any(windows, target_os = "macos"))]
+const FASTEST: u32 = 60;
 const SLICE: u32 = 200_000;
 const MOST_THREADS: usize = 4;
 pub(crate) const QUIET: Duration = Duration::from_millis(250);
 const SETTLING: usize = 8;
 const UNSEEN: Duration = Duration::from_millis(200);
 const GLIMPSE: Duration = Duration::from_secs(1);
+const LEFT_ALONE: Duration = Duration::from_secs(3);
 const MIRRORED: Duration = Duration::from_millis(100);
 #[cfg(windows)]
 const PROOF: usize = 8;
-const SLOWER_AFTER: Duration = Duration::from_secs(2);
-const FASTER_AFTER: Duration = Duration::from_secs(12);
+const CLOGGED: Duration = Duration::from_millis(250);
+const HICCUP: Duration = Duration::from_millis(500);
+const FORGIVEN: Duration = Duration::from_secs(1);
+const SLACK: Duration = Duration::from_millis(30);
+const MEASURED: Duration = Duration::from_millis(100);
+const NARROW: u32 = 1_000_000;
+const CROWDED_FOR: Duration = Duration::from_secs(10);
+const WEAK_FOR: Duration = Duration::from_secs(60);
+const SLOWER_AFTER: Duration = Duration::from_millis(500);
+const SETTLES_IN: Duration = Duration::from_secs(1);
+const FASTER_AFTER: Duration = Duration::from_secs(4);
 const FASTER_AT_LAST: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Rung {
     pub widest: usize,
     pub bitrate: u32,
+    pub pace: u32,
 }
 
-const fn rung(widest: usize, bitrate: u32) -> Rung {
-    Rung { widest, bitrate }
+const fn rung(widest: usize, bitrate: u32, pace: u32) -> Rung {
+    Rung { widest, bitrate, pace }
 }
 
-const SHARP: [Rung; 7] = [
-    rung(2560, 20_000_000),
-    rung(2560, 12_000_000),
-    rung(1920, 8_000_000),
-    rung(1600, 4_000_000),
-    rung(1280, 2_000_000),
-    rung(1280, 1_000_000),
-    rung(960, 250_000),
+const SHARP: [Rung; 9] = [
+    rung(2560, 20_000_000, 30),
+    rung(2560, 12_000_000, 30),
+    rung(1920, 8_000_000, 30),
+    rung(1600, 4_000_000, 30),
+    rung(1280, 2_000_000, 30),
+    rung(1280, 1_000_000, 30),
+    rung(960, 500_000, 20),
+    rung(960, 250_000, 15),
+    rung(640, 150_000, 15),
 ];
-const SMOOTH: [Rung; 7] = [
-    rung(1920, 20_000_000),
-    rung(1920, 12_000_000),
-    rung(1280, 7_000_000),
-    rung(1280, 4_000_000),
-    rung(960, 2_000_000),
-    rung(640, 1_000_000),
-    rung(480, 250_000),
+const SMOOTH: [Rung; 9] = [
+    rung(1920, 20_000_000, 60),
+    rung(1920, 12_000_000, 60),
+    rung(1280, 7_000_000, 60),
+    rung(1280, 4_000_000, 60),
+    rung(960, 2_000_000, 60),
+    rung(640, 1_000_000, 30),
+    rung(640, 500_000, 30),
+    rung(480, 250_000, 20),
+    rung(400, 150_000, 15),
 ];
-const THROUGH_A_RELAY: usize = SHARP.len() - 1;
+const LAST: usize = SHARP.len() - 1;
+const THROUGH_A_RELAY: usize = LAST - 1;
+const BEGINS_AT: usize = 4;
+const MOST_STEPS: usize = 2;
 
 pub struct Picture {
     pub width: u32,
@@ -140,7 +162,13 @@ fn miniature(resizer: &mut Resizer, pixels: Vec<u8>, width: usize, height: usize
 }
 
 #[derive(Clone, Default)]
-pub struct View(Arc<Mutex<Option<Waiting>>>);
+pub struct View(Arc<Mutex<Shown>>);
+
+#[derive(Default)]
+struct Shown {
+    waiting: Option<Waiting>,
+    closed: bool,
+}
 
 struct Waiting {
     picture: Picture,
@@ -150,19 +178,36 @@ struct Waiting {
 
 impl View {
     pub fn take(&self) -> Option<Picture> {
-        self.0.lock().unwrap().take().map(|waiting| waiting.picture)
+        self.0.lock().unwrap().waiting.take().map(|waiting| waiting.picture)
+    }
+
+    pub fn close(&self, closed: bool) {
+        *self.0.lock().unwrap() = Shown { waiting: None, closed };
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.lock().unwrap().closed
+    }
+
+    pub(crate) fn wants_picture(&self) -> bool {
+        let shown = self.0.lock().unwrap();
+        !shown.closed && shown.waiting.as_ref().is_none_or(|waiting| waiting.since.elapsed() < LEFT_ALONE)
     }
 
     fn put(&self, picture: Picture) -> bool {
-        let (mut waiting, now) = (self.0.lock().unwrap(), Instant::now());
-        let since = waiting.as_ref().map(|waiting| waiting.since);
-        *waiting = Some(Waiting { picture, since: since.unwrap_or(now), put: now });
+        let (mut shown, now) = (self.0.lock().unwrap(), Instant::now());
+        if shown.closed {
+            return false;
+        }
+        let since = shown.waiting.as_ref().map(|waiting| waiting.since);
+        shown.waiting = Some(Waiting { picture, since: since.unwrap_or(now), put: now });
         since.is_none()
     }
 
     fn is_watched(&self) -> bool {
-        let waiting = self.0.lock().unwrap();
-        waiting.as_ref().is_none_or(|waiting| waiting.since.elapsed() < UNSEEN || waiting.put.elapsed() > GLIMPSE)
+        let shown = self.0.lock().unwrap();
+        let is_seen = |waiting: &Waiting| waiting.since.elapsed() < UNSEEN || waiting.put.elapsed() > GLIMPSE;
+        !shown.closed && shown.waiting.as_ref().is_none_or(is_seen)
     }
 }
 
@@ -175,48 +220,192 @@ impl fmt::Debug for View {
 struct Viewer {
     id: EndpointId,
     frames: mpsc::UnboundedSender<Bytes>,
-    waiting: usize,
+    road: Arc<Road>,
+    waiting: VecDeque<(Instant, usize)>,
+    seen: Instant,
+    carried: usize,
+    busy: Duration,
+    carries: Option<u32>,
+    stuck: Option<(Instant, Instant)>,
+    crowded: Option<Instant>,
+    weak: Option<Instant>,
     behind: bool,
     small: bool,
-    relayed: Arc<AtomicBool>,
 }
 
 impl Viewer {
-    fn wants_small(&self, split: bool) -> bool {
-        split && self.relayed.load(Relaxed)
+    fn new(id: EndpointId, frames: mpsc::UnboundedSender<Bytes>, road: Arc<Road>, now: Instant) -> Self {
+        Self {
+            id,
+            frames,
+            road,
+            waiting: VecDeque::new(),
+            seen: now,
+            carried: 0,
+            busy: Duration::ZERO,
+            carries: None,
+            stuck: None,
+            crowded: None,
+            weak: None,
+            behind: true,
+            small: false,
+        }
     }
+
+    fn looks(&self) -> bool {
+        self.road.looks.load(Relaxed)
+    }
+
+    fn is_apart(&self) -> bool {
+        self.weak.is_some() || self.road.relayed.load(Relaxed)
+    }
+
+    fn is_new_to(&self, small: bool) -> bool {
+        self.behind || self.small != small
+    }
+
+    fn delay(&self) -> Duration {
+        Duration::from_millis(self.road.delay.load(Relaxed).into()) + SLACK
+    }
+
+    fn is_clogged(&self, now: Instant) -> bool {
+        let is_late = |(sent, _): &(Instant, usize)| now.saturating_duration_since(*sent) > self.delay() + CLOGGED;
+        self.waiting.len() >= MOST_WAITING || self.waiting.front().is_some_and(is_late)
+    }
+
+    fn is_strained(&self, now: Instant) -> bool {
+        let lasts = |(first, _)| now.saturating_duration_since(first) >= HICCUP;
+        self.is_clogged(now) && self.stuck.is_some_and(lasts)
+    }
+
+    fn on_the_way(&self, now: Instant) -> Option<(usize, Duration)> {
+        let (sent, bytes) = *self.waiting.front()?;
+        Some((bytes, now.saturating_duration_since(self.seen.max(sent + self.delay()))))
+    }
+
+    fn see(&mut self, now: Instant) {
+        let Some((bytes, spent)) = self.on_the_way(now) else { return };
+        let queued = self.waiting.pop_front().is_some_and(|(sent, _)| sent + self.delay() <= self.seen);
+        self.seen = now;
+        if queued || spent >= SLACK {
+            self.carried += bytes;
+            self.busy += spent;
+        }
+        if self.busy >= MEASURED {
+            self.carries = Some(speed(self.carried, self.busy));
+            (self.carried, self.busy) = (0, Duration::ZERO);
+        }
+    }
+
+    fn carries(&self, now: Instant) -> u32 {
+        let known = self.carries.unwrap_or(u32::MAX);
+        match self.on_the_way(now) {
+            Some((bytes, spent)) if spent >= MEASURED => known.min(speed(bytes, spent)),
+            _ => known,
+        }
+    }
+
+    fn affords(&self, now: Instant) -> u32 {
+        self.carries(now) / 10 * 7
+    }
+
+    fn judge(&mut self, now: Instant, caught_up: bool) {
+        self.behind |= !self.looks();
+        self.stuck.take_if(|(_, last)| now.saturating_duration_since(*last) > FORGIVEN);
+        if self.is_clogged(now) {
+            self.stuck.get_or_insert((now, now)).1 = now;
+        }
+        let strained = self.is_strained(now);
+        if strained && self.carries(now) < NARROW {
+            self.crowded = Some(now);
+        }
+        self.crowded.take_if(|since| now.saturating_duration_since(*since) > CROWDED_FOR);
+        self.road.crowded.store(self.crowded.is_some(), Relaxed);
+        self.weak.take_if(|since| caught_up || now.saturating_duration_since(*since) > WEAK_FOR);
+        if strained && self.weak.is_some() {
+            self.weak = Some(now);
+        }
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.road.crowded.store(false, Relaxed);
+    }
+}
+
+fn speed(bytes: usize, spent: Duration) -> u32 {
+    (bytes as f64 * 8. / spent.as_secs_f64()) as u32
+}
+
+#[derive(Clone, Copy)]
+struct Strain {
+    affords: u32,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct Crowd {
+    looks: bool,
+    ready: bool,
+    whole: bool,
+    relayed: bool,
+    strain: Option<Strain>,
 }
 
 #[derive(Default)]
 struct Viewers(Mutex<Vec<Viewer>>);
 
 impl Viewers {
-    fn any(&self, relayed: bool) -> bool {
-        self.0.lock().unwrap().iter().any(|viewer| viewer.relayed.load(Relaxed) == relayed)
+    fn divide(&self, now: Instant, bitrate: u32, caught_up: bool) -> bool {
+        let mut viewers = self.0.lock().unwrap();
+        viewers.iter_mut().for_each(|viewer| viewer.judge(now, caught_up));
+        if viewers.iter().any(|viewer| viewer.looks() && !viewer.is_apart() && !viewer.is_clogged(now)) {
+            for viewer in viewers.iter_mut().filter(|viewer| viewer.looks() && !viewer.is_apart()) {
+                if viewer.is_strained(now) && viewer.affords(now) < bitrate {
+                    viewer.weak = Some(now);
+                }
+            }
+        }
+        let some = |apart| viewers.iter().any(|viewer| viewer.looks() && viewer.is_apart() == apart);
+        let split = some(true) && some(false);
+        if !split {
+            viewers.iter_mut().for_each(|viewer| viewer.weak = None);
+        }
+        split
     }
 
-    fn need_whole(&self, small: bool, split: bool) -> bool {
-        self.0.lock().unwrap().iter().any(|viewer| {
-            let is_new = viewer.behind || viewer.small != small;
-            viewer.wants_small(split) == small && is_new && viewer.waiting <= MOST_WAITING / 2
-        })
+    fn crowd(&self, now: Instant, small: bool, split: bool) -> Crowd {
+        let mut crowd = Crowd::default();
+        let viewers = self.0.lock().unwrap();
+        for viewer in viewers.iter().filter(|viewer| viewer.looks() && (split && viewer.is_apart()) == small) {
+            let (clogged, is_new) = (viewer.is_clogged(now), viewer.is_new_to(small));
+            let starts = is_new && viewer.waiting.is_empty();
+            crowd.looks = true;
+            crowd.ready |= starts || !is_new && !clogged;
+            crowd.whole |= starts;
+            crowd.relayed |= viewer.road.relayed.load(Relaxed);
+            if let Some((since, _)) = viewer.waiting.front().filter(|_| viewer.is_strained(now)) {
+                let affords = viewer.affords(now);
+                if crowd.strain.is_none_or(|strain| affords < strain.affords) {
+                    crowd.strain = Some(Strain { affords, since: *since });
+                }
+            }
+        }
+        crowd
     }
 
-    fn show(&self, frame: &Bytes, whole: bool, small: bool, split: bool) -> bool {
-        let mut fell_behind = false;
-        for viewer in self.0.lock().unwrap().iter_mut().filter(|viewer| viewer.wants_small(split) == small) {
-            viewer.behind |= viewer.small != small;
+    fn show(&self, now: Instant, frame: &Bytes, whole: bool, small: bool, split: bool) {
+        let mut viewers = self.0.lock().unwrap();
+        for viewer in viewers.iter_mut().filter(|viewer| viewer.looks() && (split && viewer.is_apart()) == small) {
+            viewer.behind |= viewer.small != small || viewer.is_clogged(now);
             viewer.small = small;
-            if viewer.waiting >= MOST_WAITING {
-                fell_behind |= !viewer.behind;
-                viewer.behind = true;
-            } else if whole || !viewer.behind {
+            if (whole || !viewer.behind) && !viewer.is_clogged(now) {
                 viewer.behind = false;
-                viewer.waiting += 1;
+                viewer.waiting.push_back((now, frame.len()));
                 viewer.frames.send(frame.clone()).ok();
             }
         }
-        fell_behind
     }
 }
 
@@ -259,28 +448,23 @@ impl Share {
         self.mirrored.store(on, Relaxed);
     }
 
-    pub fn show_to(&self, people: &[(EndpointId, Connection, Arc<AtomicBool>)]) {
+    pub fn show_to(&self, people: &[(EndpointId, Connection, Arc<Road>)]) {
         let mut viewers = self.viewers.0.lock().unwrap();
         viewers.retain(|viewer| people.iter().any(|(id, ..)| *id == viewer.id));
-        for (id, conn, relayed) in people {
+        for (id, conn, road) in people {
             if viewers.iter().all(|viewer| viewer.id != *id) {
                 let (frames, outgoing) = mpsc::unbounded_channel();
                 tokio::spawn(send(conn.clone(), outgoing));
-                viewers.push(Viewer {
-                    id: *id,
-                    frames,
-                    waiting: 0,
-                    behind: true,
-                    small: false,
-                    relayed: relayed.clone(),
-                });
+                road.looks.store(true, Relaxed);
+                road.hears.store(true, Relaxed);
+                viewers.push(Viewer::new(*id, frames, road.clone(), Instant::now()));
             }
         }
     }
 
     pub fn seen_by(&self, id: EndpointId) {
         if let Some(viewer) = self.viewers.0.lock().unwrap().iter_mut().find(|viewer| viewer.id == id) {
-            viewer.waiting = viewer.waiting.saturating_sub(1);
+            viewer.see(Instant::now());
         }
     }
 }
@@ -312,55 +496,78 @@ struct Film {
     smooth: bool,
     at: usize,
     changed: Instant,
+    strained: Instant,
     patience: Duration,
     climbed: bool,
     slow: u32,
+    fresh: bool,
 }
 
 impl Film {
-    fn new(smooth: bool) -> Self {
-        Self { smooth, at: 1, changed: Instant::now(), patience: FASTER_AFTER, climbed: false, slow: 0 }
+    fn new(smooth: bool, now: Instant) -> Self {
+        Self {
+            smooth,
+            at: BEGINS_AT,
+            changed: now,
+            strained: now,
+            patience: FASTER_AFTER,
+            climbed: false,
+            slow: 0,
+            fresh: true,
+        }
     }
 
     fn rung(&self) -> Rung {
         ladder(self.smooth)[self.at]
     }
 
-    fn took(&mut self, spent: Duration) {
-        let late = spent > Duration::from_secs(1) / rate(self.smooth);
-        self.slow = if late { self.slow + 1 } else { self.slow.saturating_sub(1) };
+    fn pause(&self) -> Duration {
+        Duration::from_secs(1) / self.rung().pace
     }
 
-    fn adapt(&mut self, fell_behind: bool, relayed: bool) -> bool {
-        if relayed {
-            let changes = self.at != THROUGH_A_RELAY;
-            (self.at, self.changed, self.climbed, self.slow) = (THROUGH_A_RELAY, Instant::now(), false, 0);
-            return changes;
+    fn took(&mut self, spent: Duration) {
+        self.slow = if spent > self.pause() { self.slow + 1 } else { self.slow.saturating_sub(1) };
+    }
+
+    fn lowered(&self, now: Instant, strain: Option<Strain>, late: bool) -> usize {
+        if now.saturating_duration_since(self.changed) <= SLOWER_AFTER {
+            return self.at;
         }
-        let since = self.changed.elapsed();
-        let struggles = fell_behind || self.slow > rate(self.smooth);
-        let climbs = !struggles && since > self.patience && self.at > 0;
-        if struggles && since > SLOWER_AFTER && self.at + 1 < SHARP.len() {
-            if self.climbed {
-                self.patience = (self.patience * 2).min(FASTER_AT_LAST);
-            }
-            self.at += 1;
-        } else if climbs {
-            self.at -= 1;
-        } else {
+        let lasts = late || strain.is_some_and(|strain| strain.since >= self.changed + SETTLES_IN);
+        let fits = strain.map_or(0, |strain| {
+            let fits = ladder(self.smooth).iter().position(|rung| rung.bitrate <= strain.affords);
+            fits.unwrap_or(LAST)
+        });
+        fits.clamp(self.at + usize::from(lasts), self.at + MOST_STEPS).min(LAST)
+    }
+
+    fn adapt(&mut self, now: Instant, strain: Option<Strain>, relayed: bool) -> bool {
+        let late = self.slow > self.rung().pace;
+        if strain.is_some() {
+            self.strained = now;
+        }
+        let calm = now.saturating_duration_since(self.changed.max(self.strained));
+        let at = match late || strain.is_some() {
+            true => self.lowered(now, strain, late),
+            false if calm > self.patience => self.at.saturating_sub(1),
+            false => self.at,
+        };
+        let at = at.max(if relayed { THROUGH_A_RELAY } else { 0 });
+        if at == self.at {
             return false;
         }
-        (self.changed, self.climbed, self.slow) = (Instant::now(), climbs, 0);
+        let climbs = at < self.at;
+        if self.climbed {
+            let patience = if climbs { self.patience / 2 } else { self.patience * 2 };
+            self.patience = patience.clamp(FASTER_AFTER, FASTER_AT_LAST);
+        }
+        (self.at, self.changed, self.climbed, self.slow, self.fresh) = (at, now, climbs, 0, true);
         true
     }
 }
 
 fn ladder(smooth: bool) -> &'static [Rung] {
     if smooth { &SMOOTH } else { &SHARP }
-}
-
-pub(crate) fn rate(smooth: bool) -> u32 {
-    if smooth { 60 } else { 30 }
 }
 
 fn encoder(smooth: bool, rung: Rung) -> Result<Encoder> {
@@ -370,7 +577,7 @@ fn encoder(smooth: bool, rung: Rung) -> Result<Encoder> {
         .usage_type(usage)
         .rate_control_mode(RateControlMode::Bitrate)
         .bitrate(BitRate::from_bps(rung.bitrate))
-        .max_frame_rate(FrameRate::from_hz(rate(smooth) as f32))
+        .max_frame_rate(FrameRate::from_hz(rung.pace as f32))
         .intra_frame_period(IntraFramePeriod::auto())
         .num_threads(threads as u16)
         .max_slice_len(SLICE)
@@ -380,7 +587,7 @@ fn encoder(smooth: bool, rung: Rung) -> Result<Encoder> {
 
 #[cfg(any(windows, target_os = "macos"))]
 fn recorder(monitor: &Monitor) -> Result<(VideoRecorder, FrameReceiver)> {
-    let options = xcap::VideoRecorderOptions::default().fps(rate(true)).channel_capacity(1);
+    let options = xcap::VideoRecorderOptions::default().fps(FASTEST).channel_capacity(1);
     Ok(monitor.video_recorder_with_options(options)?)
 }
 
@@ -503,6 +710,14 @@ impl Plain {
         Ok(Self { feed, smooth, sheet, small: None, resizer: Resizer::new(), seen: None, drawn: None })
     }
 
+    fn draw(&mut self) -> Result<()> {
+        let Some((pixels, width, height)) = self.seen.take() else { return Ok(()) };
+        let (pixels, size) = fit(&mut self.resizer, pixels, width, height, self.sheet.widest)?;
+        self.sheet.draw(&pixels, size);
+        self.drawn = Some((pixels, size));
+        self.draw_small()
+    }
+
     fn draw_small(&mut self) -> Result<()> {
         let (Some(small), Some((pixels, (width, height)))) = (&mut self.small, &self.drawn) else { return Ok(()) };
         let (pixels, size) = fit(&mut self.resizer, pixels.clone(), *width, *height, small.widest)?;
@@ -520,16 +735,12 @@ impl Studio for Plain {
     }
 
     fn print(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
-        if let Some((pixels, width, height)) = self.seen.take() {
-            let (pixels, size) = fit(&mut self.resizer, pixels, width, height, self.sheet.widest)?;
-            self.sheet.draw(&pixels, size);
-            self.drawn = Some((pixels, size));
-            self.draw_small()?;
-        }
+        self.draw()?;
         self.sheet.print(whole)
     }
 
     fn print_small(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
+        self.draw()?;
         self.small.as_mut().context("nothing small to draw on")?.print(whole)
     }
 
@@ -567,7 +778,7 @@ fn print(encoder: &mut Encoder, picture: &YUVBuffer, whole: bool) -> Result<Byte
 
 fn studio(what: What, smooth: bool, rung: Rung) -> Result<Box<dyn Studio>> {
     #[cfg(windows)]
-    match crate::graphics::Card::open(what, smooth, rung) {
+    match crate::graphics::Card::open(what, rung) {
         Ok(card) => return Ok(Box::new(card)),
         Err(error) => log::warn!("the graphics card does not record: {error:#}"),
     }
@@ -577,40 +788,114 @@ fn studio(what: What, smooth: bool, rung: Rung) -> Result<Box<dyn Studio>> {
 struct Recording<'a> {
     what: What,
     film: Film,
+    small: Film,
+    small_due: Instant,
     studio: Box<dyn Studio>,
     viewers: &'a Viewers,
     mirror: &'a Mirror,
     mirrored: Instant,
     stale: bool,
-    fresh: bool,
-    fell_behind: bool,
     still: usize,
     split: bool,
     can_split: bool,
 }
 
-impl Recording<'_> {
-    fn divide(&mut self) {
-        let split = self.can_split && self.viewers.any(true) && self.viewers.any(false);
-        if split == self.split {
-            return;
-        }
-        let rung = split.then(|| ladder(self.film.smooth)[THROUGH_A_RELAY]);
-        self.split = split;
-        if let Err(error) = self.studio.add_small(rung) {
-            log::warn!("everyone gets the same picture: {error:#}");
-            (self.split, self.can_split) = (false, false);
+impl<'a> Recording<'a> {
+    fn new(
+        what: What,
+        smooth: bool,
+        studio: Box<dyn Studio>,
+        viewers: &'a Viewers,
+        mirror: &'a Mirror,
+        now: Instant,
+    ) -> Self {
+        Self {
+            what,
+            film: Film::new(smooth, now),
+            small: Film::new(smooth, now),
+            small_due: now,
+            studio,
+            viewers,
+            mirror,
+            mirrored: now,
+            stale: false,
+            still: 0,
+            split: false,
+            can_split: true,
         }
     }
 
     fn next(&mut self) -> Result<()> {
-        self.divide();
         let is_new = self.studio.look()?;
         self.stale |= is_new;
-        if self.viewers.any(true) || self.viewers.any(false) {
-            self.print(is_new)?;
-        }
+        self.show(is_new, Instant::now())?;
         self.reflect();
+        Ok(())
+    }
+
+    fn show(&mut self, is_new: bool, now: Instant) -> Result<()> {
+        if is_new {
+            self.still = 0;
+        }
+        let bitrate = if self.film.at == LAST { 0 } else { self.film.rung().bitrate };
+        let caught_up = self.split && self.small.at <= self.film.at;
+        let split = self.viewers.divide(now, bitrate, caught_up) && self.can_split;
+        let [all, few] = [false, true].map(|small| self.viewers.crowd(now, small, split));
+        let is_due = self.still < SETTLING || all.whole || few.whole;
+        if !(all.looks || few.looks) || !is_due && split == self.split {
+            return Ok(());
+        }
+        if self.film.adapt(now, all.strain, all.relayed) {
+            let Rung { widest, bitrate, pace } = self.film.rung();
+            let affords = all.strain.map(|strain| strain.affords);
+            log::info!(
+                "the screen goes at {widest} wide, {bitrate} bit/s, {pace} a second; the line affords {affords:?}"
+            );
+            self.studio.tune(self.film.smooth, self.film.rung())?;
+        }
+        if !self.fit_small(now, split, &few) {
+            return Ok(());
+        }
+        self.still += 1;
+        self.print(now, &all, &few)
+    }
+
+    fn fit_small(&mut self, now: Instant, split: bool, few: &Crowd) -> bool {
+        let divided = std::mem::replace(&mut self.split, split) != split;
+        if divided && split {
+            (self.small.at, self.small.fresh) = ((self.film.at + 1).min(LAST), true);
+        }
+        let changed = split && self.small.adapt(now, few.strain, few.relayed);
+        if !divided && !changed {
+            return true;
+        }
+        let added = self.studio.add_small(split.then(|| self.small.rung()));
+        if let Err(error) = &added {
+            log::warn!("everyone gets the same picture: {error:#}");
+            (self.split, self.can_split) = (false, false);
+        }
+        added.is_ok()
+    }
+
+    fn print(&mut self, now: Instant, all: &Crowd, few: &Crowd) -> Result<()> {
+        if all.ready {
+            let began = Instant::now();
+            if let Some((printed, whole)) = self.studio.print(all.whole || self.film.fresh)? {
+                self.film.fresh &= !whole;
+                self.film.took(began.elapsed());
+                self.viewers.show(now, &printed, whole, false, self.split);
+            }
+        }
+        if few.ready && (few.whole || now >= self.small_due) {
+            self.small_due = now + self.small.pause() * 3 / 4;
+            if let Some((printed, whole)) = self.studio.print_small(few.whole || self.small.fresh)? {
+                self.small.fresh &= !whole;
+                self.viewers.show(now, &printed, whole, true, self.split);
+            }
+        }
+        if [all, few].iter().any(|crowd| crowd.looks && !crowd.ready) {
+            self.still = 0;
+        }
         Ok(())
     }
 
@@ -631,40 +916,14 @@ impl Recording<'_> {
         }
     }
 
-    fn print(&mut self, is_new: bool) -> Result<()> {
-        let split = self.split;
-        if is_new {
-            self.still = 0;
-        } else if self.viewers.need_whole(false, split) || self.viewers.need_whole(true, split) || self.still < SETTLING
-        {
-            self.still += 1;
-        } else {
-            return Ok(());
-        }
-        if self.film.adapt(std::mem::take(&mut self.fell_behind), !split && self.viewers.any(true)) {
-            self.studio.tune(self.film.smooth, self.film.rung())?;
-            self.fresh = true;
-        }
-        let began = Instant::now();
-        if let Some((printed, whole)) = self.studio.print(self.viewers.need_whole(false, split) || self.fresh)? {
-            self.fresh &= !whole;
-            self.film.took(began.elapsed());
-            self.fell_behind = self.viewers.show(&printed, whole, false, split);
-        }
-        if split && let Some((printed, whole)) = self.studio.print_small(self.viewers.need_whole(true, split))? {
-            self.viewers.show(&printed, whole, true, split);
-        }
-        Ok(())
-    }
-
     fn use_studio(&mut self, studio: Box<dyn Studio>) {
         self.studio = studio;
-        (self.fresh, self.split, self.can_split) = (true, false, true);
+        (self.film.fresh, self.split, self.can_split) = (true, false, true);
     }
 
     fn change(&mut self, what: What, smooth: bool) -> Result<()> {
         if smooth != self.film.smooth {
-            self.film = Film::new(smooth);
+            (self.film, self.small) = (Film::new(smooth, Instant::now()), Film::new(smooth, Instant::now()));
         }
         self.what = what;
         self.use_studio(studio(what, smooth, self.film.rung())?);
@@ -680,26 +939,13 @@ fn record(
     mirror: &Mirror,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let film = Film::new(smooth);
-    let studio = studio(what, smooth, film.rung())?;
-    let mut recording = Recording {
-        what,
-        film,
-        studio,
-        viewers,
-        mirror,
-        mirrored: Instant::now(),
-        stale: false,
-        fresh: true,
-        fell_behind: false,
-        still: 0,
-        split: false,
-        can_split: true,
-    };
+    let now = Instant::now();
+    let studio = studio(what, smooth, Film::new(smooth, now).rung())?;
+    let mut recording = Recording::new(what, smooth, studio, viewers, mirror, now);
     let mut due = Instant::now();
     while !stop.load(Relaxed) {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        due = Instant::now() + Duration::from_secs(1) / rate(recording.film.smooth);
+        due = Instant::now() + recording.film.pause();
         let change = wanted.lock().unwrap().take();
         if let Some((what, smooth)) = change {
             recording.change(what, smooth)?;
@@ -846,7 +1092,7 @@ mod tests {
         assert_eq!(size, (1280, 720));
         let picture = YUVBuffer::from_rgba8_source(RgbaSliceU8::new(&pixels, size));
         for smooth in [false, true] {
-            let mut press = encoder(smooth, Film::new(smooth).rung()).unwrap();
+            let mut press = encoder(smooth, ladder(smooth)[BEGINS_AT]).unwrap();
             let mut decoder = Decoder::new().unwrap();
             let mut shown = None;
             for n in 0..10 {
@@ -875,7 +1121,7 @@ mod tests {
     #[test]
     fn a_moving_picture_is_quick_enough() {
         for (smooth, width, height) in [(false, 2560, 1440), (true, 1920, 1080)] {
-            let mut press = encoder(smooth, Film::new(smooth).rung()).unwrap();
+            let mut press = encoder(smooth, ladder(smooth)[BEGINS_AT]).unwrap();
             let mut decoder = Decoder::new().unwrap();
             let wide = stripes(width * 2, height);
             let (mut encoding, mut decoding, mut size) = (Duration::ZERO, Duration::ZERO, 0);
@@ -900,7 +1146,7 @@ mod tests {
         let (width, height) = (2560, 1440);
         let mut seed = 1_u32;
         for smooth in [false, true] {
-            let mut press = encoder(smooth, Film::new(smooth).rung()).unwrap();
+            let mut press = encoder(smooth, ladder(smooth)[BEGINS_AT]).unwrap();
             let mut decoder = Decoder::new().unwrap();
             for n in 0..4 {
                 let grain = || {
@@ -929,84 +1175,245 @@ mod tests {
     }
 
     #[test]
-    fn a_film_steps_down_and_is_patient_after() {
-        let mut film = Film::new(false);
-        assert!(!film.adapt(true, false));
-        let later = |film: &mut Film, passed| film.changed = Instant::now().checked_sub(passed).unwrap();
-        later(&mut film, FASTER_AFTER * 2);
-        assert!(film.adapt(false, false) && film.at == 0);
-        later(&mut film, SLOWER_AFTER * 2);
-        assert!(film.adapt(true, false) && film.at == 1 && film.patience == FASTER_AFTER * 2);
-        (0..40).for_each(|_| film.took(Duration::from_millis(50)));
-        later(&mut film, SLOWER_AFTER * 2);
-        assert!(film.adapt(false, false) && film.at == 2 && film.slow == 0);
-        assert!(film.adapt(false, true) && film.at == THROUGH_A_RELAY);
-        later(&mut film, FASTER_AT_LAST * 2);
-        assert!(!film.adapt(false, true));
-        later(&mut film, FASTER_AT_LAST * 2);
-        assert!(film.adapt(false, false) && film.at == THROUGH_A_RELAY - 1);
+    fn a_closed_or_forgotten_screen_asks_for_no_pictures() {
+        let (view, picture) = (View::default(), || Picture { width: 1, height: 1, bgra: vec![0; 4] });
+        assert!(view.wants_picture() && view.put(picture()) && view.wants_picture());
+        let long_ago = Instant::now().checked_sub(LEFT_ALONE).unwrap();
+        view.0.lock().unwrap().waiting.as_mut().unwrap().since = long_ago;
+        assert!(!view.wants_picture() && !view.is_closed());
+        assert!(view.take().is_some() && view.wants_picture());
+        view.close(true);
+        assert!(view.is_closed() && !view.wants_picture() && !view.is_watched());
+        assert!(!view.put(picture()) && view.take().is_none());
+        view.close(false);
+        assert!(view.wants_picture() && view.put(picture()));
     }
 
     #[test]
-    fn a_slow_viewer_skips_ahead() {
-        let (frames, mut sent) = mpsc::unbounded_channel();
-        let viewer = Viewer {
-            id: iroh::SecretKey::generate().public(),
-            frames,
-            waiting: 0,
-            behind: true,
-            small: false,
-            relayed: Arc::default(),
-        };
-        let share = Share {
-            viewers: Arc::new(Viewers(Mutex::new(vec![viewer]))),
-            wanted: Arc::default(),
-            mirrored: Arc::default(),
-            stop: Arc::default(),
-        };
-        let id = share.viewers.0.lock().unwrap()[0].id;
-        let mut show = |whole| {
-            let fell_behind = share.viewers.show(&Bytes::from_static(b"picture"), whole, false, false);
-            (std::iter::from_fn(|| sent.try_recv().ok()).count(), fell_behind)
-        };
-        assert!(share.viewers.need_whole(false, false));
-        assert_eq!(show(false), (0, false));
-        assert_eq!(show(true), (1, false));
-        for _ in 1..MOST_WAITING {
-            assert_eq!(show(false), (1, false));
+    fn a_film_falls_to_what_fits_and_is_patient_after() {
+        let mut now = Instant::now();
+        let mut film = Film::new(false, now);
+        let strain = |affords, since| Some(Strain { affords, since });
+        assert!(!film.adapt(now, strain(600_000, now), false));
+        now += SLOWER_AFTER * 2;
+        assert!(!film.adapt(now, strain(3_000_000, film.changed), false));
+        assert!(film.adapt(now, strain(600_000, film.changed), false) && film.at == 6 && film.fresh);
+        now += FASTER_AFTER * 2;
+        assert!(film.adapt(now, None, false) && film.at == 5);
+        now += SETTLES_IN * 2;
+        assert!(film.adapt(now, strain(3_000_000, now), false) && film.at == 6);
+        assert_eq!(film.patience, FASTER_AFTER * 2);
+        now += FASTER_AFTER;
+        assert!(!film.adapt(now, None, false));
+        (0..40).for_each(|_| film.took(Duration::from_millis(80)));
+        assert!(film.adapt(now, None, false) && film.at == 7 && film.slow == 0);
+        film.at = 0;
+        assert!(film.adapt(now, None, true) && film.at == THROUGH_A_RELAY);
+        now += FASTER_AT_LAST * 2;
+        assert!(!film.adapt(now, None, true));
+        assert!(film.adapt(now, None, false) && film.at == THROUGH_A_RELAY - 1);
+    }
+
+    #[derive(Default)]
+    struct Made {
+        all: Option<Rung>,
+        few: Option<Rung>,
+        whole: usize,
+    }
+
+    struct Pretend(Arc<Mutex<Made>>);
+
+    impl Pretend {
+        fn frame(&self, rung: Option<Rung>, whole: bool) -> Result<Option<(Bytes, bool)>> {
+            let rung = rung.context("there is nothing to print")?;
+            self.0.lock().unwrap().whole += usize::from(whole);
+            let bytes = (rung.bitrate / rung.pace / 8) as usize * if whole { 4 } else { 1 };
+            Ok(Some((vec![0; bytes].into(), whole)))
         }
-        assert_eq!(show(false), (0, true));
-        assert_eq!(show(false), (0, false));
-        assert!(!share.viewers.need_whole(false, false));
-        (0..MOST_WAITING).for_each(|_| share.seen_by(id));
-        assert!(share.viewers.need_whole(false, false));
-        assert_eq!(show(false), (0, false));
-        assert_eq!(show(true), (1, false));
+    }
+
+    impl Studio for Pretend {
+        fn look(&mut self) -> Result<bool> {
+            Ok(true)
+        }
+
+        fn print(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
+            let rung = self.0.lock().unwrap().all;
+            self.frame(rung, whole)
+        }
+
+        fn print_small(&mut self, whole: bool) -> Result<Option<(Bytes, bool)>> {
+            let rung = self.0.lock().unwrap().few;
+            self.frame(rung, whole)
+        }
+
+        fn add_small(&mut self, rung: Option<Rung>) -> Result<()> {
+            self.0.lock().unwrap().few = rung;
+            Ok(())
+        }
+
+        fn tune(&mut self, _: bool, rung: Rung) -> Result<()> {
+            self.0.lock().unwrap().all = Some(rung);
+            Ok(())
+        }
+
+        fn glimpse(&mut self) -> Result<Option<Picture>> {
+            Ok(None)
+        }
+
+        fn can_fail(&self) -> bool {
+            false
+        }
+    }
+
+    struct Line {
+        carries: u32,
+        frames: mpsc::UnboundedReceiver<Bytes>,
+        road: Arc<Road>,
+        free: Instant,
+        arrives: VecDeque<Instant>,
+        got: usize,
+        longest: Duration,
+    }
+
+    struct Show {
+        viewers: Viewers,
+        lines: Vec<Line>,
+        made: Arc<Mutex<Made>>,
+        now: Instant,
+    }
+
+    const TRIP: Duration = Duration::from_millis(40);
+
+    impl Show {
+        fn new(carries: &[u32]) -> Self {
+            let (now, mut viewers, mut lines) = (Instant::now(), Vec::new(), Vec::new());
+            for carries in carries {
+                let (outgoing, frames) = mpsc::unbounded_channel();
+                let road = Arc::new(Road::new(true));
+                road.delay.store(TRIP.as_millis() as u32, Relaxed);
+                viewers.push(Viewer::new(iroh::SecretKey::generate().public(), outgoing, road.clone(), now));
+                let (arrives, longest) = (VecDeque::new(), Duration::ZERO);
+                lines.push(Line { carries: *carries, frames, road, free: now, arrives, got: 0, longest });
+            }
+            let made = Made { all: Some(ladder(false)[BEGINS_AT]), ..Made::default() };
+            Self { viewers: Viewers(Mutex::new(viewers)), lines, made: Arc::new(Mutex::new(made)), now }
+        }
+
+        fn run(&mut self, parts: &[Duration], mut between: impl FnMut(usize, &mut Self)) {
+            let mirror = Mirror { view: View::default(), wanted: Arc::default(), drew: Box::new(|| {}) };
+            let studio = Box::new(Pretend(self.made.clone()));
+            let viewers = std::mem::take(&mut self.viewers);
+            let mut recording = Recording::new(What::Screen(0), false, studio, &viewers, &mirror, self.now);
+            for (part, lasts) in parts.iter().enumerate() {
+                let ends = self.now + *lasts;
+                while self.now < ends {
+                    for (n, line) in self.lines.iter_mut().enumerate() {
+                        while let Some(seen) = line.arrives.pop_front_if(|seen| *seen <= self.now) {
+                            viewers.0.lock().unwrap()[n].see(seen);
+                        }
+                    }
+                    recording.show(true, self.now).unwrap();
+                    for line in &mut self.lines {
+                        while let Ok(frame) = line.frames.try_recv() {
+                            let takes = Duration::from_secs_f64(frame.len() as f64 * 8. / f64::from(line.carries));
+                            line.free = line.free.max(self.now) + takes;
+                            line.arrives.push_back(line.free + TRIP);
+                            line.longest = line.longest.max(line.free - self.now);
+                            line.got += frame.len();
+                        }
+                    }
+                    self.now += recording.film.pause();
+                }
+                between(part, self);
+            }
+        }
+
+        fn all(&self) -> u32 {
+            self.made.lock().unwrap().all.unwrap().bitrate
+        }
+
+        fn few(&self) -> Option<u32> {
+            self.made.lock().unwrap().few.map(|rung| rung.bitrate)
+        }
+    }
+
+    #[test]
+    fn a_stream_falls_to_what_the_line_carries_and_climbs_back() {
+        let mut show = Show::new(&[400_000]);
+        show.run(&[Duration::from_secs(4), Duration::from_secs(60), Duration::from_secs(200)], |part, show| {
+            let bitrate = show.all();
+            match part {
+                0 => {
+                    assert!(bitrate <= 250_000, "{bitrate} on a line of 400 kbit/s");
+                    assert!(show.lines[0].road.crowded.load(Relaxed));
+                    show.lines[0].longest = Duration::ZERO;
+                }
+                1 => {
+                    let longest = show.lines[0].longest;
+                    assert!(longest < Duration::from_secs(1), "{longest:?} were waiting");
+                    show.lines[0].carries = 100_000_000;
+                }
+                _ => {
+                    assert!(bitrate >= 2_000_000, "{bitrate} on a good line");
+                    assert!(!show.lines[0].road.crowded.load(Relaxed));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn one_hiccup_of_a_good_line_changes_nothing() {
+        let mut show = Show::new(&[100_000_000]);
+        show.run(&[Duration::from_secs(1), Duration::from_secs(2)], |part, show| {
+            assert_eq!(show.all(), ladder(false)[BEGINS_AT].bitrate);
+            if part == 0 {
+                show.lines[0].free = show.now + Duration::from_millis(400);
+            } else {
+                assert!(show.lines[0].longest >= Duration::from_millis(400));
+            }
+        });
+    }
+
+    #[test]
+    fn a_weak_viewer_gets_their_own_smaller_picture() {
+        let mut show = Show::new(&[100_000_000, 400_000]);
+        show.run(&[Duration::from_secs(30), Duration::from_secs(120)], |part, show| {
+            let (all, few) = (show.all(), show.few());
+            if part == 0 {
+                assert!(all >= 4_000_000, "everyone else gets {all}");
+                assert!(few.is_some_and(|few| few <= 500_000), "the weak one gets {few:?}");
+                show.lines[1].carries = 100_000_000;
+            } else {
+                assert!(all == 20_000_000 && few.is_none(), "{all} and {few:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn who_does_not_look_is_sent_nothing_until_they_do() {
+        let mut show = Show::new(&[100_000_000]);
+        show.run(&[Duration::from_secs(1); 3], |part, show| {
+            let got = std::mem::take(&mut show.lines[0].got);
+            let whole = std::mem::take(&mut show.made.lock().unwrap().whole);
+            assert_eq!((got > 0, whole), (part != 1, usize::from(part != 1)));
+            show.lines[0].road.looks.store(part == 1, Relaxed);
+        });
     }
 
     #[test]
     fn only_who_is_behind_a_relay_gets_the_small_picture() {
-        let (mut sent, mut viewers) = (Vec::new(), Vec::new());
-        for relayed in [false, true] {
-            let (frames, shown) = mpsc::unbounded_channel();
-            sent.push(shown);
-            let (id, relayed) = (iroh::SecretKey::generate().public(), Arc::new(AtomicBool::new(relayed)));
-            viewers.push(Viewer { id, frames, waiting: 0, behind: true, small: false, relayed });
-        }
-        let path = viewers[1].relayed.clone();
-        let viewers = Viewers(Mutex::new(viewers));
-        let mut show = |whole, small, split| {
-            viewers.show(&Bytes::from_static(b"picture"), whole, small, split);
-            let mut count = |n: usize| std::iter::from_fn(|| sent[n].try_recv().ok()).count();
-            (count(0), count(1))
-        };
-        assert!(viewers.any(true) && viewers.any(false));
-        assert_eq!((show(true, false, true), show(true, true, true)), ((1, 0), (0, 1)));
-        assert!(!viewers.need_whole(false, true) && !viewers.need_whole(true, true));
-        path.store(false, Relaxed);
-        assert!(viewers.need_whole(false, false));
-        assert_eq!((show(false, false, false), show(true, false, false)), ((1, 0), (1, 1)));
-        assert_eq!(show(false, false, false), (1, 1));
+        let mut show = Show::new(&[100_000_000; 2]);
+        show.lines[1].road.relayed.store(true, Relaxed);
+        let part = Duration::from_secs(20);
+        show.run(&[part, part * 10], |part, show| {
+            if part == 0 {
+                assert!(show.all() > 4_000_000 && show.few() == Some(ladder(false)[THROUGH_A_RELAY].bitrate));
+                show.lines[1].road.relayed.store(false, Relaxed);
+            } else {
+                assert!(show.all() == 20_000_000 && show.few().is_none());
+            }
+        });
     }
 
     #[test]

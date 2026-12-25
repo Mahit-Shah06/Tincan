@@ -19,8 +19,9 @@ sound() {
 
 watched() {
     local seen
-    seen=$(grep -c "^seen 1200x800" "$1")
+    seen=$(grep -c "^seen " "$1")
     echo "The other side saw $seen pictures of this screen in about 6 seconds"
+    echo "All sizes that arrived:" && grep "^seen" "$1" | cut -d' ' -f2 | uniq -c
     if [ "$seen" -lt 30 ]; then
         echo "::error::The shared screen did not arrive"
         failed=1

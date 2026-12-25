@@ -284,7 +284,7 @@ mod tests {
         started().unwrap();
         let device = device().unwrap();
         for (size, wanted) in [((1920, 1080), (1920, 1080)), ((2560, 1440), (2560, 1440)), ((1366, 768), (1366, 768))] {
-            let mut press = Press::new(&device, size, true, Rung { widest: 2560, bitrate: 12_000_000 }).unwrap();
+            let mut press = Press::new(&device, size, Rung { widest: 2560, bitrate: 12_000_000, pace: 60 }).unwrap();
             let mut reader = Reader::new().unwrap();
             let picture = painted(&device, size, 0);
             let (mut shown, mut spent, mut count) = (None, Duration::ZERO, 0);

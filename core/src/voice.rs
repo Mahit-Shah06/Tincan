@@ -1,4 +1,4 @@
-use crate::saved::Choice;
+use crate::{node::Road, saved::Choice};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use cpal::{
@@ -15,7 +15,7 @@ use sonora::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque, hash_map::Entry},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry},
     f32::consts::TAU,
     sync::{
         Arc, Mutex,
@@ -31,11 +31,15 @@ const FRAME: usize = 960;
 const LONGEST_FRAME: usize = 5760;
 const HEAD_START: usize = 3;
 const LEAST_WAIT: usize = 2;
-const MOST_WAIT: usize = 8;
-const FURTHEST_BEHIND: usize = 12;
+const MOST_WAIT: usize = 12;
+const WAITS_LONGER: usize = 2;
+const FURTHEST_BEHIND: usize = 20;
 const MOST_LOST: usize = 5;
 const WATCHED: usize = 50;
 const CALM: usize = 10;
+const QUIET: usize = 2;
+const RESTS_AFTER: usize = 2;
+const PAIR: u8 = 2;
 const PAUSE: Duration = Duration::from_secs(2);
 const LOUDEST: f32 = 2.;
 const ECHO_AFTER: usize = 50;
@@ -50,6 +54,25 @@ pub enum Kind {
     Film,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grade {
+    Clear,
+    Relayed,
+    Weak,
+}
+
+impl Grade {
+    const ALL: [Self; 3] = [Self::Clear, Self::Relayed, Self::Weak];
+
+    fn of(road: &Road) -> Self {
+        match road.struggles() {
+            true => Self::Weak,
+            false if road.relayed.load(Relaxed) => Self::Relayed,
+            false => Self::Clear,
+        }
+    }
+}
+
 struct Voice {
     decoder: Decoder,
     packets: BTreeMap<u32, Vec<u8>>,
@@ -62,6 +85,7 @@ struct Voice {
     wait: usize,
     calm: usize,
     starved: bool,
+    quiet: bool,
 }
 
 impl Voice {
@@ -78,6 +102,7 @@ impl Voice {
             wait: HEAD_START,
             calm: 0,
             starved: false,
+            quiet: false,
         })
     }
 
@@ -85,7 +110,7 @@ impl Voice {
         if self.next.is_none_or(|next| number >= next) {
             self.packets.insert(number, sound.to_vec());
             if std::mem::take(&mut self.starved) {
-                self.wait = (self.wait + 1).min(MOST_WAIT);
+                self.wait = (self.wait + WAITS_LONGER).min(MOST_WAIT);
                 self.calm = 0;
             }
         }
@@ -95,7 +120,24 @@ impl Voice {
         }
     }
 
+    fn rests(&mut self) -> bool {
+        if !self.quiet || self.next.is_none_or(|next| self.packets.contains_key(&next)) {
+            return false;
+        }
+        if self.packets.len() < self.wait {
+            return true;
+        }
+        self.next = self.packets.keys().next().copied();
+        false
+    }
+
     fn decode(&mut self) -> Option<()> {
+        if self.rests() {
+            let mut hush = [0.; FRAME * 2];
+            let decoded = self.decoder.decode_float(&[], &mut hush, false).unwrap_or(FRAME);
+            self.ready.extend(&hush[..decoded * 2]);
+            return Some(());
+        }
         let mut sound = self.frame()?;
         self.watched += 1;
         self.spare = self.spare.min(self.packets.len());
@@ -128,6 +170,7 @@ impl Voice {
         let mut sound = vec![0.; FRAME * 2];
         let decoded = if let Some(packet) = self.packets.remove(&next) {
             self.lost = 0;
+            self.quiet = packet.len() <= QUIET;
             self.decoder.decode_float(&packet, &mut sound, false)
         } else {
             self.lost += 1;
@@ -231,6 +274,7 @@ struct Heard {
     cue: Option<(Cue, usize)>,
     voices: HashMap<(EndpointId, Kind), Voice>,
     volumes: HashMap<(EndpointId, Kind), f32>,
+    left_out: HashSet<EndpointId>,
 }
 
 #[derive(Default)]
@@ -252,6 +296,15 @@ impl Mixer {
         self.0.lock().unwrap().volumes.insert((id, kind), volume.clamp(0., LOUDEST));
     }
 
+    pub fn leave_out(&self, id: EndpointId, film: bool) {
+        let left_out = &mut self.0.lock().unwrap().left_out;
+        if film {
+            left_out.insert(id)
+        } else {
+            left_out.remove(&id)
+        };
+    }
+
     pub fn deafen(&self, deaf: bool) {
         self.1.store(deaf, Relaxed);
     }
@@ -259,13 +312,29 @@ impl Mixer {
     pub fn hear(&self, from: EndpointId, packet: &[u8]) {
         let Some((kind, packet)) = packet.split_first() else { return };
         let Some((number, sound)) = packet.split_first_chunk() else { return };
-        let kind = match kind {
-            0 => Kind::Voice,
+        let number = u32::from_be_bytes(*number);
+        let paired = *kind == PAIR;
+        let kind = match *kind {
+            0 | PAIR => Kind::Voice,
             1 => Kind::Film,
             _ => return,
         };
-        if let Some(voice) = self.0.lock().unwrap().voices.get_mut(&(from, kind)) {
-            voice.hear(u32::from_be_bytes(*number), sound);
+        let pair = paired.then(|| {
+            let (length, both) = sound.split_first_chunk()?;
+            both.split_at_checked(u16::from_be_bytes(*length).into())
+        });
+        let mut heard = self.0.lock().unwrap();
+        if kind == Kind::Film && heard.left_out.contains(&from) {
+            return;
+        }
+        let Some(voice) = heard.voices.get_mut(&(from, kind)) else { return };
+        match pair {
+            None => voice.hear(number, sound),
+            Some(Some((first, second))) => {
+                voice.hear(number, first);
+                voice.hear(number.saturating_add(1), second);
+            }
+            Some(None) => {}
         }
     }
 
@@ -299,7 +368,7 @@ impl Mixer {
 
     fn mix(&self) -> Stereo {
         let mut block = [[0.; BLOCK]; 2];
-        let Heard { tape, cue, voices, volumes } = &mut *self.0.lock().unwrap();
+        let Heard { tape, cue, voices, volumes, .. } = &mut *self.0.lock().unwrap();
         for (who, voice) in voices {
             voice.add_to(&mut block, volumes.get(who).copied().unwrap_or(1.));
         }
@@ -324,65 +393,117 @@ impl Mixer {
 }
 
 pub trait Line {
-    fn has(&self, relayed: bool) -> bool;
-    fn send(&self, relayed: bool, packet: Vec<u8>);
+    fn has(&self, kind: Kind, grade: Grade) -> bool;
+    fn send(&self, kind: Kind, grade: Grade, newer: bool, packet: Vec<u8>);
 }
 
 impl<F: Fn(Vec<u8>)> Line for F {
-    fn has(&self, relayed: bool) -> bool {
-        !relayed
+    fn has(&self, _: Kind, grade: Grade) -> bool {
+        grade == Grade::Clear
     }
 
-    fn send(&self, _: bool, packet: Vec<u8>) {
-        self(packet);
-    }
-}
-
-#[derive(Default)]
-pub struct Listeners(Mutex<Vec<(Connection, Arc<AtomicBool>)>>);
-
-impl Listeners {
-    pub fn set(&self, people: Vec<(Connection, Arc<AtomicBool>)>) {
-        *self.0.lock().unwrap() = people;
-    }
-}
-
-impl Line for Listeners {
-    fn has(&self, relayed: bool) -> bool {
-        self.0.lock().unwrap().iter().any(|(_, through)| through.load(Relaxed) == relayed)
-    }
-
-    fn send(&self, relayed: bool, packet: Vec<u8>) {
-        let packet = Bytes::from(packet);
-        for (conn, _) in self.0.lock().unwrap().iter().filter(|(_, through)| through.load(Relaxed) == relayed) {
-            conn.send_datagram(packet.clone()).ok();
+    fn send(&self, _: Kind, _: Grade, newer: bool, packet: Vec<u8>) {
+        if !newer {
+            self(packet);
         }
     }
 }
 
-fn encoder(kind: Kind, relayed: bool) -> Result<Encoder> {
+#[derive(Default)]
+pub struct Listeners(Mutex<Vec<(Connection, Arc<Road>)>>);
+
+impl Listeners {
+    pub fn set(&self, people: Vec<(Connection, Arc<Road>)>) {
+        *self.0.lock().unwrap() = people;
+    }
+
+    pub fn struggle(&self) -> bool {
+        self.0.lock().unwrap().iter().any(|(_, road)| road.struggles())
+    }
+}
+
+fn takes(road: &Road, kind: Kind, grade: Grade) -> bool {
+    Grade::of(road) == grade && (kind == Kind::Voice || road.hears.load(Relaxed))
+}
+
+impl Line for Listeners {
+    fn has(&self, kind: Kind, grade: Grade) -> bool {
+        self.0.lock().unwrap().iter().any(|(_, road)| takes(road, kind, grade))
+    }
+
+    fn send(&self, kind: Kind, grade: Grade, newer: bool, packet: Vec<u8>) {
+        let packet = Bytes::from(packet);
+        for (conn, road) in self.0.lock().unwrap().iter() {
+            if road.newer == newer && takes(road, kind, grade) {
+                conn.send_datagram(packet.clone()).ok();
+            }
+        }
+    }
+}
+
+fn encoder(kind: Kind, grade: Grade) -> Result<Encoder> {
     let (channels, purpose) = match kind {
         Kind::Voice => (Channels::Mono, Application::Voip),
         Kind::Film => (Channels::Stereo, Application::Audio),
     };
-    let bitrate = match (kind, relayed) {
-        (Kind::Voice, false) => 64_000,
-        (Kind::Voice, true) => 32_000,
-        (Kind::Film, false) => 160_000,
-        (Kind::Film, true) => 64_000,
+    let (voice, film, losses) = match grade {
+        Grade::Clear => (64_000, 160_000, 5),
+        Grade::Relayed => (32_000, 64_000, 10),
+        Grade::Weak => (24_000, 48_000, 20),
     };
     let mut encoder = Encoder::new(RATE, channels, purpose)?;
-    encoder.set_bitrate(Bitrate::Bits(bitrate))?;
+    encoder.set_bitrate(Bitrate::Bits(if kind == Kind::Voice { voice } else { film }))?;
     if kind == Kind::Voice {
         encoder.set_inband_fec(true)?;
-        encoder.set_packet_loss_perc(5)?;
+        encoder.set_packet_loss_perc(losses)?;
+        encoder.set_dtx(true)?;
     }
     Ok(encoder)
 }
 
+fn packet(kind: u8, number: u32, parts: &[&[u8]]) -> Vec<u8> {
+    [&[kind], &number.to_be_bytes()[..], &parts.concat()].concat()
+}
+
+struct Track {
+    grade: Grade,
+    encoder: Encoder,
+    rested: usize,
+    held: Option<(u32, Vec<u8>)>,
+}
+
+impl Track {
+    fn say(&mut self, kind: Kind, number: u32, sound: &[f32], line: &(impl Line + ?Sized)) {
+        if !line.has(kind, self.grade) {
+            self.held = None;
+            return;
+        }
+        let mut spoken = vec![0; 1000];
+        let Ok(length) = self.encoder.encode_float(sound, &mut spoken) else { return };
+        spoken.truncate(length);
+        line.send(kind, self.grade, false, packet(kind as u8, number, &[&spoken]));
+        let quiet = length <= QUIET || self.rested > 0 && self.encoder.get_in_dtx().unwrap_or(false);
+        self.rested = if quiet { self.rested + 1 } else { 0 };
+        let said = (self.rested <= RESTS_AFTER).then_some(spoken);
+        let send = |packet| line.send(kind, self.grade, true, packet);
+        if (kind, self.grade) != (Kind::Voice, Grade::Weak) {
+            if let Some(spoken) = said {
+                send(packet(kind as u8, number, &[&spoken]));
+            }
+            return;
+        }
+        match (self.held.take(), said) {
+            (Some((before, first)), Some(second)) => {
+                send(packet(PAIR, before, &[&(first.len() as u16).to_be_bytes(), &first, &second]));
+            }
+            (Some((before, first)), None) => send(packet(kind as u8, before, &[&first])),
+            (None, said) => self.held = said.map(|spoken| (number, spoken)),
+        }
+    }
+}
+
 pub struct Talker {
-    direct: Encoder,
-    relayed: Encoder,
+    tracks: Vec<Track>,
     kind: Kind,
     waiting: Vec<f32>,
     number: u32,
@@ -390,8 +511,9 @@ pub struct Talker {
 
 impl Talker {
     pub fn new(kind: Kind) -> Result<Self> {
-        let (direct, relayed) = (encoder(kind, false)?, encoder(kind, true)?);
-        Ok(Self { direct, relayed, kind, waiting: Vec::with_capacity(FRAME * 2), number: 0 })
+        let track = |grade| Ok(Track { grade, encoder: encoder(kind, grade)?, rested: 0, held: None });
+        let tracks = Grade::ALL.into_iter().map(track).collect::<Result<_>>()?;
+        Ok(Self { tracks, kind, waiting: Vec::with_capacity(FRAME * 2), number: 0 })
     }
 
     fn whole(&self) -> usize {
@@ -404,17 +526,8 @@ impl Talker {
             if self.waiting.len() < self.whole() {
                 continue;
             }
-            for (relayed, encoder) in [(false, &mut self.direct), (true, &mut self.relayed)] {
-                if !line.has(relayed) {
-                    continue;
-                }
-                let mut packet = vec![0; 1100];
-                packet[0] = self.kind as u8;
-                packet[1..5].copy_from_slice(&self.number.to_be_bytes());
-                if let Ok(length) = encoder.encode_float(&self.waiting, &mut packet[5..]) {
-                    packet.truncate(5 + length);
-                    line.send(relayed, packet);
-                }
+            for track in &mut self.tracks {
+                track.say(self.kind, self.number, &self.waiting, line);
             }
             self.waiting.clear();
             self.number = self.number.wrapping_add(1);
@@ -784,7 +897,7 @@ mod tests {
     fn a_voice_that_was_held_up_is_soon_close_again() {
         let mut talker = Talker::new(Kind::Voice).unwrap();
         let packets = RefCell::new(VecDeque::new());
-        for block in 0..1200 {
+        for block in 0..2100 {
             let tone: Vec<_> = (0..BLOCK).map(|n| ((block * BLOCK + n) as f32 * 0.0576).sin() * 0.3).collect();
             talker.say(&tone, &|packet: Vec<u8>| packets.borrow_mut().push_back(packet));
         }
@@ -795,7 +908,7 @@ mod tests {
         };
         (0..FURTHEST_BEHIND).for_each(|_| hear(&mut voice));
         let mut sound: Vec<f32> = Vec::new();
-        for _ in 0..500 {
+        for _ in 0..1000 {
             voice.decode().unwrap();
             sound.extend(voice.ready.drain(..).step_by(2));
             hear(&mut voice);
@@ -809,7 +922,8 @@ mod tests {
     fn a_voice_waits_as_long_as_the_network_makes_it() {
         let mut talker = Talker::new(Kind::Voice).unwrap();
         let packets = RefCell::new(VecDeque::new());
-        talker.say(&vec![0.1; FRAME * 2000], &|packet: Vec<u8>| packets.borrow_mut().push_back(packet));
+        let tone: Vec<_> = (0..FRAME * 4600).map(|n| (n as f32 * 0.0576).sin() * 0.3).collect();
+        talker.say(&tone, &|packet: Vec<u8>| packets.borrow_mut().push_back(packet));
         let (mut packets, mut voice) = (packets.into_inner(), Voice::new().unwrap());
         let mut play = |voice: &mut Voice, frames: usize, at_once: usize| {
             let mut gaps = 0;
@@ -827,20 +941,22 @@ mod tests {
         play(&mut voice, 60, 1);
         assert!(play(&mut voice, 60, 6) > 0 && voice.wait > HEAD_START);
         assert_eq!(play(&mut voice, 300, 6), 0);
-        assert_eq!(play(&mut voice, 1200, 1), 0);
+        assert_eq!(play(&mut voice, 4100, 1), 0);
         assert_eq!(voice.wait, LEAST_WAIT);
         assert!(voice.packets.len() <= LEAST_WAIT + 1, "{} are waiting", voice.packets.len());
     }
 
     #[test]
-    fn a_relay_carries_less() {
-        struct Both(RefCell<[usize; 2]>);
-        impl Line for Both {
-            fn has(&self, _: bool) -> bool {
+    fn a_weaker_line_carries_less() {
+        struct Each(RefCell<[usize; 3]>);
+        impl Line for Each {
+            fn has(&self, _: Kind, _: Grade) -> bool {
                 true
             }
-            fn send(&self, relayed: bool, packet: Vec<u8>) {
-                self.0.borrow_mut()[usize::from(relayed)] += packet.len();
+            fn send(&self, _: Kind, grade: Grade, newer: bool, packet: Vec<u8>) {
+                if !newer {
+                    self.0.borrow_mut()[grade as usize] += packet.len();
+                }
             }
         }
         for kind in [Kind::Voice, Kind::Film] {
@@ -851,11 +967,90 @@ mod tests {
                 (seed >> 24) as f32 / 1000.
             };
             let sound: Vec<_> = std::iter::repeat_with(grain).take(FRAME * 100).collect();
-            let sent = Both(RefCell::default());
+            let sent = Each(RefCell::default());
             talker.say(&sound, &sent);
-            let [direct, relayed] = sent.0.into_inner();
-            assert!(relayed > 0 && relayed * 3 < direct * 2, "{relayed} of {direct}");
+            let [clear, relayed, weak] = sent.0.into_inner();
+            assert!(relayed * 3 < clear * 2, "{relayed} of {clear}");
+            assert!(weak > 0 && weak < relayed, "{weak} of {relayed}");
         }
+    }
+
+    struct Newest(Grade, RefCell<Vec<Vec<u8>>>);
+
+    impl Line for Newest {
+        fn has(&self, _: Kind, grade: Grade) -> bool {
+            grade == self.0
+        }
+
+        fn send(&self, _: Kind, _: Grade, newer: bool, packet: Vec<u8>) {
+            if newer {
+                self.1.borrow_mut().push(packet);
+            }
+        }
+    }
+
+    fn syllables(from: usize) -> Vec<f32> {
+        let voice = |n: usize| {
+            let at = n as f32 / RATE as f32;
+            let hum: f32 = (1..12).map(|over| (TAU * 140. * over as f32 * at).sin() / over as f32).sum();
+            hum * 0.25 * (TAU * 4. * at).sin().max(0.)
+        };
+        (from..from + FRAME).map(voice).collect()
+    }
+
+    #[test]
+    fn a_voice_on_a_weak_line_is_heard_and_says_nothing_when_silent() {
+        for grade in [Grade::Clear, Grade::Weak] {
+            let from = SecretKey::generate().public();
+            let mixer = Mixer::default();
+            mixer.listen_to(&[from]).unwrap();
+            let (mut talker, line) = (Talker::new(Kind::Voice).unwrap(), Newest(grade, RefCell::default()));
+            let (mut sent, mut loudest) = ([0; 3], [0_f32; 3]);
+            for frame in 0..600 {
+                let part = frame / 200;
+                let sound = if part == 1 { vec![0.; FRAME] } else { syllables(frame * FRAME) };
+                talker.say(&sound, &line);
+                for packet in line.1.borrow_mut().drain(..) {
+                    sent[part] += 1;
+                    if sent[part] % 11 != 5 {
+                        mixer.hear(from, &packet);
+                    }
+                }
+                for _ in 0..2 {
+                    let block = mixer.mix()[0];
+                    if frame % 200 > 60 {
+                        let sum: f32 = block.iter().map(|sample| sample * sample).sum();
+                        loudest[part] = loudest[part].max((sum / BLOCK as f32).sqrt());
+                    }
+                }
+            }
+            let most = if grade == Grade::Weak { 105 } else { 200 };
+            assert!(sent[0] > most * 3 / 4 && sent[0] <= most, "{grade:?} sent {sent:?}");
+            assert!(sent[1] < 30, "{grade:?} sent {sent:?}");
+            assert!(loudest[0] > 0.05 && loudest[2] > 0.05 && loudest[1] < 0.01, "{grade:?} heard {loudest:?}");
+        }
+    }
+
+    #[test]
+    fn a_closed_stream_is_not_heard() {
+        let from = SecretKey::generate().public();
+        let mixer = Mixer::default();
+        mixer.listen_to(&[from]).unwrap();
+        let waiting = |kind| mixer.0.lock().unwrap().voices[&(from, kind)].packets.len();
+        let hear = |kind: Kind, number| mixer.hear(from, &packet(kind as u8, number, &[&[1, 2, 3]]));
+        mixer.leave_out(from, true);
+        hear(Kind::Film, 1);
+        hear(Kind::Voice, 1);
+        assert_eq!([waiting(Kind::Film), waiting(Kind::Voice)], [0, 1]);
+        mixer.leave_out(from, false);
+        hear(Kind::Film, 2);
+        assert_eq!(waiting(Kind::Film), 1);
+        for broken in [&[][..], &[0], &[0, 9, 1], &[255, 255]] {
+            mixer.hear(from, &packet(PAIR, 5, &[broken]));
+        }
+        assert_eq!(waiting(Kind::Voice), 1);
+        mixer.hear(from, &packet(PAIR, 5, &[&[0, 1, 7, 8, 9]]));
+        assert_eq!(waiting(Kind::Voice), 3);
     }
 
     #[test]
