@@ -23,6 +23,8 @@ waiting for a server: on your own network it goes as fast as the network does.
 - **It finishes.** A lost connection, a pause or a restart of the computer does not start a file over. It goes on where
   it stopped.
 - **It waits.** A file for a friend who is away stays on your computer, and goes once you are both online.
+- **It opens.** Press **Open** on a file you got, and the app you use for it shows it. Programs, scripts and other files
+  that can run something are shown in their folder instead.
 - **It asks once.** When you are both friends, you save each other's files without asking. Switch that off for one friend
   or a whole list.
 
@@ -31,10 +33,11 @@ waiting for a server: on your own network it goes as fast as the network does.
 ![A call with a shared screen, and the same call on a phone](assets/readme/call.webp)
 
 Talk with one person or a group, and show a window or the whole screen. **Sharp** keeps every letter clear. **Smooth**
-gives films and games 60 pictures a second. On Windows, the sound of what you share comes along. Everybody has a volume of
-their own, noise stays out of your voice, and you can hear yourself before you call. A small picture shows you what you
-share, and messages appear over a screen you watch in full. When the network drops for a moment, the call holds on and
-comes back by itself.
+gives films and games 60 pictures a second. On Windows, the sound of what you share comes along. Everybody has a volume
+of their own, which you also find when you press their name, and it stays for the next call. You are in one call at a
+time: answering or joining another one ends the first. Noise stays out of your voice, and you can hear yourself before
+you call. A small picture shows you what you share, and messages appear over a screen you watch in full. When the
+network drops for a moment, the call holds on and comes back by itself.
 
 A group has a **voice room**: walk in when you like, leave when you like. Nobody's device rings, and the group sees who is
 in it.
@@ -98,9 +101,9 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
 ## Good to know
 
 - Some networks allow no direct connection, mostly mobile ones. Then a free public relay passes everything on, locked so
-  that it cannot read it, and the chat says **Through a relay**. It carries about 50 KB a second: enough to write and
-  talk, but a shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the
-  whole picture.
+  that it cannot read it, and the chat says **Through a relay**. Press the name to see which way you are connected, how
+  long it takes and how strong the signal is. A relay carries about 50 KB a second: enough to write and talk, but a
+  shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the whole picture.
 - Files in a group start over when Tincan is closed. Files between two people go on.
 - Tincan asks GitHub once a day whether there is a newer version, and tells you. Press **Update**, and it gets it, checks
   that it is ours and opens again. Android asks you before it installs, and macOS opens the page. Nothing is installed

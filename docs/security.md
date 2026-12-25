@@ -84,6 +84,8 @@ A **link** holds the key itself, so it needs no such check when it reached you s
 - Files of someone who is not a friend are written only after you press **Save**. Files are written only inside the
   download folder, never over an existing file, and never more files or bytes than were offered. Names are cleaned of paths, reserved Windows names and characters that
   reverse text. Windows is told that they came from someone else.
+- **Open** hands a file to the app you use for its kind. Kinds that can run something, like programs, scripts, shortcuts
+  and documents with macros, only get **Show in folder**, and so do files without a kind.
 - Files of a friend are saved without asking, because you both said yes to being friends. There is no limit, so a friend
   can fill the disk. You can switch it off for one friend or for a list, and be asked again.
 - A group is as trusted as its members: any member can add someone, and pass on what was written and sent since that

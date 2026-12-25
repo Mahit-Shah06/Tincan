@@ -17,7 +17,7 @@ use n0_future::boxed::BoxStream;
 use noq_proto::congestion::Bbr3Config;
 use std::{
     collections::HashSet,
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -29,6 +29,30 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const PUNCH: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(15);
 const WINDOW: u32 = 16 * 1024 * 1024;
+const LOOKS: Duration = Duration::from_secs(2);
+const ENOUGH: u64 = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Near,
+    Direct,
+    Relay(Option<&'static str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub way: Way,
+    pub delay: u32,
+    pub strength: u8,
+}
+
+#[derive(Default)]
+struct Tally {
+    addr: Option<TransportAddr>,
+    sent: u64,
+    lost: u64,
+    loss: u64,
+}
 
 pub struct Opened {
     pub conn: Connection,
@@ -238,14 +262,100 @@ async fn find_direct(conn: &Connection) {
     timeout(PUNCH, direct).await.ok();
 }
 
-pub async fn follow_path(conn: Connection, relayed: impl Fn(bool)) {
+pub async fn follow_path(conn: Connection, changed: impl Fn(Signal)) {
     let mut paths = conn.paths_stream();
-    let mut before = None;
-    while let Some(paths) = paths.next().await {
-        let now = paths.iter().find(|path| path.is_selected()).map(|path| !path.is_ip());
-        if let Some(now) = now.filter(|_| now != before) {
-            before = Some(now);
-            relayed(now);
+    let (mut before, mut tally) = (None, Tally::default());
+    while !matches!(timeout(LOOKS, paths.next()).await, Ok(None)) {
+        let now = signal(&conn, &mut tally);
+        if let Some(signal) = now.filter(|_| now != before) {
+            before = now;
+            changed(signal);
+        }
+    }
+}
+
+fn signal(conn: &Connection, tally: &mut Tally) -> Option<Signal> {
+    let paths = conn.paths();
+    let path = paths.iter().find(|path| path.is_selected())?;
+    let (addr, stats) = (path.remote_addr(), path.stats());
+    if tally.addr.as_ref() != Some(addr) {
+        *tally = Tally { addr: Some(addr.clone()), sent: stats.sent_packets, lost: stats.lost_packets, loss: 0 };
+    }
+    let sent = stats.sent_packets.saturating_sub(tally.sent);
+    if sent >= ENOUGH {
+        tally.loss = stats.lost_packets.saturating_sub(tally.lost) * 100 / sent;
+        (tally.sent, tally.lost) = (stats.sent_packets, stats.lost_packets);
+    }
+    let delay = stats.rtt.as_millis() as u32;
+    Some(Signal { way: way(addr), delay: delay / 10 * 10, strength: strength(delay, tally.loss) })
+}
+
+fn way(addr: &TransportAddr) -> Way {
+    match addr {
+        TransportAddr::Ip(addr) if is_near(addr.ip()) => Way::Near,
+        TransportAddr::Ip(_) => Way::Direct,
+        TransportAddr::Relay(url) => Way::Relay(url.host_str().and_then(region)),
+        _ => Way::Relay(None),
+    }
+}
+
+fn is_near(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback(),
+    }
+}
+
+fn region(host: &str) -> Option<&'static str> {
+    match host.get(..3)? {
+        "use" | "usw" => Some("North America"),
+        "euc" => Some("Europe"),
+        "aps" => Some("Asia"),
+        _ => None,
+    }
+}
+
+fn strength(delay: u32, loss: u64) -> u8 {
+    let quick = match delay {
+        ..100 => 4,
+        100..200 => 3,
+        200..400 => 2,
+        _ => 1,
+    };
+    let whole = match loss {
+        ..2 => 4,
+        2..5 => 3,
+        5..10 => 2,
+        _ => 1,
+    };
+    quick.min(whole)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signal_is_as_strong_as_its_weakest_side() {
+        assert_eq!(
+            [(20, 0), (150, 0), (20, 7), (900, 0), (20, 40)].map(|(ms, loss)| strength(ms, loss)),
+            [4, 3, 2, 1, 1]
+        );
+    }
+
+    #[test]
+    fn a_way_says_where_it_goes() {
+        let direct = |addr: &str| way(&TransportAddr::Ip(addr.parse().unwrap()));
+        for near in ["192.168.1.4:7", "[::ffff:10.0.0.2]:7", "[fe80::1]:7", "[fd00::1]:7"] {
+            assert_eq!(direct(near), Way::Near, "{near}");
+        }
+        assert_eq!(direct("8.8.8.8:7"), Way::Direct);
+        assert_eq!(direct("[2001:4860::1]:7"), Way::Direct);
+        let relay = |url: &str| way(&TransportAddr::Relay(url.parse().unwrap()));
+        assert_eq!(relay("https://euc1-1.relay.n0.iroh.link."), Way::Relay(Some("Europe")));
+        assert_eq!(relay("https://relay.example.org"), Way::Relay(None));
+        for url in RelayMode::Default.relay_map().urls::<Vec<_>>() {
+            assert!(matches!(way(&TransportAddr::Relay(url)), Way::Relay(Some(_))));
         }
     }
 }

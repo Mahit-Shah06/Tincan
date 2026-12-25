@@ -18,6 +18,12 @@ use tokio::{sync::mpsc, task::JoinHandle};
 const PIECE: usize = 1024 * 1024;
 const AHEAD: usize = 4;
 const NOTED_EVERY: Duration = Duration::from_secs(10);
+const RUNS: &str = "exe com scr pif bat cmd ps1 psm1 psd1 ps1xml vb vbs vbe js jse ws wsf wsh wsc sct hta chm hlp reg inf scf \
+    msi msp mst msc msix msixbundle appx appxbundle appinstaller application appref-ms cpl lnk url library-ms \
+    search-ms searchconnector-ms settingcontent-ms diagcab diagcfg diagpkg theme themepack deskthemepack rdp \
+    jnlp jar gadget website slk iqy dqy rqy oqy dll sys ocx iso img vhd vhdx one docm dotm xlsm xltm xlam xla \
+    xll xlsb pptm potm ppam ppsm sldm py pyw pyz pyc pl rb ahk au3 sh bash run appimage deb rpm flatpakref \
+    desktop app pkg mpkg dmg command tool workflow terminal action scpt applescript fileloc inetloc webloc";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
@@ -493,6 +499,11 @@ pub fn safe_parts(name: &str) -> Result<Vec<String>> {
     Ok(parts)
 }
 
+pub fn may_run(path: &Path) -> bool {
+    let Some(kind) = path.extension().and_then(|kind| kind.to_str()) else { return true };
+    RUNS.split(' ').any(|runs| runs.eq_ignore_ascii_case(kind.trim_end()))
+}
+
 fn unused(folder: &Path, name: &str) -> PathBuf {
     let path = folder.join(name);
     if !path.exists() {
@@ -519,6 +530,16 @@ mod tests {
         assert_eq!(safe_parts("a.txt:hidden").unwrap(), ["a.txt_hidden"]);
         assert_eq!(safe_parts("photo\u{202E}gpj.exe").unwrap(), ["photo_gpj.exe"]);
         assert_eq!(safe_parts("con.txt/COM1/com10").unwrap(), ["_con.txt", "_COM1", "com10"]);
+    }
+
+    #[test]
+    fn only_files_that_cannot_run_are_opened() {
+        for runs in ["setup.exe", "photo.jpg.SCR", "invoice.docm", "run", "a b.lnk", "notes.PS1", ".bat", "x.desktop"] {
+            assert!(may_run(Path::new(runs)), "{runs}");
+        }
+        for opens in ["photo.jpg", "a.b.PDF", "song.mp3", "letter.docx", "film.mkv", "all.zip"] {
+            assert!(!may_run(Path::new(opens)), "{opens}");
+        }
     }
 
     #[tokio::test]

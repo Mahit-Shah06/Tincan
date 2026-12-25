@@ -796,7 +796,10 @@ impl Root {
             cards.push(self.ask(
                 ("ask", cards.len()),
                 by,
-                format!("{name} is calling you"),
+                match self.people.on_call {
+                    Some(_) => format!("{name} is calling you. Answering ends the call you are in."),
+                    None => format!("{name} is calling you"),
+                },
                 ("Answer", "Not now", None),
                 move |root, yes, window, cx| {
                     root.people.hushed.insert(place);

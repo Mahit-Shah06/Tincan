@@ -158,6 +158,16 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, 
         .child(label)
 }
 
+pub fn signal(strength: u8, cx: &App) -> Div {
+    let colors = palette(cx);
+    let full = if strength > 2 { colors.good } else { colors.thread };
+    let bars = (1..=4).map(|bar| {
+        let ground = if bar <= strength { full } else { colors.ink.opacity(0.2) };
+        div().w(px(3.)).h(px(f32::from(bar) * 3.)).rounded(px(1.5)).bg(ground)
+    });
+    div().flex().flex_none().items_end().gap(px(2.)).children(bars)
+}
+
 pub fn badge(count: usize, cx: &App) -> Div {
     let colors = palette(cx);
     div()
