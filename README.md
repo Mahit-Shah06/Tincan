@@ -67,6 +67,8 @@ On Windows, Tincan stays out of the way of a game:
 
 - **Friends and groups stay beside the chat**, with whoever wrote last on top. The button beside the name hides them, and
   `Ctrl+K` finds anyone.
+- **Your photo, the way you like it.** Move and zoom a picture before you use it, and friends who are online see it at
+  once.
 - **Say how you are:** online, away, or busy, so that nothing pops up. Give a friend a nickname only you see.
 - **Online is not connected.** You see who is there. The thread between you appears when you press **Connect**, and is
   cut when you press **Disconnect**.

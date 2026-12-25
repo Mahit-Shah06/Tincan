@@ -8,7 +8,7 @@ use crate::pane::{Pane, Part};
 use crate::people::{Face, People, TYPES_FOR};
 use crate::photo::{self, Previews};
 use crate::screen::{Pop, Screens};
-use crate::sheet::{Close, Purpose, Sheet};
+use crate::sheet::{Close, Purpose, Sheet, Tab};
 use crate::theme::{follow_system, palette};
 use crate::ui::*;
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
@@ -47,6 +47,7 @@ pub struct Root {
     pub composer: Entity<TextField>,
     pub find_field: Entity<TextField>,
     pub sheet: Option<Sheet>,
+    pub unfolded: bool,
     pub hovered: Option<EndpointId>,
     pub focus: FocusHandle,
     pub muted: bool,
@@ -164,6 +165,7 @@ impl Root {
             composer,
             find_field,
             sheet: None,
+            unfolded: false,
             hovered: None,
             focus,
             muted: false,
@@ -331,7 +333,10 @@ impl Root {
                 self.level = mine.map_or(0., |(_, level)| *level);
                 let second = self.people.answered.map_or(0, |since| since.elapsed().as_secs());
                 let ticked = std::mem::replace(&mut self.second, second) != second;
-                if self.people.speaks(levels) || ticked || matches!(self.sheet, Some(Sheet::Sound { .. })) {
+                if self.people.speaks(levels)
+                    || ticked
+                    || matches!(self.sheet, Some(Sheet::Settings { tab: Tab::Sound, .. }))
+                {
                     cx.notify();
                 }
                 return;
@@ -1066,6 +1071,8 @@ impl Render for Root {
                     root.look_away(cx);
                 } else if root.filling {
                     root.fill(false, window, cx);
+                } else if root.unfolded {
+                    root.fold(cx);
                 } else if root.sheet.is_some() {
                     root.close_sheet(cx);
                 } else if root.hunt.is_some() {

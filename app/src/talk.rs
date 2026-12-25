@@ -5,6 +5,7 @@ use crate::links::{linked, links, open_link};
 use crate::pane::kept;
 use crate::people::{Entry, Face, Moving, What, signal_name};
 use crate::sheet::SearchHere;
+use crate::sheet::Tab;
 use crate::theme::{paint, palette};
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -428,7 +429,7 @@ impl Root {
             if root.filling {
                 root.fill(false, window, cx);
             }
-            root.open_sound(cx);
+            root.open_settings(Tab::Sound, window, cx);
         }));
         let (name, label) = match self.filling {
             true => ("minimize", "Back to the window"),
@@ -762,10 +763,6 @@ impl Root {
         let group = matches!(transfer.place, Place::Group(_));
         let look = paint(if transfer.mine { self.me.unwrap_or(key.peer) } else { key.peer });
         let voice = transfer.voice();
-        let kept = match &transfer.flow {
-            Flow::Kept(paths) if transfer.files == 1 => paths.first().cloned(),
-            _ => None,
-        };
         let plays = voice.is_some() && (transfer.mine || matches!(transfer.flow, Flow::Kept(_)));
         let heard = self.listening.filter(|(listened, _)| *listened == key).map(|(_, part)| part);
         let name = match transfer.names.as_slice() {
@@ -886,6 +883,10 @@ impl Root {
         let name = match plays {
             true => div().py(px(4.)).child(sewing(heard.unwrap_or(0.), colors.thread, colors.ink.opacity(0.35))),
             false => div().truncate().font_weight(FontWeight::SEMIBOLD).child(name),
+        };
+        let kept = match &transfer.flow {
+            Flow::Kept(paths) if transfer.files == 1 => paths.first().cloned(),
+            _ => None,
         };
         felt(14., cx)
             .w(px(400.))

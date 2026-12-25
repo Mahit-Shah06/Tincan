@@ -5,6 +5,7 @@ mod assets;
 mod card;
 mod clock;
 mod cord;
+mod crop;
 mod gaze;
 mod hunt;
 mod input;
@@ -28,6 +29,7 @@ mod stitch;
 mod talk;
 mod theme;
 mod ui;
+mod unfold;
 mod writing;
 
 use futures::channel::mpsc::UnboundedReceiver;

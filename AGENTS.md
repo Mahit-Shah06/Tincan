@@ -48,8 +48,8 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/writing.rs`, `input.rs` | Writing, pasting and recording a message, and every field for text |
 | `app/src/hunt.rs`, `links.rs` | Searching a chat, and links in messages |
 | `app/src/side.rs` | Friends and groups beside a chat, and your status |
-| `app/src/sheet.rs`, `card.rs` | What opens over them: settings and sound, people and groups |
-| `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |
+| `app/src/sheet.rs`, `unfold.rs`, `card.rs` | What opens over them: settings and sound and the menu of their sections, people and groups |
+| `app/src/clock.rs`, `photo.rs`, `crop.rs` | Days and times, photos made small, and choosing the part of one to use |
 | `app/src/stitch.rs`, `linen.rs` | Drawing patches, letters and cloth as thread, and putting them on the screen |
 | `app/src/cord.rs` | The thread to someone in a conversation |
 | `app/src/reel.rs`, `gaze.rs` | Pictures that move, and looking at one up close |
