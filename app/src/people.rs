@@ -514,13 +514,19 @@ impl People {
         talk.list.remeasure_items(ix..ix + 1);
     }
 
+    pub fn who_is_online(&self, place: Place) -> String {
+        let faces = self.others(place);
+        let there = faces.iter().filter(|face| face.is_here()).count() + 1;
+        format!("{there} of {} online", faces.len() + 1)
+    }
+
     pub fn typing(&self, place: Place) -> Option<String> {
         let is_now = |since: &Instant| since.elapsed() < TYPES_FOR;
         let typing = self.typing.iter().filter(|((at, _), since)| *at == place && is_now(since));
         let names: Vec<_> = typing.map(|((_, id), _)| self.face(*id).name).collect();
         match (place, names.as_slice()) {
             (_, []) => None,
-            (Place::Peer(_), _) => Some("Writing".into()),
+            (Place::Peer(_), [one, ..]) => Some(format!("{one} is writing")),
             (_, [one]) => Some(format!("{one} is writing")),
             (_, several) => Some(format!("{} are writing", several.len())),
         }

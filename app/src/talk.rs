@@ -14,6 +14,8 @@ use tincan_core::{Command, EndpointId, Flow, Place, Reaction, Said, Standing, Tr
 const BAR: f32 = 64.;
 const WIDEST: Pixels = px(560.);
 const COLUMN: Pixels = px(880.);
+const WRITES: f32 = 24.;
+const STITCHES: usize = 3;
 const A_WHILE: u64 = 5 * 60 * 1000;
 const REACTIONS: [(Reaction, &str); 6] = [
     (Reaction::Heart, "Love it"),
@@ -82,7 +84,8 @@ impl Root {
         };
         let lines = div().absolute().inset_0().child(kept(&self.lines_pane, window));
         let lines = div().relative().flex_1().min_h_0().child(lines);
-        let talk = div().flex().flex_col().child(lines).children(inside);
+        let writes = self.who_writes(place, if panels { 14. } else { 28. }, cx);
+        let talk = div().flex().flex_col().child(lines).child(writes).children(inside);
         div()
             .id("talk")
             .relative()
@@ -116,6 +119,27 @@ impl Root {
                     .when(paned, |el| el.child(round_off(colors.tin)).child(seam(12., colors.ink.opacity(0.3)))),
             )
             .children(below)
+    }
+
+    fn who_writes(&self, place: Place, beside: f32, cx: &App) -> impl IntoElement + use<> {
+        let colors = palette(cx);
+        let who = self.people.typing(place);
+        let to = if who.is_some() { WRITES } else { 0. };
+        let row = div().w_full().max_w(COLUMN).px(px(beside)).children(who.map(|who| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .text_size(px(13.))
+                .line_height(px(WRITES))
+                .text_color(colors.soft)
+                .child(stitching(colors.thread, cx))
+                .child(div().min_w_0().truncate().child(who))
+        }));
+        let row = div().flex().flex_none().justify_center().overflow_hidden().child(row);
+        row.with_spring(place_key(place), SpringAnimation::new(gentle()).to(to), |el, tall: f32| {
+            el.h(px(tall.max(0.))).opacity((tall / WRITES).clamp(0., 1.))
+        })
     }
 
     pub fn lines(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -240,17 +264,15 @@ impl Root {
 
     fn names(&self, place: Place, faces: &[Face], narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = palette(cx);
-        let there = faces.iter().filter(|face| face.is_here()).count();
         let ringing = self.people.calls.get(&place).is_none_or(Vec::is_empty);
         let status = match (place, faces) {
-            _ if self.people.typing(place).is_some() => self.people.typing(place).unwrap_or_default(),
             _ if self.people.on_call == Some(place) && self.people.lost => "Reconnecting".to_owned(),
             (Place::Peer(_), _) if self.people.on_call == Some(place) && ringing => "Calling".to_owned(),
             (Place::Peer(_), [face]) => match face.handle() {
                 Some(handle) if !narrow => format!("{}, {handle}", face.status()),
                 _ => face.status().to_owned(),
             },
-            _ => format!("{there} of {} online", faces.len()),
+            _ => self.people.who_is_online(place),
         };
         let open = faces.iter().any(Face::is_open);
         let strength = match (place, faces) {
@@ -926,6 +948,31 @@ impl Root {
             .children(buttons)
             .into_any_element()
     }
+}
+
+fn place_key(place: Place) -> ElementId {
+    let key = match place {
+        Place::Peer(id) => format!("who-writes-{id}"),
+        Place::Group(id) => format!("who-writes-{id}"),
+    };
+    ElementId::Name(key.into())
+}
+
+fn stitching(color: Hsla, cx: &App) -> AnyElement {
+    let stitches = move |along: f32| {
+        (0..STITCHES).map(move |n| {
+            let part = (along * (STITCHES + 1) as f32 - n as f32).clamp(0., 1.);
+            let lifted = (part * std::f32::consts::PI).sin();
+            let stitch = div().w(px(8.)).h(px(3.)).rounded(px(1.5)).bg(color.opacity(0.45 + 0.55 * lifted));
+            stitch.relative().top(px(-4. * lifted))
+        })
+    };
+    let row = div().flex().flex_none().items_center().gap(px(3.));
+    if cx.reduce_motion() {
+        return row.children(stitches(0.)).into_any_element();
+    }
+    let sewing = Animation::new(Duration::from_millis(1100)).repeat().with_max_fps(30.);
+    row.with_animation("stitching", sewing, move |el, along| el.children(stitches(along))).into_any_element()
 }
 
 fn column(within: Div) -> Div {

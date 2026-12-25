@@ -156,7 +156,7 @@ impl Root {
                 let color = if status.is_some() { colors.good } else { colors.soft };
                 let status = status.unwrap_or_else(|| match there {
                     0 => "Nobody online".into(),
-                    there => format!("{there} of {} online", faces.len()),
+                    _ => self.people.who_is_online(place),
                 });
                 let figure = cluster(&faces, SIDE).when(there == 0, |el| el.opacity(0.5));
                 spot(
