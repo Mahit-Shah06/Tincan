@@ -57,7 +57,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/clock.rs`, `photo.rs`, `crop.rs` | Days and times, photos made small, and choosing the part of one to use |
 | `app/src/stitch.rs`, `linen.rs` | Drawing patches, letters and cloth as thread, and putting them on the screen |
 | `app/src/cord.rs` | The thread to someone in a conversation |
-| `app/src/reel.rs` | Pictures that move |
+| `app/src/reel.rs`, `gaze.rs` | Pictures that move, and looking at one up close |
 | `app/src/pc.rs`, `small.rs`, `over.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game, and the chat over it |
 | `app/src/keys.rs` | What only Linux does: keys that work from any window |
 | `app/src/android.rs`, `android/` | What only the phone does |

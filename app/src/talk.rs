@@ -999,6 +999,10 @@ impl Root {
             true => div().py(px(4.)).child(sewing(heard.unwrap_or(0.), colors.thread, colors.ink.opacity(0.35))),
             false => div().truncate().font_weight(FontWeight::SEMIBOLD).child(name),
         };
+        let kept = match &transfer.flow {
+            Flow::Kept(paths) if transfer.files == 1 => paths.first().cloned(),
+            _ => None,
+        };
         felt(14., cx)
             .w(px(400.))
             .max_w_full()
@@ -1012,7 +1016,16 @@ impl Root {
                 let picture =
                     img(ImageSource::Render(image)).id("picture").object_fit(ObjectFit::Contain).rounded(px(8.));
                 let picture = picture.absolute().inset_0().size_full();
-                div().relative().w_full().h(px(tall.min(320.))).child(picture)
+                div().id("look-closer").relative().w_full().h(px(tall.min(320.))).child(picture).children(kept.map(
+                    |path| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .id("closer")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |root, _, _, cx| root.gaze_at(key, path.clone(), cx)))
+                    },
+                ))
             }))
             .child(
                 div()
@@ -1076,11 +1089,11 @@ fn column(within: Div) -> Div {
 }
 
 #[cfg(not(target_os = "android"))]
-fn reveal(path: &std::path::Path, cx: &App) {
+pub fn reveal(path: &std::path::Path, cx: &App) {
     cx.reveal_path(path);
 }
 
 #[cfg(target_os = "android")]
-fn reveal(path: &std::path::Path, _: &App) {
+pub fn reveal(path: &std::path::Path, _: &App) {
     crate::android::open_file(path);
 }
