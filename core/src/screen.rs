@@ -52,6 +52,18 @@ const SETTLES_IN: Duration = Duration::from_secs(1);
 const FASTER_AFTER: Duration = Duration::from_secs(4);
 const FASTER_AT_LAST: Duration = Duration::from_secs(120);
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct Style {
+    smooth: bool,
+    pace: u32,
+}
+
+impl Style {
+    pub fn new(smooth: bool, pace: Option<u32>) -> Self {
+        Self { smooth, pace: pace.unwrap_or(if smooth { 60 } else { 30 }) }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Rung {
     pub widest: usize,
@@ -64,10 +76,10 @@ const fn rung(widest: usize, bitrate: u32, pace: u32) -> Rung {
 }
 
 const SHARP: [Rung; 9] = [
-    rung(2560, 20_000_000, 30),
-    rung(2560, 12_000_000, 30),
-    rung(1920, 8_000_000, 30),
-    rung(1600, 4_000_000, 30),
+    rung(2560, 20_000_000, 60),
+    rung(2560, 12_000_000, 60),
+    rung(1920, 8_000_000, 60),
+    rung(1600, 4_000_000, 60),
     rung(1280, 2_000_000, 30),
     rung(1280, 1_000_000, 30),
     rung(960, 500_000, 20),
@@ -403,7 +415,7 @@ struct Mirror {
 
 pub struct Share {
     viewers: Arc<Viewers>,
-    wanted: Arc<Mutex<Option<(What, bool)>>>,
+    wanted: Arc<Mutex<Option<(What, Style)>>>,
     mirrored: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 }
@@ -411,7 +423,7 @@ pub struct Share {
 impl Share {
     pub fn start(
         what: What,
-        smooth: bool,
+        style: Style,
         view: View,
         drew: impl Fn() + Send + 'static,
         ended: impl FnOnce(Result<()>) + Send + 'static,
@@ -422,12 +434,12 @@ impl Share {
         let (viewers, wanted, stop) = (share.viewers.clone(), share.wanted.clone(), share.stop.clone());
         std::thread::Builder::new()
             .name("tincan-screen".into())
-            .spawn(move || ended(record(what, smooth, &viewers, &wanted, &mirror, &stop)))?;
+            .spawn(move || ended(record(what, style, &viewers, &wanted, &mirror, &stop)))?;
         Ok(share)
     }
 
-    pub fn change(&self, what: What, smooth: bool) {
-        *self.wanted.lock().unwrap() = Some((what, smooth));
+    pub fn change(&self, what: What, style: Style) {
+        *self.wanted.lock().unwrap() = Some((what, style));
     }
 
     pub fn mirror(&self, on: bool) {
@@ -479,7 +491,7 @@ async fn send(conn: Connection, mut frames: mpsc::UnboundedReceiver<Bytes>) {
 }
 
 struct Film {
-    smooth: bool,
+    style: Style,
     at: usize,
     changed: Instant,
     strained: Instant,
@@ -490,9 +502,9 @@ struct Film {
 }
 
 impl Film {
-    fn new(smooth: bool, now: Instant) -> Self {
+    fn new(style: Style, now: Instant) -> Self {
         Self {
-            smooth,
+            style,
             at: BEGINS_AT,
             changed: now,
             strained: now,
@@ -504,7 +516,8 @@ impl Film {
     }
 
     fn rung(&self) -> Rung {
-        ladder(self.smooth)[self.at]
+        let rung = ladder(self.style.smooth)[self.at];
+        Rung { pace: rung.pace.min(self.style.pace), ..rung }
     }
 
     fn pause(&self) -> Duration {
@@ -521,7 +534,7 @@ impl Film {
         }
         let lasts = late || strain.is_some_and(|strain| strain.since >= self.changed + SETTLES_IN);
         let fits = strain.map_or(0, |strain| {
-            let fits = ladder(self.smooth).iter().position(|rung| rung.bitrate <= strain.affords);
+            let fits = ladder(self.style.smooth).iter().position(|rung| rung.bitrate <= strain.affords);
             fits.unwrap_or(LAST)
         });
         fits.clamp(self.at + usize::from(lasts), self.at + MOST_STEPS).min(LAST)
@@ -789,7 +802,7 @@ struct Recording<'a> {
 impl<'a> Recording<'a> {
     fn new(
         what: What,
-        smooth: bool,
+        style: Style,
         studio: Box<dyn Studio>,
         viewers: &'a Viewers,
         mirror: &'a Mirror,
@@ -797,8 +810,8 @@ impl<'a> Recording<'a> {
     ) -> Self {
         Self {
             what,
-            film: Film::new(smooth, now),
-            small: Film::new(smooth, now),
+            film: Film::new(style, now),
+            small: Film::new(style, now),
             small_due: now,
             studio,
             viewers,
@@ -832,7 +845,7 @@ impl<'a> Recording<'a> {
             return Ok(());
         }
         if self.film.adapt(now, all.strain, all.relayed) {
-            self.studio.tune(self.film.smooth, self.film.rung())?;
+            self.studio.tune(self.film.style.smooth, self.film.rung())?;
         }
         if !self.fit_small(now, split, &few) {
             return Ok(());
@@ -902,39 +915,40 @@ impl<'a> Recording<'a> {
         (self.film.fresh, self.split, self.can_split) = (true, false, true);
     }
 
-    fn change(&mut self, what: What, smooth: bool) -> Result<()> {
-        if smooth != self.film.smooth {
-            (self.film, self.small) = (Film::new(smooth, Instant::now()), Film::new(smooth, Instant::now()));
+    fn change(&mut self, what: What, style: Style) -> Result<()> {
+        if style.smooth != self.film.style.smooth {
+            (self.film, self.small) = (Film::new(style, Instant::now()), Film::new(style, Instant::now()));
         }
+        (self.film.style, self.small.style) = (style, style);
         self.what = what;
-        self.use_studio(studio(what, smooth, self.film.rung())?);
+        self.use_studio(studio(what, style.smooth, self.film.rung())?);
         Ok(())
     }
 }
 
 fn record(
     what: What,
-    smooth: bool,
+    style: Style,
     viewers: &Viewers,
-    wanted: &Mutex<Option<(What, bool)>>,
+    wanted: &Mutex<Option<(What, Style)>>,
     mirror: &Mirror,
     stop: &AtomicBool,
 ) -> Result<()> {
     let now = Instant::now();
-    let studio = studio(what, smooth, Film::new(smooth, now).rung())?;
-    let mut recording = Recording::new(what, smooth, studio, viewers, mirror, now);
+    let studio = studio(what, style.smooth, Film::new(style, now).rung())?;
+    let mut recording = Recording::new(what, style, studio, viewers, mirror, now);
     let mut due = Instant::now();
     while !stop.load(Relaxed) {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         due = Instant::now() + recording.film.pause();
         let change = wanted.lock().unwrap().take();
-        if let Some((what, smooth)) = change {
-            recording.change(what, smooth)?;
+        if let Some((what, style)) = change {
+            recording.change(what, style)?;
         }
         match recording.next() {
             Err(error) if recording.studio.can_fail() => {
                 log::warn!("the graphics card stopped recording: {error:#}");
-                let (smooth, rung) = (recording.film.smooth, recording.film.rung());
+                let (smooth, rung) = (recording.film.style.smooth, recording.film.rung());
                 recording.use_studio(Box::new(Plain::open(recording.what, smooth, rung)?));
             }
             went => went?,
@@ -1173,7 +1187,7 @@ mod tests {
     #[test]
     fn a_film_falls_to_what_fits_and_is_patient_after() {
         let mut now = Instant::now();
-        let mut film = Film::new(false, now);
+        let mut film = Film::new(Style::new(false, None), now);
         let strain = |affords, since| Some(Strain { affords, since });
         assert!(!film.adapt(now, strain(600_000, now), false));
         now += SLOWER_AFTER * 2;
@@ -1193,6 +1207,18 @@ mod tests {
         now += FASTER_AT_LAST * 2;
         assert!(!film.adapt(now, None, true));
         assert!(film.adapt(now, None, false) && film.at == THROUGH_A_RELAY - 1);
+    }
+
+    #[test]
+    fn a_chosen_pace_is_kept_unless_the_line_is_weak() {
+        let pace = |smooth, pace, at| {
+            let mut film = Film::new(Style::new(smooth, pace), Instant::now());
+            film.at = at;
+            film.rung().pace
+        };
+        assert_eq!([pace(false, None, 0), pace(true, None, 0)], [30, 60]);
+        assert_eq!([pace(false, Some(60), 0), pace(true, Some(15), 0)], [60, 15]);
+        assert_eq!([pace(false, Some(60), LAST), pace(true, Some(60), LAST)], [15, 15]);
     }
 
     #[derive(Default)]
@@ -1285,7 +1311,8 @@ mod tests {
             let mirror = Mirror { view: View::default(), wanted: Arc::default(), drew: Box::new(|| {}) };
             let studio = Box::new(Pretend(self.made.clone()));
             let viewers = std::mem::take(&mut self.viewers);
-            let mut recording = Recording::new(What::Screen(0), false, studio, &viewers, &mirror, self.now);
+            let mut recording =
+                Recording::new(What::Screen(0), Style::new(false, None), studio, &viewers, &mirror, self.now);
             for (part, lasts) in parts.iter().enumerate() {
                 let ends = self.now + *lasts;
                 while self.now < ends {

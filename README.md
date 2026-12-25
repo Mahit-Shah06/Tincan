@@ -33,11 +33,11 @@ waiting for a server: on your own network it goes as fast as the network does.
 ![A call with a shared screen, and the same call on a phone](assets/readme/call.webp)
 
 Talk with one person or a group, and show a window or the whole screen. **Sharp** keeps every letter clear. **Smooth**
-gives films and games 60 pictures a second. On Windows, the sound of what you share comes along. Everybody has a volume
-of their own, which you also find when you press their name, and it stays for the next call. You are in one call at a
-time: answering or joining another one ends the first. Noise stays out of your voice, and you can hear yourself before
-you call. A small picture shows you what you share, and messages appear over a screen you watch in full. When the
-network drops for a moment, the call holds on and comes back by itself.
+gives films and games 60 frames a second, and you can choose 15, 30 or 60 yourself. On Windows, the sound of what you
+share comes along. Everybody has a volume of their own, which you also find when you press their name, and it stays for
+the next call. You are in one call at a time: answering or joining another one ends the first. Noise stays out of your
+voice, and you can hear yourself before you call. A small picture shows you what you share, and messages appear over a
+screen you watch in full. When the network drops for a moment, the call holds on and comes back by itself.
 
 **The voice comes first.** When a line gets weak, the picture falls at once to what fits, down to a small one, and files
 in a call wait their turn. Whoever has the weak line gets a smaller picture of their own, everybody else keeps the good
@@ -51,10 +51,11 @@ in it.
 
 On Windows, Tincan stays out of the way of a game:
 
-- **Push to talk, mute and hear nobody** with any key or mouse button, inside the game.
+- **Push to talk, mute and hear nobody** with keys or mouse buttons of your own, inside a game or any other window. They
+  are under **Shortcuts** in the settings, and can be several at once, like `Ctrl+Shift+M`.
 - **Who is talking** shows over games that run borderless. Clicks go through it.
 - **Chat and calls inside the game** with `Shift+~`, or keys of your own. Write, answer or start a call, mute yourself,
-  show the game at 60 pictures a second, and hang up. Escape takes you back. While it is open, drag the chat and the
+  show the game at 60 frames a second, and hang up. Escape takes you back. While it is open, drag the chat and the
   voices to where you like them.
 - **Screens are recorded, packed and watched on the graphics card**, by the part made for video, so the processor is left
   to the game. Without such a card, the processor does it.

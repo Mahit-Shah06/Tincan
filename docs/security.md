@@ -37,7 +37,8 @@ picture you paste and what you say in a voice message are kept beside your messa
 ## Keys inside games
 
 On Windows, Tincan asks the system whether the keys you chose for talking, muting and hearing nobody are down, and only
-during a call. It does not look at any other key, except in the moment you choose one. It puts nothing into games.
+during a call. When one of them is pressed, it also asks for Shift, Ctrl and Alt. It does not look at any other key,
+except in the moment you choose one. It puts nothing into games.
 
 ## Your account
 

@@ -19,7 +19,7 @@ use std::{
     thread::{self, Thread},
     time::{Duration, Instant},
 };
-use tincan_core::{Command, Place, Play, Shortcut, What};
+use tincan_core::{Command, Cue, Place, Play, Shortcut, What};
 use tray_icon::{
     Icon, MouseButton as Button, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
@@ -262,10 +262,17 @@ fn key_name(key: u16) -> String {
 }
 
 fn shortcut_name(shortcut: Shortcut) -> String {
-    let Shortcut { key, shift, control, alt } = shortcut;
-    let with = [(control, CONTROL), (alt, ALT), (shift, SHIFT)].into_iter().filter(|(held, _)| *held);
-    let keys: Vec<_> = with.map(|(_, key)| key).chain([key]).map(key_name).collect();
+    let keys: Vec<_> = held_with(shortcut).chain([shortcut.key]).map(key_name).collect();
     keys.join(" + ")
+}
+
+fn held_with(Shortcut { shift, control, alt, .. }: Shortcut) -> impl Iterator<Item = u16> {
+    let with = [(control, CONTROL), (alt, ALT), (shift, SHIFT)];
+    with.into_iter().filter(|(held, _)| *held).map(|(_, key)| key)
+}
+
+fn is_held(shortcut: Shortcut) -> bool {
+    held_with(shortcut).all(is_down)
 }
 
 fn screen_of(window: HWND) -> Option<RECT> {
@@ -440,33 +447,32 @@ impl Root {
             News::Quit => cx.quit(),
             News::Chat if self.pc.over.is_some() => self.shut_chat(true, cx),
             News::Chat => self.open_chat(cx),
-            News::Key(key, true) if self.pc.picking == Some(Does::Chat) => self.pick_shortcut(key, cx),
-            News::Key(key, true) if self.pc.picking.is_some() => self.pick(key, cx),
-            News::Key(key, down) => self.pressed(key, down, cx),
+            News::Key(key, down) => match self.pc.picking {
+                Some(does) if down => self.pick(does, key, cx),
+                _ => self.pressed(key, down, cx),
+            },
         }
     }
 
-    fn pick(&mut self, key: u16, cx: &mut Context<Self>) {
-        let Some(does) = self.pc.picking.take() else { return };
-        self.change_play(|play| {
-            for other in [&mut play.talk, &mut play.mute, &mut play.deafen] {
-                other.take_if(|other| *other == key);
-            }
-            play.push |= does == Does::Talk;
-            if let Some(slot) = key_for(play, does) {
-                *slot = Some(key);
-            }
-        });
-        cx.notify();
-    }
-
-    fn pick_shortcut(&mut self, key: u16, cx: &mut Context<Self>) {
-        if key <= LAST_MOUSE_BUTTON || ONE_SIDE.contains(&key) || WINDOWS_KEYS.contains(&key) {
+    fn pick(&mut self, does: Does, key: u16, cx: &mut Context<Self>) {
+        let no_shortcut = ONE_SIDE.contains(&key) || WINDOWS_KEYS.contains(&key);
+        if does != Does::Talk && no_shortcut || does == Does::Chat && key <= LAST_MOUSE_BUTTON {
             return;
         }
         self.pc.picking = None;
         let shortcut = Shortcut { key, shift: is_down(SHIFT), control: is_down(CONTROL), alt: is_down(ALT) };
-        self.change_play(|play| play.chat = Some(shortcut));
+        self.change_play(|play| {
+            for other in [&mut play.mute, &mut play.deafen, &mut play.chat] {
+                other.take_if(|other| *other == shortcut || does == Does::Talk && other.key == key);
+            }
+            match shortcut_for(play, does) {
+                Some(slot) => {
+                    *slot = Some(shortcut);
+                    play.talk.take_if(|talk| *talk == key);
+                }
+                None => (play.push, play.talk) = (true, Some(key)),
+            }
+        });
         cx.notify();
     }
 
@@ -489,18 +495,34 @@ impl Root {
                 cx.background_executor().timer(LETS_GO).await;
                 this.update(cx, |root, _| root.handle.tell(Command::Hold(true))).ok();
             });
-        } else if down && play.mute == Some(key) {
-            self.toggle_mute(cx);
-        } else if down && play.deafen == Some(key) {
-            self.toggle_deaf(cx);
+            return;
         }
+        let shortcuts = [(Does::Mute, play.mute), (Does::Deafen, play.deafen)];
+        let shortcuts = shortcuts.into_iter().filter_map(|(does, shortcut)| Some((does, shortcut?)));
+        let pressed = shortcuts.filter(|(_, shortcut)| down && shortcut.key == key && is_held(*shortcut));
+        let closest = pressed.max_by_key(|(_, shortcut)| held_with(*shortcut).count());
+        let is_off = match closest {
+            Some((Does::Mute, _)) => {
+                self.toggle_mute(cx);
+                self.muted
+            }
+            Some(_) => {
+                self.toggle_deaf(cx);
+                self.deaf
+            }
+            None => return,
+        };
+        self.handle.tell(Command::Chime(if is_off { Cue::Off } else { Cue::On }));
     }
 
     pub fn watch_keys(&mut self) {
         let play = &self.people.saved.play;
         let look = match (self.pc.picking, self.people.on_call) {
             (Some(_), _) => Look::Any,
-            (_, Some(_)) => Look::For([play.talk.filter(|_| play.push), play.mute, play.deafen]),
+            (_, Some(_)) => {
+                let [mute, deafen] = [play.mute, play.deafen].map(|shortcut| shortcut.map(|shortcut| shortcut.key));
+                Look::For([play.talk.filter(|_| play.push), mute, deafen])
+            }
             _ => Look::Nothing,
         };
         let look = if look == Look::For([None; 3]) { Look::Nothing } else { look };
@@ -656,7 +678,7 @@ impl Root {
         false
     }
 
-    pub fn play(&self, cx: &mut Context<Self>) -> Div {
+    pub fn shortcuts(&self, cx: &mut Context<Self>) -> Div {
         let play = &self.people.saved.play;
         let push = switch("push", "Push to talk", play.push, cx).on_click(cx.listener(|root, _, _, cx| {
             let play = &root.people.saved.play;
@@ -671,16 +693,39 @@ impl Root {
             .on_click(cx.listener(|root, _, _, _| root.change_play(|play| play.bare = !play.bare)));
         let text = "A small list while a game fills the screen. Clicks go through it. A game that takes the screen for itself hides it: choose borderless in its settings.";
         let chat = "Opens the chat and the buttons of a call over the game, and closes them again. While it is open, drag it and the voices to where you like them.";
-        let key = |key: Option<u16>| key.map(key_name);
-        let inside = "Works inside a game too. Mouse buttons on the side are fine.";
         div()
             .flex()
             .flex_col()
             .gap(px(20.))
-            .child(row(about("Push to talk", "Others hear you only while you hold a key.", cx), push))
-            .child(self.key_row(Does::Talk, "Key to talk", inside, key(play.talk), cx))
-            .child(self.key_row(Does::Mute, "Key to mute yourself", inside, key(play.mute), cx))
-            .child(self.key_row(Does::Deafen, "Key to hear nobody", inside, key(play.deafen), cx))
+            .child(row(
+                about(
+                    "Push to talk",
+                    "Others hear you only while you hold a key. The keys work in a call, whichever window you are in.",
+                    cx,
+                ),
+                push,
+            ))
+            .child(self.key_row(
+                Does::Talk,
+                "Talk",
+                "One key, or a mouse button on the side.",
+                play.talk.map(key_name),
+                cx,
+            ))
+            .child(self.key_row(
+                Does::Mute,
+                "Mute yourself",
+                "One key, or several like Ctrl + Shift + M. You hear a short tone.",
+                play.mute.map(shortcut_name),
+                cx,
+            ))
+            .child(self.key_row(
+                Does::Deafen,
+                "Hear nobody",
+                "One key, or several. You hear a short tone.",
+                play.deafen.map(shortcut_name),
+                cx,
+            ))
             .child(self.key_row(Does::Chat, "Chat inside games", chat, play.chat.map(shortcut_name), cx))
             .child(row(about("Show who talks over games", text, cx), small))
     }
@@ -705,9 +750,9 @@ impl Root {
         let forget = has_key.then(|| {
             icon_button(("forget", does as usize), "x", "Use no key", cx).on_click(cx.listener(
                 move |root, _, _, cx| {
-                    root.change_play(|play| match key_for(play, does) {
-                        Some(key) => *key = None,
-                        None => play.chat = None,
+                    root.change_play(|play| match shortcut_for(play, does) {
+                        Some(shortcut) => *shortcut = None,
+                        None => play.talk = None,
                     });
                     cx.notify();
                 },
@@ -747,11 +792,11 @@ impl Root {
     }
 }
 
-fn key_for(play: &mut Play, does: Does) -> Option<&mut Option<u16>> {
+fn shortcut_for(play: &mut Play, does: Does) -> Option<&mut Option<Shortcut>> {
     match does {
-        Does::Talk => Some(&mut play.talk),
+        Does::Talk => None,
         Does::Mute => Some(&mut play.mute),
         Does::Deafen => Some(&mut play.deafen),
-        Does::Chat => None,
+        Does::Chat => Some(&mut play.chat),
     }
 }
