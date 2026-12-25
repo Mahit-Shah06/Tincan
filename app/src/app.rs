@@ -4,6 +4,7 @@ use crate::hunt::Hunt;
 use crate::input::{FieldEvent, TextField};
 use crate::linen::{Places, patch, seam, show_photo};
 use crate::links::open_link;
+use crate::offline::Drift;
 use crate::pane::{Pane, Part};
 use crate::people::{Face, People, TYPES_FOR, now};
 use crate::photo::{self, Previews};
@@ -68,6 +69,7 @@ pub struct Root {
     pub popped: usize,
     pub controls: bool,
     pub hiding: Task<()>,
+    pub drift: Drift,
     pub level: f32,
     second: u64,
     pub list: Option<usize>,
@@ -196,6 +198,7 @@ impl Root {
             popped: 0,
             controls: true,
             hiding: Task::ready(()),
+            drift: Drift::default(),
             level: 0.,
             second: 0,
             list: None,
@@ -369,6 +372,7 @@ impl Root {
                 }
                 return;
             }
+            Event::Reach(reach) => self.reached(*reach, cx),
             Event::Refused(why) => self.account_refused(why.clone(), cx),
             Event::Renewed => {
                 self.account_settled(cx);
@@ -953,7 +957,7 @@ impl Root {
         let wide = (window.viewport_size().width - px(24.)).min(px(380.));
         div()
             .absolute()
-            .top(px(48.) + edges(window).top)
+            .top(px(48.) + edges(window).top + self.drift_room())
             .right(px(12.))
             .w(wide)
             .flex()
@@ -1155,6 +1159,7 @@ impl Render for Root {
             .text_size(px(15.))
             .line_height(px(21.))
             .when(has_titlebar(window), |el| el.child(self.titlebar(window, cx)))
+            .child(self.drift_bar(window, cx))
             .children(self.call_elsewhere(window, cx))
             .child(
                 div()

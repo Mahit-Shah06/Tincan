@@ -12,6 +12,7 @@ mod input;
 mod keys;
 mod linen;
 mod links;
+mod offline;
 #[cfg(windows)]
 mod over;
 mod pane;

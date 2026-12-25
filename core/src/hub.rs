@@ -135,6 +135,7 @@ pub enum Account {
 pub enum Command {
     Rename(String),
     Online(bool),
+    Retry,
     Hide(bool),
     Mood(Mood),
     Nick(EndpointId, String),
@@ -1111,6 +1112,8 @@ impl Hub {
                 }
                 self.keep_and_tell();
             }
+            Command::Retry if self.reach == Reach::Trying => self.visit_desk(),
+            Command::Retry => {}
             Command::Hide(hidden) => {
                 self.saved.hidden = hidden;
                 return self.reopen().await;
