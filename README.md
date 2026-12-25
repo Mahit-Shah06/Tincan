@@ -147,6 +147,7 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
   there the next time you open Tincan.
 - Android shows screens and plays their sound, but does not share its own.
 - On Wayland, the system chooses what can be shared.
+- On Linux, the graphics card packs a shared screen when its VA-API driver is installed. Otherwise the processor does it.
 - Keys do not reach Tincan from a game that runs as administrator, unless Tincan does too.
 
 ## Build it

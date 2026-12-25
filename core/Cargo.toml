@@ -34,6 +34,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi
 tokio-websockets = { version = "0.13", features = ["client", "getrandom", "ring", "rustls-webpki-roots"] }
 xcap = "0.11"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
 windows = { version = "0.62", features = [

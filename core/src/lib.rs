@@ -14,6 +14,8 @@ mod screen;
 pub mod sticker;
 mod talks;
 mod tape;
+#[cfg(target_os = "linux")]
+mod vaapi;
 mod voice;
 mod wire;
 

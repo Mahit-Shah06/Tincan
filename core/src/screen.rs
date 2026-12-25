@@ -169,7 +169,13 @@ fn small(image: RgbaImage) -> Option<Arc<Picture>> {
     miniature(&mut Resizer::new(), image.into_raw(), width, height, SMALL).ok().map(Arc::new)
 }
 
-fn miniature(resizer: &mut Resizer, pixels: Vec<u8>, width: usize, height: usize, widest: usize) -> Result<Picture> {
+pub(crate) fn miniature(
+    resizer: &mut Resizer,
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+    widest: usize,
+) -> Result<Picture> {
     let (mut bgra, (width, height)) = fit(resizer, pixels, width, height, widest)?;
     bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
     Ok(Picture { width: width as u32, height: height as u32, bgra })
@@ -619,13 +625,13 @@ fn recorder(monitor: &Monitor) -> Result<(VideoRecorder, FrameReceiver)> {
     Ok(monitor.video_recorder()?)
 }
 
-enum Feed {
+pub(crate) enum Feed {
     Screen(VideoRecorder, FrameReceiver),
     Window(Window, Vec<u8>),
 }
 
 impl Feed {
-    fn open(what: What) -> Result<Self> {
+    pub(crate) fn open(what: What) -> Result<Self> {
         match what {
             What::Screen(id) => {
                 let monitors = Monitor::all().context("The screen cannot be seen.")?;
@@ -641,7 +647,7 @@ impl Feed {
         }
     }
 
-    fn next(&mut self) -> Result<Option<(Vec<u8>, usize, usize)>> {
+    pub(crate) fn next(&mut self) -> Result<Option<(Vec<u8>, usize, usize)>> {
         match self {
             Self::Screen(_, frames) => match frames.recv_timeout(QUIET) {
                 Ok(frame) => Ok(Some((frame.raw, frame.width as usize, frame.height as usize))),
@@ -804,6 +810,11 @@ fn studio(what: What, smooth: bool, rung: Rung) -> Result<Box<dyn Studio>> {
     match crate::graphics::Card::open(what, rung) {
         Ok(card) => return Ok(Box::new(card)),
         Err(error) => log::warn!("the graphics card does not record: {error:#}"),
+    }
+    #[cfg(target_os = "linux")]
+    match crate::vaapi::ready() {
+        Ok(card) => return Ok(Box::new(card(what, rung)?)),
+        Err(error) => log::info!("the graphics card does not record: {error:#}"),
     }
     Ok(Box::new(Plain::open(what, smooth, rung)?))
 }
