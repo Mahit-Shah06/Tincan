@@ -370,7 +370,12 @@ impl People {
             What::Text(said, text) if self.me != Some(said.from) => Some(text.to_string()),
             What::File(key) => {
                 let transfer = self.moving.get(key).map(|moving| &moving.transfer).filter(|transfer| !transfer.mine)?;
-                Some(if transfer.voice().is_some() { "Sent you a voice message" } else { "Sent you files" }.into())
+                let sent = match transfer.voice() {
+                    Some(_) => "Sent you a voice message",
+                    None if transfer.is_sticker() => "Sent you a sticker",
+                    None => "Sent you files",
+                };
+                Some(sent.into())
             }
             _ => None,
         })

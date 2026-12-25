@@ -110,6 +110,15 @@ impl Transfer {
         let [name] = &self.names[..] else { return None };
         tape::length(name).filter(|_| self.files == 1 && self.bytes <= tape::MOST_BYTES)
     }
+
+    pub fn is_sticker(&self) -> bool {
+        let [name] = &self.names[..] else { return false };
+        self.files == 1 && self.bytes <= crate::sticker::LARGEST_STICKER && crate::sticker::is_sticker(name)
+    }
+
+    fn is_small_talk(&self) -> bool {
+        self.voice().is_some() || self.is_sticker()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1761,7 +1770,7 @@ impl Hub {
                 let place = Place::Peer(id);
                 let transfer =
                     Transfer { key, place, mine: false, names, files, bytes, at: now(), flow: Flow::Offered };
-                let wanted = self.saved.takes(id) || self.saved.knows(id) && transfer.voice().is_some();
+                let wanted = self.saved.takes(id) || self.saved.knows(id) && transfer.is_small_talk();
                 self.begin(transfer, Arc::default());
                 if wanted {
                     self.take(key, true);
@@ -2275,8 +2284,11 @@ impl Hub {
 
     fn receive(&self, key: TransferKey, job: &mut Job, mark: Mark, digest: Option<[u8; 32]>) {
         let note = digest.is_none().then(|| self.note(key));
-        let into =
-            if job.transfer.voice().is_some() { self.folder.join("voices") } else { self.saved.downloads.clone() };
+        let into = match &job.transfer {
+            transfer if transfer.voice().is_some() => self.folder.join("voices"),
+            transfer if transfer.is_sticker() => self.folder.join("stuck"),
+            _ => self.saved.downloads.clone(),
+        };
         let (intake, writing) = files::intake(into, mark, digest, note);
         job.intake = Some(intake);
         job.transfer.flow = Flow::Going;

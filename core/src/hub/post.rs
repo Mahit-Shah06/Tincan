@@ -109,7 +109,7 @@ impl Hub {
                 self.drop_fetches(id);
             }
         }
-        let ours = ["voices", "pasted"].map(|name| self.folder.join(name));
+        let ours = ["voices", "pasted", "stuck"].map(|name| self.folder.join(name));
         self.talks
             .paths(place)
             .into_iter()
@@ -191,7 +191,7 @@ impl Hub {
         let files = kept.transfer(place, mark, self.me());
         self.keep_letter(place, kept);
         let Place::Group(group) = place else { return };
-        let wanted = |files: Transfer| files.voice().is_some() || self.saved.takes(letter.from);
+        let wanted = |files: Transfer| files.is_small_talk() || self.saved.takes(letter.from);
         if letter.from != self.me() && files.is_some_and(wanted) {
             self.due.insert((group, mark), HashSet::new());
             self.fetch(group, mark);

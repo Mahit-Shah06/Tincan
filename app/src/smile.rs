@@ -1,5 +1,6 @@
 use crate::app::Root;
 use crate::input::{FieldEvent, TextField};
+use crate::sticker::{Sticker, forget};
 use crate::theme::palette;
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -34,6 +35,8 @@ pub struct Tray {
     find: Entity<TextField>,
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
+    sticks: bool,
+    pub stickers: Vec<Sticker>,
     _found: Subscription,
 }
 
@@ -53,7 +56,7 @@ fn rows(find: &str) -> Vec<Row> {
 
 impl Root {
     pub fn emojis(&self, cx: &mut Context<Self>) -> Div {
-        let open = icon_button("emojis", "smile", "Emojis", cx)
+        let open = icon_button("emojis", "smile", "Emojis and stickers", cx)
             .on_click(cx.listener(|root, _, window, cx| root.open_tray(window, cx)));
         div().relative().flex_none().child(open).children(self.tray.as_ref().map(|tray| {
             let behind = div()
@@ -85,6 +88,14 @@ impl Root {
         let list = uniform_list("tray", rows.len(), move |shown, _, cx| {
             shown.map(|ix| root.update(cx, |root, cx| root.row_of_emojis(&rows[ix], cx))).collect()
         });
+        let page = |label: &'static str, sticks: bool| {
+            chip(label, label, tray.sticks == sticks, cx).on_click(cx.listener(move |root, _, _, cx| {
+                if let Some(tray) = &mut root.tray {
+                    tray.sticks = sticks;
+                }
+                cx.notify();
+            }))
+        };
         div()
             .occlude()
             .w(px(TILE * ACROSS as f32 + 22.))
@@ -98,8 +109,16 @@ impl Root {
             .border_color(colors.ink.opacity(0.18))
             .text_color(colors.ink)
             .shadow_lg()
-            .child(div().px(px(12.)).py(px(8.)).rounded(RADIUS).bg(colors.ink.opacity(0.08)).child(tray.find.clone()))
-            .child(div().relative().h(px(TALL)).child(list.track_scroll(&tray.scroll).size_full()).children(nothing))
+            .child(div().flex().gap(px(6.)).child(page("Emojis", false)).child(page("Stickers", true)))
+            .map(|el| match tray.sticks {
+                true => el.child(div().h(px(TALL + 48.)).child(self.stickers(&tray.stickers, cx))),
+                false => {
+                    let field = div().px(px(12.)).py(px(8.)).rounded(RADIUS).bg(colors.ink.opacity(0.08));
+                    let list = list.track_scroll(&tray.scroll).size_full();
+                    el.child(field.child(tray.find.clone()))
+                        .child(div().relative().h(px(TALL)).child(list).children(nothing))
+                }
+            })
             .with_spring("tray", SpringAnimation::new(lively()).to(1.).from(0.), |el, shown: f32| {
                 el.relative().top(px((1. - shown) * 22.)).opacity(shown.clamp(0., 1.))
             })
@@ -152,12 +171,20 @@ impl Root {
             cx.notify();
         });
         window.focus(&find.focus_handle(cx), cx);
-        self.tray = Some(Tray { find, rows: rows(""), scroll: UniformListScrollHandle::new(), _found: found });
+        let scroll = UniformListScrollHandle::new();
+        self.tray = Some(Tray { find, rows: rows(""), scroll, sticks: false, stickers: Vec::new(), _found: found });
+        self.load_stickers(cx);
         cx.notify();
     }
 
+    pub fn drop_tray(&mut self, cx: &mut App) -> bool {
+        let Some(tray) = self.tray.take() else { return false };
+        forget(tray.stickers, cx);
+        true
+    }
+
     pub fn close_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tray.take().is_some() {
+        if self.drop_tray(cx) {
             window.focus(&self.composer.focus_handle(cx), cx);
             cx.notify();
         }
