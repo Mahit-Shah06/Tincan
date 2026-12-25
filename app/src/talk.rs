@@ -139,7 +139,16 @@ impl Root {
             let hint = div().min_w_0().max_w(px(380.)).text_center().text_color(palette(cx).soft).child(hint);
             div().absolute().inset_0().flex().items_center().justify_center().p(px(30.)).child(hint)
         });
-        div().relative().size_full().child(entries).children(hint).into_any_element()
+        div()
+            .id("lines")
+            .relative()
+            .size_full()
+            .on_mouse_move(cx.listener(Self::drag_message))
+            .on_mouse_up(MouseButton::Left, cx.listener(|root, _, window, cx| root.let_go(window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|root, _, window, cx| root.let_go(window, cx)))
+            .child(entries)
+            .children(hint)
+            .into_any_element()
     }
 
     fn head(
@@ -544,6 +553,9 @@ impl Root {
                     .children(quote)
                     .child(linked(mark, text.clone()))
                     .on_click(cx.listener(move |root, _, _, cx| {
+                        if root.was_swiped(mark) {
+                            return;
+                        }
                         root.picked = (root.picked != Some(mark)).then_some(mark);
                         root.people.talk(place).list.remeasure();
                         cx.notify();
@@ -593,17 +605,24 @@ impl Root {
             .when(mine, |el| el.flex_row_reverse())
             .when(in_group && !mine, |el| el.child(beside(from)))
             .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .when(mine, |el| el.items_end())
-                    .when(!mine, |el| el.items_start())
-                    .gap(px(4.))
-                    .children(named.map(|name| div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(name)))
-                    .child(content)
-                    .children(below),
+                self.swiped(
+                    &entry.what,
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .when(mine, |el| el.items_end())
+                        .when(!mine, |el| el.items_start())
+                        .gap(px(4.))
+                        .children(
+                            named.map(|name| div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(name)),
+                        )
+                        .child(content)
+                        .children(below),
+                    cx,
+                ),
             );
+        let row = self.swiping(place, &entry.what, row, cx);
         let row = match ix + 1 == talk.entries.len() {
             true => arriving(("arriving", entry.at), row).into_any_element(),
             false => row.into_any_element(),
