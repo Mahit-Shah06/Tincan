@@ -49,7 +49,7 @@ impl Root {
     pub fn talk_page(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = palette(cx);
         let faces = self.people.others(place);
-        let lines: Vec<_> = faces.iter().filter_map(|face| self.people.line(face)).collect();
+        let lines: Vec<_> = faces.iter().filter_map(|face| self.people.line(place, face)).collect();
         if let Some(cords) = &self.cords {
             cords.update(cx, |cords, cx| cords.show(lines, cx));
         }
@@ -222,8 +222,8 @@ impl Root {
                 .child(act)
         });
         head.h(px(BAR + strip) + above)
-            .child(patches)
             .children(self.cords.clone().map(|cords| div().absolute().inset_0().child(cords)))
+            .child(patches)
             .children(middle)
     }
 
