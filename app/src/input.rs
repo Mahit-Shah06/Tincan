@@ -230,6 +230,10 @@ impl TextField {
         cx.notify();
     }
 
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, text, window, cx);
+    }
+
     pub fn hint(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
         if self.placeholder != placeholder {
             self.placeholder = placeholder;

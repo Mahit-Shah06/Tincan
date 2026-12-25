@@ -50,6 +50,7 @@ pub struct Root {
     pub places: Places,
     pub cords: Option<Entity<Cords>>,
     pub composer: Entity<TextField>,
+    pub tray: Option<crate::smile::Tray>,
     pub find_field: Entity<TextField>,
     pub sheet: Option<Sheet>,
     pub unfolded: bool,
@@ -182,6 +183,7 @@ impl Root {
             places: Places::default(),
             cords: None,
             composer,
+            tray: None,
             find_field,
             sheet: None,
             unfolded: false,
@@ -590,6 +592,7 @@ impl Root {
             self.find_field.update(cx, |field, cx| field.set_text("", window, cx));
         }
         self.page = page;
+        self.tray = None;
         self.picked = None;
         self.folding = None;
         self.hunt = None;
@@ -1159,6 +1162,8 @@ impl Render for Root {
                     root.fold(cx);
                 } else if root.sheet.is_some() {
                     root.close_sheet(cx);
+                } else if root.tray.is_some() {
+                    root.close_tray(window, cx);
                 } else if root.hunt.is_some() {
                     root.end_hunt(window, cx);
                 } else if root.recording.is_some() {
