@@ -384,8 +384,13 @@ impl People {
         self.talk(place).add(now().saturating_sub(MOMENT), What::Note(text));
     }
 
-    pub fn line(&self, face: &Face) -> Option<Line> {
+    fn talks_in(&self, place: Place, id: EndpointId) -> bool {
+        self.on_call == Some(place) && self.calls.get(&place).is_some_and(|people| people.contains(&id))
+    }
+
+    pub fn line(&self, place: Place, face: &Face) -> Option<Line> {
         let reach = match face.standing {
+            _ if self.talks_in(place, face.id) => Reach::Whole,
             Standing::Open => Reach::Whole,
             Standing::Calling | Standing::Waiting => Reach::Thrown,
             Standing::Asking | Standing::Away(_) => return None,
