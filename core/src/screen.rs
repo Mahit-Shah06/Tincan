@@ -30,6 +30,7 @@ pub const SCREEN: u8 = 2;
 pub(crate) const SMALL: usize = 480;
 const LARGEST: usize = 8 * 1024 * 1024;
 const MOST_WAITING: usize = 60;
+#[cfg(any(windows, target_os = "macos"))]
 const FASTEST: u32 = 60;
 const SLICE: u32 = 200_000;
 const MOST_THREADS: usize = 4;
