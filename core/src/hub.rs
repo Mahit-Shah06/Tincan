@@ -181,6 +181,7 @@ pub enum Command {
     Fold(bool),
     Chime(Cue),
     Hush(bool),
+    Rush(bool),
     Volume(EndpointId, Kind, f32),
     Devices,
     Sound(Choice),
@@ -1295,6 +1296,10 @@ impl Hub {
                 self.keep_and_tell();
             }
             Command::Chime(cue) => self.chime(cue),
+            Command::Rush(rushes) => {
+                self.saved.rushes = rushes;
+                self.keep_and_tell();
+            }
             Command::Hush(hushed) => {
                 self.saved.hushed = hushed;
                 self.keep_and_tell();

@@ -212,9 +212,9 @@ impl Root {
             .when(self.people.is_quiet(place), |el| el.child(icon("bell-off", 15., night().soft)))
             .when(unread > 0, |el| el.child(badge(unread, cx).flex_none()))
             .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(night().thread.opacity(0.4)))
             .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
-                root.go(Some(place), window, cx);
-                root.send(place, paths.paths().to_vec(), cx);
+                root.dropped(place, paths, window, cx);
             }))
     }
 

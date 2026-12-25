@@ -98,9 +98,8 @@ impl Root {
                     .pr(GAP)
                     .pb(GAP + edges(window).bottom)
             })
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(colors.thread.opacity(0.12)))
-            .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, _, cx| {
-                root.send(place, paths.paths().to_vec(), cx);
+            .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
+                root.dropped(place, paths, window, cx);
             }))
             .child(
                 div()
@@ -116,6 +115,7 @@ impl Root {
                     .children(self.closed_screens(place, cx))
                     .children(self.own_screen(place, window, cx))
                     .child(self.beside_screens(place, talk, window, cx))
+                    .children(cx.has_active_drag().then(|| self.drop_hint(place, cx)))
                     .when(paned, |el| el.child(round_off(colors.tin)).child(seam(12., colors.ink.opacity(0.3)))),
             )
             .children(below)
@@ -867,6 +867,11 @@ impl Root {
             icon_button("stop", "x", "Stop", cx)
                 .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Stop(key))))
         });
+        let place = transfer.place;
+        let erase = (transfer.mine && group && !stoppable).then(|| {
+            icon_button("erase-file", "trash-2", "Delete for everyone", cx)
+                .on_click(cx.listener(move |root, _, _, _| root.handle.tell(Command::Erase(place, key.id))))
+        });
         let hold = match transfer.flow {
             Flow::Going => Some(("pause", "Pause", Command::Pause as fn(TransferKey) -> Command)),
             Flow::Paused => Some(("play", "Go on", Command::Resume as fn(TransferKey) -> Command)),
@@ -945,7 +950,8 @@ impl Root {
                             .child(div().text_size(px(13.)).line_height(px(18.)).text_color(colors.soft).child(status)),
                     )
                     .children(hold)
-                    .children(stop),
+                    .children(stop)
+                    .children(erase),
             )
             .children(bar)
             .children(takers)

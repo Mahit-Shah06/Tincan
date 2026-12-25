@@ -22,6 +22,8 @@ waiting for a server: on your own network it goes as fast as the network does.
 
 - **It finishes.** A lost connection, a pause or a restart of the computer does not start a file over. It goes on where
   it stopped.
+- **You have the last word.** What you drop on a chat waits above the field until you press Enter, unless the settings say
+  to send it at once. A file you sent to a group can be deleted for everyone.
 - **It waits.** A file for a friend who is away stays on your computer, and goes once you are both online.
 - **It opens.** Press **Open** on a file you got, and the app you use for it shows it. Programs, scripts and other files
   that can run something are shown in their folder instead.

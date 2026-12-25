@@ -135,8 +135,7 @@ impl Root {
         }))
         .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)))
         .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
-            root.go(Some(place), window, cx);
-            root.send(place, paths.paths().to_vec(), cx);
+            root.dropped(place, paths, window, cx);
         }))
         .into_any_element()
     }
@@ -170,8 +169,7 @@ impl Root {
                 )
                 .on_click(cx.listener(move |root, _, window, cx| root.go(Some(place), window, cx)))
                 .on_drop::<ExternalPaths>(cx.listener(move |root, paths: &ExternalPaths, window, cx| {
-                    root.go(Some(place), window, cx);
-                    root.send(place, paths.paths().to_vec(), cx);
+                    root.dropped(place, paths, window, cx);
                 }))
                 .into_any_element()
             })
