@@ -6,7 +6,7 @@ use crate::ui::*;
 use gpui::{prelude::*, *};
 use image::{Frame, RgbaImage};
 use std::{collections::HashMap, sync::Arc, time::Duration};
-use tincan_core::{Command, EndpointId, Place, View};
+use tincan_core::{Command, EndpointId, Place, Preview, View};
 
 const SIDE: Pixels = px(372.);
 const RIM: Pixels = px(8.);
@@ -48,6 +48,10 @@ impl Screens {
 
     pub fn is_empty(&self) -> bool {
         self.open().next().is_none()
+    }
+
+    pub fn any(&self) -> bool {
+        self.own.is_some() || !self.is_empty()
     }
 
     pub fn has(&self, id: EndpointId) -> bool {
@@ -101,6 +105,7 @@ impl Screens {
 impl Root {
     pub fn fill(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.filling = on;
+        self.own_fills &= on;
         if window.is_fullscreen() != on {
             window.toggle_fullscreen();
         }
@@ -112,8 +117,21 @@ impl Root {
         if let Some(place) = self.page.filter(|_| !on && window.is_window_active()) {
             self.people.talk(place).unread = 0;
         }
+        self.preview_own(window);
         self.show_controls(cx);
         cx.notify();
+    }
+
+    pub fn fill_own(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.own_fills, self.unseen) = (true, false);
+        self.fill(true, window, cx);
+    }
+
+    pub fn stop_filling_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shows = if self.own_fills { self.screens.own.is_some() } else { !self.screens.is_empty() };
+        if self.filling && !shows {
+            self.fill(false, window, cx);
+        }
     }
 
     pub fn pop(&mut self, place: Place, from: EndpointId, name: String, text: &str, cx: &mut Context<Self>) {
@@ -143,8 +161,11 @@ impl Root {
     }
 
     pub fn preview_own(&self, window: &Window) {
-        let on = self.sharing.is_some() && !self.unseen && window.is_window_active();
-        self.handle.tell(Command::Preview(on));
+        self.handle.tell(Command::Preview(match self.sharing {
+            Some(_) if self.own_fills => Preview::Whole,
+            Some(_) if !self.unseen && window.is_window_active() => Preview::Small,
+            _ => Preview::Off,
+        }));
     }
 
     fn show_controls(&mut self, cx: &mut Context<Self>) {
@@ -192,9 +213,7 @@ impl Root {
 
     fn close_screen(&mut self, id: EndpointId, closed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.screens.close(id, closed, cx);
-        if self.screens.is_empty() && self.filling {
-            self.fill(false, window, cx);
-        }
+        self.stop_filling_nothing(window, cx);
         cx.notify();
     }
 
@@ -217,7 +236,8 @@ impl Root {
             renew(own, window, cx);
             own.1.clone()
         });
-        let picture = shown.map(|image| img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(px(8.)));
+        let round = if self.own_fills { Pixels::ZERO } else { px(8.) };
+        let picture = shown.map(|image| img(ImageSource::Render(image)).object_fit(ObjectFit::Contain).rounded(round));
         div().relative().size_full().children(picture.map(|picture| picture.absolute().inset_0().size_full()))
     }
 
@@ -257,10 +277,14 @@ impl Root {
     }
 
     pub fn own_screen(&self, place: Place, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        if self.people.on_call != Some(place) || !self.screens.is_empty() {
+        if self.filling || self.people.on_call != Some(place) || !self.screens.is_empty() {
             return None;
         }
-        let mirror = self.mirror(160., window, cx)?;
+        let mirror = pressable(div().id("fill-own"), "Fill the screen with yours", cx)
+            .flex_none()
+            .rounded(px(10.))
+            .child(self.mirror(160., window, cx)?)
+            .on_click(cx.listener(|root, _, window, cx| root.fill_own(window, cx)));
         let hide = button("hide-own", "Hide", Tone::Quiet, cx)
             .on_click(cx.listener(|root, _, window, cx| root.hide_own(window, cx)));
         let text = "What others see. This picture rests while you are in another window, theirs goes on.";
@@ -277,9 +301,9 @@ impl Root {
             .right(px(4.))
             .size(px(30.))
             .bg(palette(cx).paper)
+            .occlude()
             .on_click(cx.listener(|root, _, window, cx| root.hide_own(window, cx)));
-        let tile = div()
-            .id("own-screen")
+        let tile = pressable(div().id("own-screen"), "Fill the screen with yours", cx)
             .occlude()
             .absolute()
             .rounded(px(10.))
@@ -287,7 +311,8 @@ impl Root {
             .border_color(white().opacity(0.35))
             .shadow_lg()
             .child(mirror)
-            .child(hide);
+            .child(hide)
+            .on_click(cx.listener(|root, _, window, cx| root.fill_own(window, cx)));
         Some(tile)
     }
 
@@ -360,7 +385,8 @@ impl Root {
     }
 
     pub fn filled(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let place = self.people.on_call.filter(|_| self.filling && !self.screens.is_empty())?;
+        let place = self.people.on_call.filter(|_| self.filling && (self.own_fills || !self.screens.is_empty()))?;
+        let pane = if self.own_fills { &self.own_pane } else { &self.pictures_pane };
         let controls = self.controls.then(|| {
             let controls =
                 felt(18., cx).id("filled-controls").occlude().p(px(10.)).child(self.call_controls(place, cx));
@@ -373,7 +399,7 @@ impl Root {
                 .justify_center()
                 .child(arriving("controls-in", controls))
         });
-        let own = if self.controls { self.own_tile(window, cx) } else { None };
+        let own = if self.controls && !self.own_fills { self.own_tile(window, cx) } else { None };
         let own = own.map(|own| own.top(px(24.) + edges(window).top).right(px(24.) + edges(window).right));
         let stage = div()
             .id("filled")
@@ -381,7 +407,7 @@ impl Root {
             .absolute()
             .inset_0()
             .bg(palette(cx).stage)
-            .child(div().absolute().inset_0().child(kept(&self.pictures_pane, window)))
+            .child(div().absolute().inset_0().child(kept(pane, window)))
             .on_mouse_move(cx.listener(|root, _, _, cx| root.show_controls(cx)))
             .on_click(cx.listener(|root, _, _, cx| {
                 if root.controls && cfg!(target_os = "android") {

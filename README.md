@@ -36,8 +36,9 @@ Talk with one person or a group, and show a window or the whole screen. **Sharp*
 gives films and games 60 frames a second, and you can choose 15, 30 or 60 yourself. On Windows, the sound of what you
 share comes along. Everybody has a volume of their own, which you also find when you press their name, and it stays for
 the next call. You are in one call at a time: answering or joining another one ends the first. Noise stays out of your
-voice, and you can hear yourself before you call. A small picture shows you what you share, and messages appear over a
-screen you watch in full. When the network drops for a moment, the call holds on and comes back by itself.
+voice, and you can hear yourself before you call. A small picture shows you what you share and fills the screen with a
+click, and messages appear over a screen you watch in full. When the network drops for a moment, the call holds on and
+comes back by itself.
 
 **The voice comes first.** When a line gets weak, the picture falls at once to what fits, down to a small one, and files
 in a call wait their turn. Whoever has the weak line gets a smaller picture of their own, everybody else keeps the good

@@ -28,6 +28,6 @@ pub use safety::{Safety, safety};
 pub use saved::{
     Choice, Friend, Group, LARGEST_PHOTO, LONGEST_LINE, List, MOST_MEMBERS, Mood, Play, Profile, Saved, Shortcut,
 };
-pub use screen::{Picture, Source, View, What};
+pub use screen::{Picture, Preview, Source, View, What};
 pub use talks::{Reaction, Said, Shown};
 pub use voice::{Cue, Device, Kind};
