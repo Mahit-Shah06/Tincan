@@ -14,6 +14,8 @@ icons![
     "arrow-up",
     "bell-off",
     "check",
+    "chevron-down",
+    "chevron-right",
     "circle-check",
     "clipboard-paste",
     "clock",

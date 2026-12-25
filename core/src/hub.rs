@@ -179,6 +179,7 @@ pub enum Command {
     Hold(bool),
     Play(Play),
     Fold(bool),
+    Tuck(bool),
     Chime(Cue),
     Hush(bool),
     Volume(EndpointId, Kind, f32),
@@ -1292,6 +1293,10 @@ impl Hub {
             }
             Command::Fold(folded) => {
                 self.saved.folded = folded;
+                self.keep_and_tell();
+            }
+            Command::Tuck(tucked) => {
+                self.saved.tucked = tucked;
                 self.keep_and_tell();
             }
             Command::Chime(cue) => self.chime(cue),
