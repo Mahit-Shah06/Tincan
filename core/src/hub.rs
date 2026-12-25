@@ -2088,12 +2088,13 @@ impl Hub {
             return;
         };
         let (view, out, events) = (View::default(), peer.out.clone(), self.events.clone());
+        let drawn = events.clone();
         self.tell(Event::Screen(id, Some(view.clone())));
         tokio::spawn(async move {
             let drew = move |fresh| {
                 out.send(Message::Seen).ok();
                 if fresh {
-                    events.unbounded_send(Event::Drawn(id)).ok();
+                    drawn.unbounded_send(Event::Drawn(id)).ok();
                 }
             };
             if let Err(error) = screen::watch(stream, view, drew).await {
