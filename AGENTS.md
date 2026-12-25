@@ -47,6 +47,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/pane.rs` | Parts of the window that are drawn only when they change |
 | `app/src/writing.rs`, `input.rs` | Writing, pasting and recording a message, and every field for text |
 | `app/src/hunt.rs`, `links.rs` | Searching a chat, and links in messages |
+| `app/src/offline.rs` | The bar that says you are not connected |
 | `app/src/side.rs` | Friends and groups beside a chat, and your status |
 | `app/src/sheet.rs`, `card.rs` | What opens over them: settings and sound, people and groups |
 | `app/src/clock.rs`, `photo.rs` | Days and times, and photos made small |

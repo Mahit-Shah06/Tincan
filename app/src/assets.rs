@@ -53,6 +53,7 @@ icons![
     "user-plus",
     "users",
     "volume-2",
+    "wifi-off",
     "x",
 ];
 
