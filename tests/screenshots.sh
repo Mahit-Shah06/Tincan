@@ -28,12 +28,12 @@ watched() {
 }
 
 audible() {
-    timeout 6 parecord --device=ear.monitor --file-format=wav "$out/heard.wav"
+    timeout 6 parecord --device=ear.monitor --file-format=wav "$out/$1.wav"
     local loudest
-    loudest=$(ffmpeg -hide_banner -i "$out/heard.wav" -af volumedetect -f null - 2>&1 | grep -o "max_volume: [-0-9.]*" | cut -d' ' -f2)
-    echo "The call is at most ${loudest:-nothing} dB loud"
+    loudest=$(ffmpeg -hide_banner -i "$out/$1.wav" -af volumedetect -f null - 2>&1 | grep -o "max_volume: [-0-9.]*" | cut -d' ' -f2)
+    echo "$2 is at most ${loudest:-nothing} dB loud"
     if [ -z "$loudest" ] || [ "${loudest%.*}" -lt -35 ]; then
-        echo "::error::Nothing is heard on a call"
+        echo "::error::Nothing is heard: $2"
         failed=1
     fi
 }
@@ -152,7 +152,7 @@ act key Escape
 click 1118 68
 sleep 5
 shoot 06-call
-audible
+audible heard "The call"
 click 1114 142
 sleep 2
 shoot 06-screen-filled
@@ -177,7 +177,7 @@ click 724 160
 sleep 2
 shoot 08-connected
 click 1144 747
-sleep 3
+sleep 5
 shoot 08-recording
 click 1144 747
 click 640 747
@@ -188,8 +188,10 @@ shoot 08-two-lines
 act key Return
 sleep 1
 shoot 08-voice-and-link
-act key ctrl+f
-act type --delay 15 "film"
+click 803 573
+audible voice-message "The voice message"
+click 1012 76
+act type --delay 15 "songs"
 sleep 1
 shoot 08-search
 act key Escape
