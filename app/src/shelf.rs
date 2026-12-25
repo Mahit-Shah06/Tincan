@@ -58,7 +58,7 @@ impl Root {
                     .when(!own.is_empty(), |el| el.child(self.shelf("Your devices", own, window, cx)))
                     .when(!online.is_empty(), |el| el.child(self.shelf("Online", online, window, cx)))
                     .when(!groups.is_empty(), |el| el.child(spread("Groups", groups, cx)))
-                    .when(!away.is_empty(), |el| el.child(self.shelf("Offline", away, window, cx))),
+                    .children(self.offline(away, sought.is_some(), window, cx)),
             );
         div()
             .id("shelf")
@@ -96,6 +96,18 @@ impl Root {
     fn shelf(&self, name: &'static str, faces: Vec<Face>, window: &Window, cx: &mut Context<Self>) -> Div {
         let faces: Vec<_> = faces.into_iter().map(|face| self.on_cloth(face, window, cx)).collect();
         spread(name, faces, cx)
+    }
+
+    fn offline(&self, away: Vec<Face>, sought: bool, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let many = away.len();
+        let faces = self.tuck_away(away, sought);
+        let faces: Vec<_> = faces.into_iter().map(|face| self.on_cloth(face, window, cx)).collect();
+        if many == 0 || sought {
+            return (many > 0).then(|| spread("Offline", faces, cx));
+        }
+        let name = heading("Offline", cx);
+        let name = div().flex().child(self.tuck_button(name, palette(cx).soft, many, cx));
+        Some(under(name, faces))
     }
 
     fn on_cloth(&self, face: Face, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -394,11 +406,11 @@ fn spot(
 }
 
 fn spread(name: &'static str, patches: Vec<AnyElement>, cx: &App) -> Div {
-    div()
-        .max_w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(heading(name, cx))
-        .child(div().flex().flex_wrap().gap_x(px(10.)).gap_y(px(20.)).children(patches))
+    under(heading(name, cx), patches)
+}
+
+fn under(name: impl IntoElement, patches: Vec<AnyElement>) -> Div {
+    let patches =
+        (!patches.is_empty()).then(|| div().flex().flex_wrap().gap_x(px(10.)).gap_y(px(20.)).children(patches));
+    div().max_w_full().flex().flex_col().gap(px(16.)).child(name).children(patches)
 }

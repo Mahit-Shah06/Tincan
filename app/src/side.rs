@@ -54,6 +54,34 @@ impl Root {
             }))
     }
 
+    pub fn tuck_away(&self, away: Vec<Face>, sought: bool) -> Vec<Face> {
+        let stays = |face: &Face| {
+            let place = Place::Peer(face.id);
+            self.page == Some(place) || self.people.unread(place) > 0
+        };
+        away.into_iter().filter(|face| sought || !self.people.saved.tucked || stays(face)).collect()
+    }
+
+    pub fn tuck_button(&self, name: AnyElement, ink: Hsla, many: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tucked = self.people.saved.tucked;
+        let label = if tucked { "Show who is offline" } else { "Hide who is offline" };
+        pressable(div().id("tuck"), label, cx)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(9.))
+            .hover(|s| s.opacity(0.8))
+            .active(|s| s.opacity(0.6))
+            .child(name)
+            .child(div().text_size(px(13.)).text_color(ink).child(many.to_string()))
+            .child(icon(if tucked { "chevron-right" } else { "chevron-down" }, 16., ink))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                root.people.saved.tucked = !tucked;
+                root.handle.tell(Command::Tuck(!tucked));
+                cx.notify();
+            }))
+    }
+
     pub fn search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.is_some() && !self.has_side(window) {
             self.go(None, window, cx);
@@ -86,16 +114,25 @@ impl Root {
         let groups = groups.filter(|group| sought.as_ref().is_none_or(|sought| group.is_called(sought)));
         let groups: Vec<_> = groups.map(|group| self.group_line(Place::Group(group.id), cx)).collect();
         let here: Vec<_> = here.into_iter().map(|face| self.person_line(face, cx)).collect();
-        let gone: Vec<_> = gone.into_iter().map(|face| self.person_line(face, cx)).collect();
         let nobody = groups.is_empty() && here.is_empty() && gone.is_empty();
+        let many = gone.len();
+        let gone = self.tuck_away(gone, sought.is_some());
+        let gone: Vec<_> = gone.into_iter().map(|face| self.person_line(face, cx)).collect();
+        let named = |name: &'static str| {
+            let name = div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(night.soft).child(name);
+            name.into_any_element()
+        };
+        let offline = (many > 0).then(|| {
+            let heading = match sought.is_some() {
+                true => div().px(px(10.)).pb(px(4.)).child(named("Offline")),
+                false => {
+                    div().flex().px(px(8.)).pb(px(2.)).child(self.tuck_button(named("Offline"), night.soft, many, cx))
+                }
+            };
+            div().flex().flex_col().gap(px(1.)).child(heading).children(gone)
+        });
         let part = |name: &'static str, lines: Vec<Stateful<Div>>| {
-            let heading = div()
-                .px(px(10.))
-                .pb(px(4.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(night.soft)
-                .child(name);
+            let heading = div().px(px(10.)).pb(px(4.)).child(named(name));
             (!lines.is_empty()).then(|| div().flex().flex_col().gap(px(1.)).child(heading).children(lines))
         };
         let look_up = sought.filter(|name| is_username(name) && self.people.online == Reach::Online).map(|name| {
@@ -131,7 +168,7 @@ impl Root {
             .gap(px(16.))
             .children(part("Groups", groups))
             .children(part("Online", here))
-            .children(part("Offline", gone))
+            .children(offline)
             .when(nobody, |el| el.child(div().px(px(10.)).text_color(night.soft).child("Nobody here is called that.")))
             .children(look_up);
         div()

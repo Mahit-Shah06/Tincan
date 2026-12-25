@@ -196,6 +196,7 @@ pub struct Saved {
     pub nicks: HashMap<EndpointId, String>,
     pub play: Play,
     pub folded: bool,
+    pub tucked: bool,
     pub quiet: HashSet<Place>,
     pub rushes: bool,
 }
