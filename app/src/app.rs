@@ -897,7 +897,7 @@ impl Root {
         let wide = (window.viewport_size().width - px(24.)).min(px(380.));
         div()
             .absolute()
-            .top(px(48.) + edges(window).top)
+            .top(px(48.) + edges(window).top + self.drift_room())
             .right(px(12.))
             .w(wide)
             .flex()

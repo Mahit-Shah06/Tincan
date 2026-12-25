@@ -16,6 +16,10 @@ pub struct Drift {
 }
 
 impl Root {
+    pub fn drift_room(&self) -> Pixels {
+        if self.drift.adrift { px(TALL) } else { Pixels::ZERO }
+    }
+
     pub fn reached(&mut self, reach: Reach, cx: &mut Context<Self>) {
         match reach {
             Reach::Trying if self.drift.adrift || self.drift.waiting.is_some() => {}
