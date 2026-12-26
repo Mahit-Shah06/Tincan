@@ -120,7 +120,7 @@ if [ -n "${TINCAN_SERVER:-}" ]; then
 fi
 close
 unset TINCAN_SERVER
-printf '{"name":"Asha","greeted":true,"downloads":"%s"}' "$work/Asha/downloads" >"$work/Asha/tincan.json"
+printf '{"name":"Asha","greeted":true,"asks_first":true,"downloads":"%s"}' "$work/Asha/downloads" >"$work/Asha/tincan.json"
 
 peer Ben
 peer Chidi

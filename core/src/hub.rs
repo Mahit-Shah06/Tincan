@@ -1180,7 +1180,7 @@ impl Hub {
                 return self.reopen().await;
             }
             Command::Renew(renews) => {
-                self.saved.renews = renews;
+                self.saved.asks_first = !renews;
                 self.keep_and_tell();
             }
             Command::Mood(mood) => self.change_mood(mood),

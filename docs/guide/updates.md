@@ -27,7 +27,7 @@ Each file is there with its SHA-256, a fingerprint that changes completely if on
 Tincan, GitHub
 Tincan -> GitHub: Which version is the newest?
 GitHub -> Tincan: 1.5.0
-Tincan: Newer than mine. Show it, and wait for Update to be pressed
+Tincan: Newer than mine. Go on, or wait for Update to be pressed
 Tincan -> GitHub: The seal, please
 Tincan: Does the signature fit? Does it say 1.5.0?
 Tincan -> GitHub: Now the file
@@ -51,7 +51,7 @@ If anything fails on the way, the old one gets its name back.
 
 ## Without being asked
 
-On Windows and Linux there is a switch in the settings, **Update by itself**. It is off until you turn it on. With it, nobody has to press Update: Tincan gets the new version, checks it in just the same way and puts it in place. It does not restart on its own, so no call is cut off. The new one is there the next time you open Tincan, or at once when you press **Restart**.
+On Windows and Linux there is a switch in the settings, **Update by itself**. It is on until you turn it off. With it, nobody has to press Update: Tincan gets the new version, checks it in just the same way and puts it in place. It does not restart on its own, so no call is cut off. The new one is there the next time you open Tincan, or at once when you press **Restart**.
 
 ## On other systems
 

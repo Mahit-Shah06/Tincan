@@ -10,7 +10,7 @@ What Tincan protects, how, and where it stops. Last reviewed on 25 December 2026
 | The username server (`server/`, on Cloudflare) | Your username, name, line and photo, the public keys of your devices, when you are online, your IP address, and whose devices look for whom | Your password, files, messages, calls, screens |
 | Tincan's own relay, and the public ones run by n0 | The IP addresses and keys of two devices that look for each other. When their networks allow no direct path, also when and how much they send | Anything readable: messages, files, calls and screens are encrypted on your device, and only the other person can open them |
 | A relay that you or a friend runs | The same as Tincan's own | The same |
-| GitHub | Your IP address, when Tincan starts and every six hours, to ask which version is the newest, and when you press **Update** | Who you are: nothing else is sent, and nothing at all while you are set to be offline |
+| GitHub | Your IP address, when Tincan starts and every six hours, to ask which version is the newest, and when Tincan gets an update | Who you are: nothing else is sent, and nothing at all while you are set to be offline |
 | A website that somebody sends you a link to | Your IP address, and that the link was shown, once you see the message. Nothing with **Show what links lead to** off, or while you are set to be offline | Who you are, who sent it, and anything else in the chat |
 | Someone on the same Wi-Fi | Your name, key and local address, unless **Hide on this network** is on | Anything readable |
 | Someone who only knows your username | Your name, your line and your photo | Your key, your IP address, or whether you are online, until you let them in |
@@ -101,11 +101,11 @@ A **link** holds the key itself, so it needs no such check when it reached you s
 
 ## Updates
 
-Nothing is installed before you press **Update**, or turn on **Update by itself**, which does the same without asking and
-is off until you do. Then Tincan gets a list of the files in that version and their SHA-256,
+On Windows and Linux, a new version is installed without asking, unless you switch off **Update by itself**. Then, and on
+Android, nothing is installed before you press **Update**. Either way, Tincan gets a list of the files in that version and their SHA-256,
 and takes it only if it is signed with a key that is on neither GitHub nor the server. The file has to match the list, and
 the version has to be newer than yours. So someone who breaks into the GitHub account can offer a file on the page, but not
-put it on a computer through **Update**. On Android the phone also checks that the app is signed like the one you have.
+put it on a computer through an update. On Android the phone also checks that the app is signed like the one you have.
 
 ## Known limits
 

@@ -154,10 +154,10 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
   [guide](docs/guide/connecting.md#a-relay-of-your-own) says how to run one.
 - Files in a group start over when Tincan is closed. Files between two people go on.
 - Tincan asks GitHub every six hours whether there is a newer version, and tells you. **Check for updates** in the
-  settings asks right away, and **What is new** shows what changed. Press **Update**, and it gets it, checks
-  that it is ours and opens again. Android asks you before it installs, and macOS opens the page. Nothing is installed
-  before you press, unless you turn on **Update by itself** in the settings on Windows or Linux. Then a new version is
-  there the next time you open Tincan.
+  settings asks right away, and **What is new** shows what changed. On Windows and Linux it
+  gets the new version by itself, checks that it is ours, and has it ready the next time you open Tincan, or when you
+  press **Restart**. Switch off **Update by itself** in the settings, and nothing is installed before you press
+  **Update**. Android always asks you first, and macOS opens the page.
 - Android shows screens and plays their sound, but does not share its own.
 - On Wayland, the system chooses what can be shared.
 - On Linux, the graphics card packs a shared screen when its VA-API driver is installed. Otherwise the processor does it.

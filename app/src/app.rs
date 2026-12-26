@@ -28,7 +28,7 @@ const MISSED: u64 = 15_000;
 const SETTLES: Duration = Duration::from_millis(1200);
 const LATEST: &str = "https://github.com/SpreadSheets600/Tincan/releases/latest";
 const NOTES: &str = "https://github.com/SpreadSheets600/Tincan/releases/tag/v";
-pub const RENEWS: bool = CAN_UPDATE && cfg!(not(target_os = "android"));
+pub const RENEWS: bool = CAN_UPDATE && cfg!(not(any(target_os = "android", debug_assertions)));
 pub const UPDATES: &str = if CAN_UPDATE { "Update" } else { "Get it" };
 pub const STARTS: &str = if cfg!(target_os = "android") {
     "Your phone asks whether to install it."
@@ -639,7 +639,7 @@ impl Root {
     pub fn renew(&mut self, cx: &mut Context<Self>) {
         if let Some(version) = self.newer.clone()
             && RENEWS
-            && self.people.saved.renews
+            && !self.people.saved.asks_first
             && self.coming.is_none()
         {
             self.unasked = true;

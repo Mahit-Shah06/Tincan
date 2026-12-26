@@ -626,17 +626,23 @@ impl Root {
         };
         let notes =
             button("notes", "What is new", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.show_notes(cx)));
+        let colors = palette(cx);
+        let bar = self
+            .coming
+            .filter(|_| self.ready.is_none())
+            .map(|part| sewing(f32::from(part) / 100., colors.thread, colors.ink.opacity(0.35)));
         let version = div()
             .flex()
             .flex_col()
             .gap(px(12.))
             .child(about(ours, news, cx))
+            .children(bar)
             .child(div().flex().flex_wrap().gap(px(8.)).children(act).child(notes));
-        let renews = self.people.saved.renews;
+        let renews = !self.people.saved.asks_first;
         let renew = RENEWS.then(|| {
             let turn = switch("renew", "Update by itself", renews, cx).on_click(cx.listener(move |root, _, _, cx| {
                 root.handle.tell(Command::Renew(!renews));
-                root.people.saved.renews = !renews;
+                root.people.saved.asks_first = renews;
                 root.renew(cx);
             }));
             let says = "Gets a new version when there is one, and uses it the next time Tincan opens.";
