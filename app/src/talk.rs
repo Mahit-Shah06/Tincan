@@ -77,7 +77,7 @@ impl Root {
             .children(self.drafting(place, cx))
             .children(self.attachments(cx))
             .child(self.writing(place, can_write, cx))
-            .when(!panels, |el| el.flex_1().max_w(COLUMN));
+            .when(!panels, |el| el.flex_1().min_w_0().max_w(COLUMN));
         let centred = |composer: Div| div().flex().flex_none().justify_center().child(composer);
         let (inside, below) = match (panels, paned) {
             (true, _) => (Some(composer), None),
