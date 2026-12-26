@@ -668,12 +668,7 @@ impl Root {
         hide(window);
         if !self.people.saved.play.told {
             self.change_play(|play| play.told = true);
-            cx.show_system_notification(SystemNotification {
-                tag: "hidden".into(),
-                title: "Tincan keeps running".into(),
-                body: "Friends still reach you. Open or quit it with the icon by the clock.".into(),
-                actions: Vec::new(),
-            });
+            self.tell_it_stays(cx);
         }
         false
     }

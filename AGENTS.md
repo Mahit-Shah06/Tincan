@@ -34,6 +34,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/files.rs` | Sending and keeping files |
 | `core/src/disk.rs` | The one thread that writes |
 | `core/src/voice.rs` | A call: microphone, echo, Opus, lost packets, speaker |
+| `core/src/hush.rs` | Taking noise out of a voice, on processors quick enough for it |
 | `core/src/overhear.rs` | The sound of a window or of the computer, on Windows |
 | `core/src/tape.rs` | Voice messages |
 | `core/src/screen.rs` | Recording, encoding and watching a screen |
@@ -60,7 +61,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/cord.rs` | The thread to someone in a conversation |
 | `app/src/reel.rs`, `gaze.rs` | Pictures that move, and looking at one up close |
 | `app/src/pc.rs`, `small.rs`, `over.rs` | What only Windows does: keys inside games, the icon by the clock, who talks over a game, and the chat over it |
-| `app/src/keys.rs`, `login.rs` | What only Linux does: keys that work from any window, opening the one that runs, and starting with the computer |
+| `app/src/keys.rs`, `login.rs`, `perch.rs` | What only Linux does: keys that work from any window, opening the one that runs, starting with the computer, and the icon by the clock |
 | `app/src/android.rs`, `android/` | What only the phone does |
 | `server/` | The username server: `bun run deploy` puts it on Cloudflare, together with the website |
 | `site/index.html`, `landing.ts` | The front page of the website |

@@ -98,7 +98,16 @@ pub struct Root {
     silence: Task<()>,
     missed: HashMap<Place, (EndpointId, bool)>,
     settling: Task<()>,
-    _watching: Vec<Subscription>,
+    pub shown: Option<AnyWindowHandle>,
+    pub awake: bool,
+    #[cfg(target_os = "linux")]
+    pub perched: bool,
+    #[cfg(target_os = "linux")]
+    pub waits: bool,
+    #[cfg(target_os = "linux")]
+    pub opening: bool,
+    watching: Vec<Subscription>,
+    _quitting: Subscription,
 }
 
 fn is_missed(at: u64) -> bool {
@@ -114,55 +123,23 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
-                if this.update_in(cx, |root, window, cx| root.hear(event, window, cx)).is_err() {
+                let Ok(shown) = this.read_with(cx, |root, _| root.shown) else { return };
+                let mut event = Some(event);
+                let mut hear = |window: Option<&mut Window>, cx: &mut App| {
+                    let Some(event) = event.take() else { return Ok(()) };
+                    this.update(cx, |root, cx| root.hear(event, window, cx))
+                };
+                let heard = shown.and_then(|shown| shown.update(cx, |_, window, cx| hear(Some(window), cx)).ok());
+                if heard.unwrap_or_else(|| cx.update(|cx| hear(None, cx))).is_err() {
                     return;
                 }
             }
         })
         .detach();
-        follow_system(window.appearance(), cx);
         let composer = cx.new(|cx| TextField::long("Write something", cx));
         let find_field = cx.new(|cx| TextField::new("Friend or username", cx));
-        let watching = vec![
-            cx.subscribe_in(&composer, window, |root: &mut Self, _, event, window, cx| match event {
-                FieldEvent::Submitted if root.put_mention(window, cx) => cx.notify(),
-                FieldEvent::Submitted => root.say_it(window, cx),
-                FieldEvent::Changed => {
-                    root.look_for_mention(cx);
-                    root.tell_typing(cx);
-                }
-                FieldEvent::Steered(by) => root.steer_mention(*by, cx),
-                FieldEvent::Pasted(item) => root.paste(item, cx),
-            }),
-            cx.subscribe_in(&find_field, window, |root: &mut Self, field, event, window, cx| {
-                let text = field.read(cx).text().to_owned();
-                if matches!(event, FieldEvent::Submitted) || text.trim().parse::<Link>().is_ok() {
-                    root.find(&text, window, cx);
-                }
-                cx.notify();
-            }),
-            cx.observe_window_activation(window, |root, window, cx| {
-                if let Some(place) = root.reading(window) {
-                    root.people.talk(place).unread = 0;
-                    cx.notify();
-                }
-                if root.sharing.is_some() {
-                    root.preview_own(window);
-                    cx.notify();
-                }
-            }),
-            cx.observe_window_appearance(window, |_, window, cx| {
-                follow_system(window.appearance(), cx);
-                cx.notify();
-            }),
-            cx.on_focus_lost(window, |root, window, cx| window.focus(&root.focus, cx)),
-            cx.on_app_quit(|root, _| {
-                let closed = root.handle.quit();
-                async move { drop(closed.await) }
-            }),
-        ];
         #[cfg(windows)]
         {
             let root = cx.weak_entity();
@@ -175,10 +152,12 @@ impl Root {
             });
         }
         #[cfg(target_os = "linux")]
-        Self::hear_keys(&home, window, cx);
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        Self {
+        Self::hear_keys(&home, cx);
+        let quitting = cx.on_app_quit(|root, _| {
+            let closed = root.handle.quit();
+            async move { drop(closed.await) }
+        });
+        let mut root = Self {
             handle,
             home,
             side_pane: Pane::new(Part::Side, cx),
@@ -198,7 +177,7 @@ impl Root {
             sheet: None,
             unfolded: false,
             hovered: None,
-            focus,
+            focus: cx.focus_handle(),
             muted: false,
             deaf: false,
             #[cfg(windows)]
@@ -239,12 +218,76 @@ impl Root {
             silence: Task::ready(()),
             missed: HashMap::new(),
             settling: Task::ready(()),
-            _watching: watching,
+            shown: None,
+            awake: false,
+            #[cfg(target_os = "linux")]
+            perched: false,
+            #[cfg(target_os = "linux")]
+            waits: crate::login::starts_hidden(),
+            #[cfg(target_os = "linux")]
+            opening: false,
+            watching: Vec::new(),
+            _quitting: quitting,
+        };
+        root.attach(window, cx);
+        #[cfg(target_os = "linux")]
+        {
+            if root.waits {
+                window.on_next_frame(|window, _| window.minimize_window());
+            }
+            root.settle(cx);
         }
+        root
     }
 
-    fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        let looking_at = self.chatting().or(self.reading(window));
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = Some(window.window_handle());
+        #[cfg(target_os = "linux")]
+        {
+            self.opening = false;
+        }
+        self.awake = window.is_window_active();
+        follow_system(window.appearance(), cx);
+        self.watching = vec![
+            cx.subscribe_in(&self.composer, window, |root: &mut Self, _, event, window, cx| match event {
+                FieldEvent::Submitted if root.put_mention(window, cx) => cx.notify(),
+                FieldEvent::Submitted => root.say_it(window, cx),
+                FieldEvent::Changed => {
+                    root.look_for_mention(cx);
+                    root.tell_typing(cx);
+                }
+                FieldEvent::Steered(by) => root.steer_mention(*by, cx),
+                FieldEvent::Pasted(item) => root.paste(item, cx),
+            }),
+            cx.subscribe_in(&self.find_field, window, |root: &mut Self, field, event, window, cx| {
+                let text = field.read(cx).text().to_owned();
+                if matches!(event, FieldEvent::Submitted) || text.trim().parse::<Link>().is_ok() {
+                    root.find(&text, window, cx);
+                }
+                cx.notify();
+            }),
+            cx.observe_window_activation(window, |root, window, cx| {
+                root.awake = window.is_window_active();
+                if let Some(place) = root.reading() {
+                    root.people.talk(place).unread = 0;
+                    cx.notify();
+                }
+                if root.sharing.is_some() {
+                    root.preview_own();
+                    cx.notify();
+                }
+            }),
+            cx.observe_window_appearance(window, |_, window, cx| {
+                follow_system(window.appearance(), cx);
+                cx.notify();
+            }),
+            cx.on_focus_lost(window, |root, window, cx| window.focus(&root.focus, cx)),
+        ];
+        window.focus(&self.resting(cx), cx);
+    }
+
+    fn hear(&mut self, event: Event, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let looking_at = self.chatting().or(self.reading());
         let (before, was_on) = match &event {
             Event::Call { place, .. } => (self.people.in_room(*place), self.people.on_call == Some(*place)),
             _ => (0, false),
@@ -252,7 +295,7 @@ impl Root {
         self.people.hear(&event, looking_at);
         match &event {
             Event::Ready(me, saved) => {
-                if !saved.greeted {
+                if let Some(window) = window.filter(|_| !saved.greeted) {
                     self.open_account(Purpose::Enter(Account::New), window, cx);
                 }
                 self.me = Some(*me);
@@ -261,7 +304,10 @@ impl Root {
             Event::Profile(id, profile) => show_photo(*id, photo::show(&profile.photo), cx),
             Event::Person { id, standing: Standing::Open, .. } => {
                 let place = Place::Peer(*id);
-                if self.page.is_none() && !self.people.saved.knows(*id) {
+                if let Some(window) = window
+                    && self.page.is_none()
+                    && !self.people.saved.knows(*id)
+                {
                     self.go(Some(place), window, cx);
                 }
                 let face = self.people.face(*id);
@@ -287,20 +333,20 @@ impl Root {
             }
             Event::Person { id, standing: Standing::Asking, .. } => {
                 let name = self.people.face(*id).name;
-                self.alert(format!("ask-{id}"), format!("{name} wants to connect"), "", window, cx);
+                self.alert(format!("ask-{id}"), format!("{name} wants to connect"), "", cx);
             }
             Event::Said(said) => {
                 let mine = Some(said.from) == self.me;
                 let calls_me = !mine && self.mentions_me(said.place, &said.text);
                 let is_heard = !mine && (calls_me || !self.people.is_quiet(said.place));
                 if is_heard && is_missed(said.at) {
-                    self.miss(said.place, said.from, calls_me, window, cx);
+                    self.miss(said.place, said.from, calls_me, cx);
                 } else if is_heard {
                     let name = match calls_me {
                         true => format!("{} mentioned you", self.people.face(said.from).name),
                         false => self.people.face(said.from).name,
                     };
-                    self.alert(format!("text-{}", said.from), name.clone(), &said.text, window, cx);
+                    self.alert(format!("text-{}", said.from), name.clone(), &said.text, cx);
                     self.pop(said.place, said.from, name, &said.text, cx);
                 }
                 let ids = match mine {
@@ -327,7 +373,7 @@ impl Root {
                     && !self.people.is_quiet(transfer.place)
                     && is_missed(transfer.at) =>
             {
-                self.miss(transfer.place, transfer.key.peer, false, window, cx);
+                self.miss(transfer.place, transfer.key.peer, false, cx);
             }
             Event::Transfer(transfer)
                 if !transfer.mine && transfer.flow == Flow::Offered && !self.people.is_quiet(transfer.place) =>
@@ -344,7 +390,7 @@ impl Root {
                     true => format!("{name} sends you files"),
                     false => format!("{name} wants to send you files"),
                 };
-                self.alert(format!("file-{}", transfer.key.id), title.clone(), &about, window, cx);
+                self.alert(format!("file-{}", transfer.key.id), title.clone(), &about, cx);
                 self.pop(transfer.place, transfer.key.peer, title, &about, cx);
             }
             #[cfg(target_os = "android")]
@@ -359,7 +405,7 @@ impl Root {
                 if self.people.on_call.is_none() {
                     self.sharing = None;
                     self.screens.change_own(None, cx);
-                    self.stop_filling_nothing(window, cx);
+                    self.stop_filling_nothing(window.as_deref_mut(), cx);
                 }
                 match self.people.in_room(*place) {
                     after if was_on && after > before => self.handle.tell(Command::Chime(Cue::Joined)),
@@ -370,14 +416,14 @@ impl Root {
                     people.first().filter(|_| self.people.ringing().is_some_and(|(at, _)| at == *place))
                 {
                     let title = format!("{} is calling", self.people.face(*first).name);
-                    self.alert("call".into(), title, "", window, cx);
+                    self.alert("call".into(), title, "", cx);
                 }
                 if let (Place::Group(id), [first, ..], 0) = (*place, people.as_slice(), before)
                     && !self.people.is_quiet(*place)
                 {
                     let name = self.people.face(*first).name;
                     let title = format!("{name} is in the voice room of {}", self.people.title(*place));
-                    self.alert(format!("room-{id}"), title.clone(), "", window, cx);
+                    self.alert(format!("room-{id}"), title.clone(), "", cx);
                     if self.page != Some(*place) {
                         self.say(title, cx);
                     }
@@ -418,9 +464,9 @@ impl Root {
                 (self.sharing, self.unseen) = (*what, false);
                 if what.is_none() {
                     self.screens.change_own(None, cx);
-                    self.stop_filling_nothing(window, cx);
+                    self.stop_filling_nothing(window.as_deref_mut(), cx);
                 }
-                self.preview_own(window);
+                self.preview_own();
             }
             Event::Screen(id, view) if Some(*id) == self.me => self.screens.change_own(view.clone(), cx),
             Event::Screen(id, view) => {
@@ -467,11 +513,21 @@ impl Root {
         cx.notify();
     }
 
-    fn alert(&self, tag: String, title: String, body: &str, window: &Window, cx: &App) {
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn tell_it_stays(&self, cx: &App) {
+        cx.show_system_notification(SystemNotification {
+            tag: "hidden".into(),
+            title: "Tincan keeps running".into(),
+            body: "Friends still reach you. Open or quit it with the icon by the clock.".into(),
+            actions: Vec::new(),
+        });
+    }
+
+    fn alert(&self, tag: String, title: String, body: &str, cx: &App) {
         if self.is_busy() {
             return;
         }
-        let away = !window.is_window_active() && self.chatting().is_none();
+        let away = !self.awake && self.chatting().is_none();
         if tag != "call" && !(away && cfg!(target_os = "android")) {
             self.handle.tell(Command::Chime(Cue::Received));
         }
@@ -488,18 +544,18 @@ impl Root {
         }
     }
 
-    fn miss(&mut self, place: Place, from: EndpointId, calls_me: bool, window: &Window, cx: &mut Context<Self>) {
+    fn miss(&mut self, place: Place, from: EndpointId, calls_me: bool, cx: &mut Context<Self>) {
         let missed = self.missed.entry(place).or_insert((from, calls_me));
         if calls_me || !missed.1 {
             *missed = (from, calls_me);
         }
-        self.settling = cx.spawn_in(window, async move |this, cx| {
+        self.settling = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLES).await;
-            this.update_in(cx, |root, window, cx| root.tell_missed(window, cx)).ok();
+            this.update(cx, |root, cx| root.tell_missed(cx)).ok();
         });
     }
 
-    fn tell_missed(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn tell_missed(&mut self, cx: &mut Context<Self>) {
         for (place, (from, calls_me)) in std::mem::take(&mut self.missed) {
             let unread = self.people.unread(place);
             if unread == 0 {
@@ -516,13 +572,13 @@ impl Root {
                 Place::Peer(id) => format!("missed-{id}"),
                 Place::Group(id) => format!("missed-{id}"),
             };
-            self.alert(tag, title, &text, window, cx);
+            self.alert(tag, title, &text, cx);
             self.pop(place, from, name, &text, cx);
         }
     }
 
-    fn reading(&self, window: &Window) -> Option<Place> {
-        self.page.filter(|_| window.is_window_active() && !self.filling)
+    fn reading(&self) -> Option<Place> {
+        self.page.filter(|_| self.awake && !self.filling)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -1114,6 +1170,12 @@ impl Root {
                     .gap(px(8.))
                     .pl(px(18.))
                     .child(title("Tincan", 17.).text_color(colors.on_tin))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(colors.on_tin.opacity(0.7))
+                            .child(env!("CARGO_PKG_VERSION")),
+                    )
                     .when(self.may_have_side(window), |el| el.child(self.fold_button(colors.on_tin, cx))),
             )
             .child(handle)

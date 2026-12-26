@@ -59,7 +59,8 @@ The keys themselves, Ed25519, come with iroh.
 | --- | --- |
 | `cpal` | One way to reach microphones and loudspeakers on each system |
 | `opus` | Squeezes sound, and hides what was lost |
-| `sonora` | Removes echo and noise, and evens out loudness |
+| `sonora` | Removes echo and steady noise, and evens out loudness |
+| `dfn3_rs` | On computers, takes every other noise out of a voice, with the network DeepFilterNet3 |
 | `wasapi` | On Windows, the sound of a single program |
 
 The system calls **cpal** every few milliseconds and wants the next sound now. If the answer is late, you hear a crack. So in that moment nothing may be waited for: no disk, no network, no lock that somebody else holds for long. How the rest fits together is in [voice](voice.md).
@@ -83,6 +84,7 @@ The system calls **cpal** every few milliseconds and wants the next sound now. I
 | `gpui-mobile` | The same on Android |
 | `jiff` | Dates, times and time zones |
 | `unicode-segmentation` | Knows where one letter ends. An emoji of a family is one, made of seven characters |
+| `zbus` | On Linux, talks to the desktop about the icon by the clock |
 | `tray-icon`, `windows-registry`, `raw-window-handle` | The small things only Windows needs |
 | `android-activity`, `jni` | The way from Rust to Android and back |
 

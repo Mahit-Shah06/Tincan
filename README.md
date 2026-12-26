@@ -37,10 +37,10 @@ waiting for a server: on your own network it goes as fast as the network does.
 Talk with one person or a group, and show a window or the whole screen. **Sharp** keeps every letter clear. **Smooth**
 gives films and games 60 frames a second, and you can choose 15, 30 or 60 yourself. On Windows, the sound of what you
 share comes along. Everybody has a volume of their own, which you also find when you press their name, and it stays for
-the next call. You are in one call at a time: answering or joining another one ends the first. Noise stays out of your
-voice, and you can hear yourself before you call. A small picture shows you what you share and fills the screen with a
-click, and messages appear over a screen you watch in full. When the network drops for a moment, the call holds on and
-comes back by itself.
+the next call. You are in one call at a time: answering or joining another one ends the first. Fans, keys and streets
+stay out of your voice, and you can hear yourself before you call. A small picture shows you what you share and fills
+the screen with a click, and messages appear over a screen you watch in full. When the network drops for a moment, the
+call holds on and comes back by itself.
 
 **The voice comes first.** When a line gets weak, the picture falls at once to what fits, down to a small one, and files
 in a call wait their turn. Whoever has the weak line gets a smaller picture of their own, everybody else keeps the good
@@ -55,6 +55,10 @@ in it.
 On GNOME, **mute and hear nobody** take keys of your own under **Shortcuts** in the settings, and work from any window.
 On other Linux desktops, give `tincan mute` and `tincan deafen` a shortcut in the settings of the desktop.
 
+**Close the window and stay reachable.** Tincan waits by the clock, rings when a friend calls, and can start with the
+computer. Quit it with its icon. On Linux, this needs a desktop that shows such icons, like Ubuntu or KDE. Without one,
+closing the window quits Tincan.
+
 On Windows, Tincan stays out of the way of a game:
 
 - **Push to talk, mute and hear nobody** with keys or mouse buttons of your own, inside a game or any other window. They
@@ -66,8 +70,6 @@ On Windows, Tincan stays out of the way of a game:
 - **Screens are recorded, packed and watched on the graphics card**, by the part made for video, so the processor is left
   to the game. Without such a card, the processor does it.
 - **A big file does not drown a voice.** Files take what the line has to spare, and calls stay without delay.
-- **Close the window and stay reachable.** Tincan waits by the clock, rings when a friend calls, and can start with the
-  computer.
 
 ## Nobody misses anything
 

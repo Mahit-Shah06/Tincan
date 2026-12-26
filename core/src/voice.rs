@@ -1,3 +1,4 @@
+use crate::hush::Hush;
 use crate::{node::Road, saved::Choice};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
@@ -27,7 +28,7 @@ use std::{
 };
 
 const RATE: u32 = 48_000;
-const BLOCK: usize = 480;
+pub const BLOCK: usize = 480;
 const FRAME: usize = 960;
 const LONGEST_FRAME: usize = 5760;
 const HEAD_START: usize = 3;
@@ -696,8 +697,18 @@ impl Drop for Sound {
     }
 }
 
+fn evens_out() -> GainController2 {
+    GainController2 { adaptive_digital: Some(AdaptiveDigital::default()), ..Default::default() }
+}
+
+fn evener() -> AudioProcessing {
+    let config = Config { gain_controller2: Some(evens_out()), ..Default::default() };
+    let format = Format::new(RATE, 1);
+    AudioProcessing::builder().config(config).capture_config(format).render_config(format).build()
+}
+
 fn cleaner(noisy: bool) -> AudioProcessing {
-    let gain = GainController2 { adaptive_digital: Some(AdaptiveDigital::default()), ..Default::default() };
+    let hushes = !noisy && Hush::is_quick();
     let config = Config {
         pipeline: Pipeline {
             maximum_internal_processing_rate: MaxProcessingRate::Rate48kHz,
@@ -706,8 +717,8 @@ fn cleaner(noisy: bool) -> AudioProcessing {
         },
         high_pass_filter: Some(HighPassFilter::default()),
         echo_canceller: Some(EchoCanceller::default()),
-        noise_suppression: (!noisy).then(NoiseSuppression::default),
-        gain_controller2: Some(gain),
+        noise_suppression: (!noisy && !hushes).then(NoiseSuppression::default),
+        gain_controller2: (!hushes).then(evens_out),
         ..Default::default()
     };
     let (spoken, heard) = (Format::new(RATE, 1), Format::new(RATE, 2));
@@ -805,10 +816,10 @@ fn microphone(
     let device = chosen(choice.microphone.as_ref()).or_else(usual).context("There is no microphone.")?;
     let (format, config) = agreed(&device, device.default_input_config().ok())?;
     match format {
-        SampleFormat::F32 => record::<f32>(&device, config, mic, cleaner, send, again),
-        SampleFormat::I16 => record::<i16>(&device, config, mic, cleaner, send, again),
-        SampleFormat::I32 => record::<i32>(&device, config, mic, cleaner, send, again),
-        SampleFormat::U16 => record::<u16>(&device, config, mic, cleaner, send, again),
+        SampleFormat::F32 => record::<f32>(&device, config, choice.noisy, mic, cleaner, send, again),
+        SampleFormat::I16 => record::<i16>(&device, config, choice.noisy, mic, cleaner, send, again),
+        SampleFormat::I32 => record::<i32>(&device, config, choice.noisy, mic, cleaner, send, again),
+        SampleFormat::U16 => record::<u16>(&device, config, choice.noisy, mic, cleaner, send, again),
         format => bail!("A microphone with {format} sound cannot be used."),
     }
 }
@@ -816,6 +827,7 @@ fn microphone(
 fn record<T: SizedSample>(
     device: &cpal::Device,
     config: StreamConfig,
+    noisy: bool,
     mic: Arc<Mic>,
     cleaner: Arc<Mutex<AudioProcessing>>,
     send: Sending,
@@ -825,6 +837,7 @@ where
     f32: FromSample<T>,
 {
     let (theirs, ours) = (Format::new(config.sample_rate, 1), Format::new(RATE, 1));
+    let mut hush = if noisy { None } else { Hush::new().map(|hush| (hush, evener())) };
     let channels = usize::from(config.channels);
     let mut talker = Talker::new(Kind::Voice)?;
     let mut block = Vec::with_capacity(theirs.num_frames());
@@ -838,12 +851,20 @@ where
             let cleaned =
                 cleaner.lock().unwrap().process_capture_f32_with_config(&[&block], &theirs, &ours, &mut [&mut clean]);
             block.clear();
-            if cleaned.is_err() || mic.muted.load(Relaxed) {
+            let muted = mic.muted.load(Relaxed);
+            if cleaned.is_err() || muted {
                 clean.fill(0.);
+            }
+            if let Some((hush, evener)) = &mut hush {
+                hush.quieten(&mut clean);
+                let quiet = clean;
+                if muted || evener.process_capture_f32(&[&quiet], &mut [&mut clean]).is_err() {
+                    clean.fill(0.);
+                }
             }
             let level = follow(f32::from_bits(mic.level.load(Relaxed)), &clean);
             mic.level.store(level.to_bits(), Relaxed);
-            if !mic.muted.load(Relaxed) {
+            if !muted {
                 talker.say(&clean, &*send);
             }
         }

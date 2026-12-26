@@ -6,7 +6,7 @@ Your voice is cut into slices of 20 milliseconds, cleaned, squeezed to a tenth o
 
 ```flow
 Microphone: 48,000 measurements a second, in blocks of 10 ms.
-Cleaning: Takes out the echo of your loudspeaker and the hum of the room, and evens out how loud you are.
+Cleaning: Takes out the echo of your loudspeaker and the noise around you, and evens out how loud you are.
 Squeezing: Opus turns 1,920 bytes into about 160.
 Sending: One datagram. It is never sent again.
 The store: Slices wait about 60 ms, so that a late one is still in time.
@@ -58,6 +58,14 @@ A large store is safe and slow, a small one quick and brittle. Tincan starts wit
 ## Echo
 
 Your loudspeaker plays Chidi. Your microphone hears that, and Chidi would hear themself, a moment late. The **echo canceller** knows what is being played. It learns how your room changes that sound on its way to the microphone, and subtracts it. What is left is you. The library for this is [sonora](crates.md#sound).
+
+## Noise
+
+A fan always sounds the same, so it can be measured and subtracted. A keyboard, a dog or a street cannot. For those, Tincan uses **DeepFilterNet3**, a small neural network that has heard many voices and many noises, and keeps what sounds like a voice. It runs on your own computer, and nothing you say goes anywhere for it. It listens 30 milliseconds ahead, so your voice leaves that much later.
+
+Loudness is evened out after that. The other way round, the pauses between your words would be made louder, with all the noise in them.
+
+The network needs a processor with AVX2, which most computers since 2015 have. On a phone and on older computers, sonora takes out the steady noise instead. Music is not a voice either, so switch off **Quieten noise** in the settings when you want to play some.
 
 ## As good as the line allows
 
