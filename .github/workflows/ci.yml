@@ -10,7 +10,7 @@ on:
         description: Build for Windows and macOS too
         type: boolean
       look:
-        description: Take screenshots and use it on an Android emulator too
+        description: Take screenshots, use it on an Android emulator and listen on Windows too
         type: boolean
 
 permissions:
@@ -123,7 +123,7 @@ jobs:
 
   sound:
     name: Sound on Windows
-    if: inputs.all
+    if: inputs.look
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v7
