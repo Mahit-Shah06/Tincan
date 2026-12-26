@@ -618,6 +618,7 @@ impl Root {
             self.find_field.update(cx, |field, cx| field.set_text("", window, cx));
         }
         self.page = page;
+        self.look_for_mention(cx);
         self.drop_tray(cx);
         self.held = None;
         self.picked = None;

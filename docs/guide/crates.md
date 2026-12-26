@@ -72,7 +72,8 @@ The system calls **cpal** every few milliseconds and wants the next sound now. I
 | `openh264` | Encodes and decodes H.264 on any processor |
 | `fast_image_resize` | Makes pictures smaller with the wide instructions of the processor |
 | `windows` | Everything Windows itself offers, such as recording and encoding on the graphics card |
-| `image` | Reads and writes PNG, JPEG, WebP and BMP |
+| `image` | Reads and writes PNG, JPEG, GIF, WebP and BMP |
+| `libloading` | On Linux, opens the driver for encoding on the graphics card, if there is one |
 
 ## The window
 

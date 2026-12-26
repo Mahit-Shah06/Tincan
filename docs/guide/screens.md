@@ -65,6 +65,8 @@ Tincan makes two. The good picture goes to all who can take it. A second, smalle
 
 H.264 is so common that graphics cards have a separate part for it, which hardly uses power. On Windows, Tincan keeps the picture on the card from recording to encoding, in [`graphics.rs`](../../core/src/graphics.rs), and never copies it to memory. A game beside it barely notices.
 
+On Linux, Tincan reaches that part of the card through **VA-API**, in [`vaapi.rs`](../../core/src/vaapi.rs), if a driver for it is installed. The picture is copied to memory once and from there to the card, which then shrinks and encodes it. Before the first real picture, the card has to draw a small one, half red and half blue. Tincan decodes it and looks at the colours. A card that gets them wrong is not used.
+
 Cards and drivers are all a little different, though, and some fail in the middle. So there is always a second way: **OpenH264**, which runs on any processor. If the card gives up, Tincan changes over while the stream goes on. The watcher keeps the first pictures for the same reason. If the card shows nothing, they are played again through the other way.
 
 ## The sound of a film

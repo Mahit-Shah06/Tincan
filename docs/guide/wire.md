@@ -1,6 +1,6 @@
 # What goes over the line
 
-Two Tincans speak a small language with 24 kinds of message. Each is a few bytes long. Everything that arrives is measured before it is believed.
+Two Tincans speak a small language with 25 kinds of message. Each is a few bytes long. Everything that arrives is measured before it is believed.
 
 ## Three kinds of traffic
 
@@ -28,7 +28,7 @@ the rest | Contents | The fields one after the other, without their names
 
 The format is **postcard**. Compare it with JSON, which most of the web speaks. JSON writes `{"room":42,"on":true}`, 21 letters that repeat the names of the fields every time. Postcard writes `42` and `1`, because both sides know the order already. It also writes small numbers in fewer bytes than large ones.
 
-That has a price. If one side adds a field, the other reads nonsense. So the two agree on a version while the line is being tied. Tincan offers `tincan/4` and still understands `tincan/3`. If they have none in common, there is no connection, instead of a confused one.
+That has a price. If one side adds a field, the other reads nonsense. So the two agree on a version while the line is being tied. Tincan offers `tincan/5` and still understands `tincan/4` and `tincan/3`. If they have none in common, there is no connection, instead of a confused one.
 
 ## Saying hello
 
@@ -49,7 +49,7 @@ Until `Accept`, nothing else counts. A stranger can say hello and wait, and that
 | --- | --- |
 | Meeting | `Hello`, `Accept`, `Decline`, `Stay`, `Befriend`, `Profile`, `Mood` |
 | Writing | `Letter`, `Arrived`, `Have`, `Want`, `Typing` |
-| Groups | `Invite`, `Left` |
+| Groups | `Invite`, `Named`, `Left` |
 | Files | `Offer`, `Answer`, `Stop`, `Pause`, `Resume`, `Kept` |
 | Calls | `Call`, `Muted`, `Watch`, `Seen` |
 

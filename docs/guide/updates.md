@@ -16,7 +16,7 @@ Each release has a small text file, `tincan.seal`.
 
 ```
 9f2c…  a signature of everything below
-tincan 1.2.0
+tincan 1.3.0
 4be1…  tincan-linux-x64.tar.gz
 a07d…  tincan-windows-x64.exe
 ```
@@ -48,6 +48,10 @@ Start: The new Tincan opens, and removes `.old`.
 ```
 
 If anything fails on the way, the old one gets its name back.
+
+## Without being asked
+
+On Windows and Linux there is a switch in the settings, **Update by itself**. It is off until you turn it on. With it, nobody has to press Update: Tincan gets the new version, checks it in just the same way and puts it in place. It does not restart on its own, so no call is cut off. The new one is there the next time you open Tincan.
 
 ## On other systems
 

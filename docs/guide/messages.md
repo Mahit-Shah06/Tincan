@@ -64,6 +64,18 @@ It raises a question: how do you know that Chidi did not invent something and sa
 
 Letters between two people carry no seal, because they need none. The line itself already proves who is speaking.
 
+## The name of a group
+
+Any member can rename a group. The new name goes to the others as `Named`, together with the time of the change. If two people rename it, the later one wins on every device, whoever hears of it first. Whoever was away hears it from any other member on coming back.
+
+## Calling somebody by name
+
+An `@` in a group offers the names of its members. What is sent is plain text, `@Ben`, and nothing more. Each Tincan looks for its own name in what arrives, and tells you even if you have made the group quiet.
+
+## Stickers
+
+A sticker is a small file, a PNG or a GIF of at most 1 MB, with a name like `Sticker 4be19c02d7a35f68.png`. Tincan knows it by that name and shows it without a frame. From a friend or in a group it is fetched at once. From anybody else it waits for your yes, like every other file. It is kept in a folder of its own, not between your downloads.
+
 ## On your disk
 
 Each chat is a text file in [`talks`](../../core/src/talks.rs), with one line of JSON for each letter. New ones are added at the end and nothing before them is touched, so a crash cannot damage what is already there. Only when something is deleted is the file written anew, without it.
