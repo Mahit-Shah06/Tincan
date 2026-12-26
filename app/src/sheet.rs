@@ -15,8 +15,8 @@ use tincan_core::{
 
 actions!(tincan, [Close, Search, SearchHere]);
 
-const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. Relays run by n0 help the two devices find a way to each other, and see their IP addresses. Files, messages and calls go straight between you. Where two networks do not allow that, a relay passes them on, locked so that it cannot read them.";
-const RELAY: &str = "Where no direct path works, a relay passes everything on, and the public ones are slow. With the address of your own iroh relay, friends reach you through it too.";
+const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. A relay helps the two devices find a way to each other, and sees their IP addresses: Tincan's own, or one run by n0 when that does not answer. Files, messages and calls go straight between you. Where two networks do not allow that, the relay passes them on, locked so that it cannot read them.";
+const RELAY: &str = "Where no direct path works, a relay passes everything on: Tincan's own, or a slow public one when that does not answer. With the address of your own iroh relay, friends reach you through it too.";
 
 pub fn bind_keys(cx: &mut App) {
     let window = Some("Tincan");

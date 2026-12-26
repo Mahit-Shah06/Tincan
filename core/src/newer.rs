@@ -67,13 +67,19 @@ async fn latest() -> Result<String> {
     version(&answer.head).context("GitHub names no version")
 }
 
-struct Answer {
+pub struct Answer {
     head: String,
     body: Vec<u8>,
     stream: MaybeTlsStream<TcpStream>,
 }
 
-async fn ask(method: &str, host: &str, path: &str) -> Result<Answer> {
+impl Answer {
+    pub fn is_good(&self) -> bool {
+        self.head.split(' ').nth(1) == Some("200")
+    }
+}
+
+pub async fn ask(method: &str, host: &str, path: &str) -> Result<Answer> {
     let asking = async {
         let stream = TcpStream::connect((host, 443)).await?;
         let mut stream = Connector::new()?.wrap(host, stream).await?;
@@ -102,12 +108,14 @@ async fn download(place: &str, largest: usize, told: impl Fn(u8)) -> Result<Vec<
             .strip_prefix("https://")
             .and_then(|place| place.split_once('/'))
             .context("GitHub points somewhere strange")?;
-        let Answer { head, mut body, mut stream } = ask("GET", host, path).await?;
+        let answer = ask("GET", host, path).await?;
+        let good = answer.is_good();
+        let Answer { head, mut body, mut stream } = answer;
         if let Some(next) = header(&head, "location") {
             place = next.into();
             continue;
         }
-        ensure!(head.split(' ').nth(1) == Some("200"), "GitHub does not have the file");
+        ensure!(good, "GitHub does not have the file");
         let length: usize = header(&head, "content-length").context("GitHub names no size")?.parse()?;
         ensure!((1..=largest).contains(&length), "the file has a strange size");
         body.reserve_exact(length.saturating_sub(body.len()));

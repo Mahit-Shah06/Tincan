@@ -62,6 +62,18 @@ One object for each device means there is no central list of everybody who is on
 
 When you leave, your object tells those who were told that you came. That is why it remembers a few keys while you are online, and forgets them after.
 
+## Where the relays are
+
+When your line opens, the server also says which [relays](connecting.md#knocking-from-the-inside) are Tincan's own. Your Tincan writes the list down and uses it from then on, also after a restart without the server. Moving a relay takes one line in [`wrangler.jsonc`](../../server/wrangler.jsonc):
+
+```json
+"vars": { "RELAYS": ["https://relay.example.org"] }
+```
+
+`bun run deploy` in the folder `server` puts it in place. The lines of everybody close for a moment, open again, and bring the new list. An empty list sends everybody to the public relays.
+
+A relay on the list must answer at `https://relay.example.org/ping`, which every iroh relay does. Tincan takes at most eight, and only real names with HTTPS. A relay cannot read what passes through it, whoever put it on the list.
+
 ## Limits
 
 Anybody can write to a public server, so it counts.

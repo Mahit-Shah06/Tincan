@@ -11,10 +11,11 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
   requests, issues, releases or docs.
 - Conventional Commits. After the first version: an issue, a branch, and a pull request that closes it, merged with a
   title like `feat: calls (#4)`.
-- The server in `server/` knows usernames, a locked form of each password, profiles, keys, who is online and who knocks
-  on whom, and nothing else. Files, chat and calls go straight between two people, or through a public iroh relay when
-  their networks allow no direct path, and people always see which: `node::find_direct` waits for one, and
-  `node::follow_path` tells when it changes.
+- The server in `server/` knows usernames, a locked form of each password, profiles, keys, who is online and who
+  knocks on whom, and nothing else. It also names Tincan's own relays, from `RELAYS` in `server/wrangler.jsonc`.
+  Files, chat and calls go straight between two people, or through a relay when their networks allow no direct path,
+  Tincan's own first and a public one of iroh if that is gone, and people always see which: `node::find_direct` waits
+  for one, and `node::follow_path` tells when it changes.
 - Online is not connected. Only `Hub::connect` makes a connection people see; `Hub::visit` makes a quiet one.
 - Whatever arrives from someone else is checked where it is read: lengths in `wire.rs`, names of files in
   `files::safe_parts`, who may say what in `hub.rs`.

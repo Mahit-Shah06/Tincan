@@ -47,8 +47,8 @@ const some = () => `test_${Math.random().toString(36).slice(2, 12)}`
 
 test("a username belongs to one account", async () => {
   const [asha, ben] = [await Person.arrive(), await Person.arrive()]
-  expect(await asha.next()).toEqual({ t: "in", name: null })
-  expect(await ben.next()).toEqual({ t: "in", name: null })
+  expect(await asha.next()).toEqual({ t: "in", name: null, relays: expect.any(Array) })
+  expect(await ben.next()).toEqual({ t: "in", name: null, relays: expect.any(Array) })
   const name = some()
   asha.say({ t: "join", name, proof: proof() })
   expect(await asha.next()).toEqual({ t: "welcome", name })
@@ -119,6 +119,8 @@ test("knocking shows who knocks and answering shows who answers", async () => {
   expect(await ben.next()).toEqual({ t: "knock", key: asha.key, name: hers, look: false })
   ben.say({ t: "answer", to: asha.key, relay: "https://relay.example/" })
   expect(await asha.next()).toEqual({ t: "answered", key: ben.key, name: theirs, relay: "https://relay.example/" })
+  ben.say({ t: "answer", to: asha.key, relay: "https://relay.example/", home: "https://home.example/" })
+  expect(await asha.next()).toMatchObject({ relay: "https://relay.example/", home: "https://home.example/" })
   asha.say({ t: "knock", to: some() })
   expect((await asha.next()).t).toBe("nobody")
   asha.say("ping")

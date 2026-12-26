@@ -14,16 +14,19 @@ connect, and nothing else.
 | Apart, both online | With a username. The server asks the other person, and a relay carries the packets until both routers let the other one in, or for as long as they do not |
 | Apart, without the server | With a link, when one of them can be reached from outside |
 
-The relays are the free public ones of [iroh](https://docs.iroh.computer/concepts/relays). Tincan waits five seconds for
+The relay is Tincan's own, which the username server names when a device comes online, so it can change without an
+update. When it does not answer, the nearest of the free public ones of
+[iroh](https://docs.iroh.computer/concepts/relays) takes its place. Tincan waits five seconds for
 a direct connection. Without one it goes on through a relay, says **Through a relay** in the chat, with its region and
-delay in the details, and moves to a direct path as soon as there is one. The relays are shared by many and let about 50
-KB a second through (measured in December 2026). A screen shared through one stays small and coarse, and sound
+delay in the details, and moves to a direct path as soon as there is one. The public relays are shared by many and let about 50
+KB a second through (measured in December 2026). A screen shared through a public one stays small and coarse, and sound
 takes half the usual room or less, so that voices get through. Whoever has a direct path gets a picture and sound of
 their own, as good as that path allows.
 
 Someone can add a relay of their own in the settings. When it is the nearest, they wait for others there, and it carries
 as much as a direct path. Friends learn its address the first time they are connected. Until then, and for versions
-that know only the public relays, the server names a public one to meet at.
+that know only the public relays, the server names a public one to meet at. The same goes for Tincan's own: an answer
+names a public relay for everyone, and Tincan's own beside it for those that know it.
 
 [`security.md`](security.md) says who sees what.
 
@@ -34,12 +37,13 @@ signature and keeps a WebSocket open.
 
 | From a device | To a device |
 | --- | --- |
+| It comes online | `in`, with its username and the list of Tincan's own relays |
 | `join` with a new username, or `enter` with one you have | `welcome`, or `taken`, `wrong` or `locked` |
 | `renew` the password | `renewed`, and the other devices are logged out |
 | `leave` the account | `in`, without a username |
 | `who` has a username, `profile` to change your own | `who`, or `nobody` |
 | `knock` on a username or a key, or only `look` | `knocked` or `nobody`, and `knock` for the other one |
-| `answer` with a relay to meet at | `answered` for the one who knocked, and `settled` for your other devices |
+| `answer` with a public relay to meet at, and Tincan's own if it is there | `answered` for the one who knocked, and `settled` for your other devices |
 | It goes offline | `gone` for everyone it had answered |
 
 A username stays with its account. Each device keeps a key of its own, and the account lists the keys of up to eight

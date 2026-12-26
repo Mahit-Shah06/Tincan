@@ -1,12 +1,13 @@
 use crate::{
     desk::Note,
+    newer,
     saved::Saved,
     wire::{self, ALPN, BEFORE, Message, OLDEST},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use futures::{StreamExt, future::join_all};
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
     address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item as Found},
     endpoint::{
         BindOpts, Builder, ConnectOptions, Connection, Incoming, IncomingAddr, QuicTransportConfig, RecvStream,
@@ -26,8 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    net::TcpStream,
-    sync::mpsc,
+    sync::{OnceCell, mpsc, watch},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -37,10 +37,12 @@ const PHONE: bool = cfg!(target_os = "android");
 const PATIENCE: Duration = Duration::from_secs(20);
 const PUNCH: Duration = Duration::from_secs(5);
 const RELAY_WITHIN: Duration = Duration::from_secs(8);
-const RELAY_ANSWERS: Duration = Duration::from_secs(3);
+const RELAY_ANSWERS: Duration = Duration::from_secs(5);
 const RELAY_TRIES: usize = 3;
 const RELAY_GONE: Duration = Duration::from_secs(30);
 const RELAY_SOON: Duration = Duration::from_secs(10);
+const RELAY_AGAIN: Duration = Duration::from_secs(5 * 60);
+const MOST_RELAYS: usize = 8;
 const HERE: &[u8] = b"tincan/here";
 const SILENCE: Duration = Duration::from_secs(15);
 const WINDOW: u32 = 16 * 1024 * 1024;
@@ -55,6 +57,7 @@ const VOICE_WAITING: usize = 16 * 1024;
 pub enum Way {
     Near,
     Direct,
+    Ours,
     Relay(Option<&'static str>),
 }
 
@@ -137,6 +140,8 @@ pub enum Heard {
 
 pub struct Net {
     pub endpoint: Endpoint,
+    pub ours: watch::Sender<Vec<RelayUrl>>,
+    pub public: Arc<OnceCell<RelayUrl>>,
     tasks: JoinSet<()>,
 }
 
@@ -167,14 +172,11 @@ impl AddressLookup for Shout {
 
 impl Net {
     pub async fn open(key: SecretKey, saved: &Saved, welcome: Welcome, heard: mpsc::Sender<Heard>) -> Result<Self> {
-        let relays = match (&saved.relay, saved.online) {
-            (_, false) => RelayMode::Disabled,
-            (None, true) => RelayMode::Default,
-            (Some(own), true) => {
-                let relays = RelayMode::Default.relay_map();
-                relays.insert(own.clone(), Arc::new(own.clone().into()));
-                RelayMode::Custom(relays)
-            }
+        let relays = if saved.online {
+            let first = if saved.ours.is_empty() { public() } else { saved.ours.clone() };
+            RelayMode::Custom(RelayMap::from_iter(first.into_iter().chain(saved.relay.clone())))
+        } else {
+            RelayMode::Disabled
         };
         let builder = || {
             let builder = Endpoint::builder(presets::Minimal).relay_mode(relays.clone());
@@ -191,11 +193,12 @@ impl Net {
             None => builder().bind().await?,
         };
 
+        let (ours, given) = watch::channel(saved.ours.clone());
         let mut tasks = JoinSet::new();
         tasks.spawn(watch(endpoint.clone(), heard.clone()));
         tasks.spawn(listen(endpoint.clone(), saved.name.clone(), welcome, heard.clone()));
         if saved.online {
-            tasks.spawn(stay_near(endpoint.clone()));
+            tasks.spawn(stay_near(endpoint.clone(), saved.relay.clone(), given));
         }
         match MdnsAddressLookup::builder().advertise(!saved.hidden).service_name("tincan").build(endpoint.id()) {
             Ok(mdns) => {
@@ -208,7 +211,7 @@ impl Net {
             }
             Err(error) => log::warn!("people nearby cannot be found: {error:#}"),
         }
-        Ok(Self { endpoint, tasks })
+        Ok(Self { endpoint, ours, public: Arc::default(), tasks })
     }
 
     pub fn port(&self) -> u16 {
@@ -314,6 +317,10 @@ pub async fn call(endpoint: Endpoint, addr: EndpointAddr, name: String, quiet: b
     timeout(PATIENCE, calling).await.map_err(|_| anyhow!("There was no answer."))?
 }
 
+fn public() -> Vec<RelayUrl> {
+    RelayMode::Default.relay_map().urls()
+}
+
 pub fn is_public(relay: &RelayUrl) -> bool {
     RelayMode::Default.relay_map().contains(relay)
 }
@@ -333,55 +340,82 @@ pub fn relay(text: &str) -> Result<RelayUrl> {
     relay.context("This is not the address of a relay. It looks like https://relay.example.org.")
 }
 
-async fn stay_near(endpoint: Endpoint) {
-    let public = RelayMode::Default.relay_map();
+pub fn fit_ones(told: &[String]) -> Vec<RelayUrl> {
+    told.iter().filter_map(|text| relay(text).ok()).take(MOST_RELAYS).collect()
+}
+
+async fn stay_near(endpoint: Endpoint, own: Option<RelayUrl>, mut ours: watch::Receiver<Vec<RelayUrl>>) {
+    let mut offered: HashSet<_> = public().into_iter().collect();
+    let mut shut = HashSet::new();
     loop {
-        let seen = join_all(public.urls::<Vec<_>>().into_iter().map(distance)).await;
-        let Some((nearest, _)) = seen.into_iter().flatten().min_by_key(|(_, took)| *took) else {
-            sleep(RELAY_SOON).await;
+        let given = ours.borrow_and_update().clone();
+        offered.extend(given.iter().cloned());
+        let open: Vec<_> = given.iter().filter(|relay| !shut.contains(*relay)).cloned().collect();
+        let home = match nearest(&open).await {
+            Some(home) => Some(home),
+            None => nearest(&public()).await,
+        };
+        let Some(home) = home else {
+            shut.clear();
+            timeout(RELAY_SOON, ours.changed()).await.ok();
             continue;
         };
-        let relays = public.relays::<Vec<_>>().into_iter();
-        let (near, far): (Vec<_>, Vec<_>) = relays.partition(|relay| relay.url == nearest);
-        for relay in near {
-            endpoint.insert_relay(relay.url.clone(), relay).await;
+        endpoint.insert_relay(home.clone(), Arc::new(home.clone().into())).await;
+        for other in offered.iter().filter(|relay| **relay != home && Some(*relay) != own.as_ref()) {
+            endpoint.remove_relay(other).await;
         }
-        for relay in far {
-            endpoint.remove_relay(&relay.url).await;
-        }
-        while timeout(RELAY_GONE, endpoint.online()).await.is_ok() {
-            sleep(RELAY_GONE).await;
+        let missed = if given.contains(&home) { Vec::new() } else { given };
+        tokio::select! {
+            _ = ours.changed() => shut.clear(),
+            _ = is_back(&missed) => shut.clear(),
+            _ = is_lost(&endpoint) => drop(shut.insert(home)),
         }
     }
 }
 
-async fn distance(relay: RelayUrl) -> Option<(RelayUrl, Duration)> {
-    let host = relay.host_str()?.trim_end_matches('.').to_owned();
-    let mut quickest: Option<Duration> = None;
-    for _ in 0..RELAY_TRIES {
-        let start = Instant::now();
-        if let Ok(Ok(_)) = timeout(RELAY_ANSWERS, TcpStream::connect((host.as_str(), 443))).await {
-            let took = start.elapsed();
-            quickest = Some(quickest.map_or(took, |quickest| quickest.min(took)));
+async fn is_back(missed: &[RelayUrl]) {
+    loop {
+        sleep(RELAY_AGAIN).await;
+        if nearest(missed).await.is_some() {
+            return;
         }
     }
-    Some((relay, quickest?))
 }
 
-pub async fn meeting_point(endpoint: &Endpoint, with: EndpointId) -> Option<RelayUrl> {
+async fn is_lost(endpoint: &Endpoint) {
+    while timeout(RELAY_GONE, endpoint.online()).await.is_ok() {
+        sleep(RELAY_GONE).await;
+    }
+}
+
+async fn nearest(relays: &[RelayUrl]) -> Option<RelayUrl> {
+    let tries = relays.iter().flat_map(|relay| (0..RELAY_TRIES).map(move |_| distance(relay)));
+    let seen = join_all(tries).await;
+    seen.into_iter().flatten().min_by_key(|(took, _)| *took).map(|(_, relay)| relay.clone())
+}
+
+async fn distance(relay: &RelayUrl) -> Option<(Duration, &RelayUrl)> {
+    let (host, start) = (relay.host_str()?.trim_end_matches('.'), Instant::now());
+    let answer = timeout(RELAY_ANSWERS, newer::ask("GET", host, "ping")).await.ok()?.ok()?;
+    answer.is_good().then(|| (start.elapsed(), relay))
+}
+
+pub struct Meeting {
+    pub home: RelayUrl,
+    pub public: RelayUrl,
+}
+
+pub async fn meeting_point(endpoint: Endpoint, known: Arc<OnceCell<RelayUrl>>, with: EndpointId) -> Option<Meeting> {
     timeout(RELAY_WITHIN, endpoint.online()).await.ok();
     let home = endpoint.addr().relay_urls().next().cloned()?;
     if is_public(&home) {
-        return Some(home);
+        return Some(Meeting { public: home.clone(), home });
     }
-    let report = endpoint.net_report().get();
-    let seen = report.iter().flat_map(|report| report.relay_latency.iter());
-    let nearest = seen.filter(|(_, relay, _)| is_public(relay)).min_by_key(|(_, _, delay)| *delay);
-    let relay = nearest.map(|(_, relay, _)| relay.clone());
-    let relay = relay.or_else(|| RelayMode::Default.relay_map().urls::<Vec<_>>().into_iter().next())?;
-    let (endpoint, addr) = (endpoint.clone(), EndpointAddr::new(with).with_relay_url(relay.clone()));
+    let near = known.get_or_try_init(|| async { nearest(&public()).await.ok_or(()) }).await;
+    let public = near.cloned().or_else(|()| public().into_iter().next().ok_or(())).ok()?;
+    let addr = EndpointAddr::new(with).with_relay_url(public.clone());
     tokio::spawn(async move { timeout(PATIENCE, endpoint.connect(addr, HERE)).await.is_ok() });
-    Some(relay)
+    Some(Meeting { home, public })
 }
 
 async fn greeting(conn: &Connection, recv: &mut RecvStream) -> Result<(String, EndpointAddr, bool, bool)> {
@@ -404,11 +438,11 @@ async fn find_direct(conn: &Connection) {
     timeout(PUNCH, direct).await.ok();
 }
 
-pub async fn follow_path(conn: Connection, road: Arc<Road>, changed: impl Fn(Signal)) {
+pub async fn follow_path(conn: Connection, road: Arc<Road>, ours: Vec<RelayUrl>, changed: impl Fn(Signal)) {
     let mut paths = conn.paths_stream();
     let (mut before, mut tally) = (None, Tally::default());
     while !matches!(timeout(LOOKS, paths.next()).await, Ok(None)) {
-        let now = signal(&conn, &road, &mut tally);
+        let now = signal(&conn, &road, &ours, &mut tally);
         if let Some(signal) = now.filter(|_| now != before) {
             before = now;
             changed(signal);
@@ -416,7 +450,7 @@ pub async fn follow_path(conn: Connection, road: Arc<Road>, changed: impl Fn(Sig
     }
 }
 
-fn signal(conn: &Connection, road: &Road, tally: &mut Tally) -> Option<Signal> {
+fn signal(conn: &Connection, road: &Road, ours: &[RelayUrl], tally: &mut Tally) -> Option<Signal> {
     let paths = conn.paths();
     let path = paths.iter().find(|path| path.is_selected())?;
     let (addr, stats) = (path.remote_addr(), path.stats());
@@ -433,7 +467,7 @@ fn signal(conn: &Connection, road: &Road, tally: &mut Tally) -> Option<Signal> {
     road.relayed.store(matches!(addr, TransportAddr::Relay(url) if is_public(url)), Relaxed);
     road.weak.store(tally.is_weak(delay), Relaxed);
     road.delay.store(tally.quickest.unwrap_or(delay), Relaxed);
-    Some(Signal { way: way(addr), delay: delay / 10 * 10, strength: strength(delay, tally.loss) })
+    Some(Signal { way: way(addr, ours), delay: delay / 10 * 10, strength: strength(delay, tally.loss) })
 }
 
 impl Tally {
@@ -448,10 +482,11 @@ impl Tally {
     }
 }
 
-fn way(addr: &TransportAddr) -> Way {
+fn way(addr: &TransportAddr, ours: &[RelayUrl]) -> Way {
     match addr {
         TransportAddr::Ip(addr) if is_near(addr.ip()) => Way::Near,
         TransportAddr::Ip(_) => Way::Direct,
+        TransportAddr::Relay(url) if ours.contains(url) => Way::Ours,
         TransportAddr::Relay(url) => Way::Relay(url.host_str().and_then(region)),
         _ => Way::Relay(None),
     }
@@ -538,17 +573,39 @@ mod tests {
 
     #[test]
     fn a_way_says_where_it_goes() {
-        let direct = |addr: &str| way(&TransportAddr::Ip(addr.parse().unwrap()));
+        let direct = |addr: &str| way(&TransportAddr::Ip(addr.parse().unwrap()), &[]);
         for near in ["192.168.1.4:7", "[::ffff:10.0.0.2]:7", "[fe80::1]:7", "[fd00::1]:7"] {
             assert_eq!(direct(near), Way::Near, "{near}");
         }
         assert_eq!(direct("8.8.8.8:7"), Way::Direct);
         assert_eq!(direct("[2001:4860::1]:7"), Way::Direct);
-        let relay = |url: &str| way(&TransportAddr::Relay(url.parse().unwrap()));
+        let ours = [relay("relay.tincan.example").unwrap()];
+        let relay = |url: &str| way(&TransportAddr::Relay(url.parse().unwrap()), &ours);
+        assert_eq!(relay("https://relay.tincan.example/"), Way::Ours);
         assert_eq!(relay("https://euc1-1.relay.n0.iroh.link."), Way::Relay(Some("Europe")));
         assert_eq!(relay("https://relay.example.org"), Way::Relay(None));
-        for url in RelayMode::Default.relay_map().urls::<Vec<_>>() {
-            assert!(matches!(way(&TransportAddr::Relay(url)), Way::Relay(Some(_))));
+        for url in public() {
+            assert!(matches!(way(&TransportAddr::Relay(url), &ours), Way::Relay(Some(_))));
         }
+    }
+
+    #[test]
+    fn only_real_relays_are_taken_from_the_server() {
+        let told = ["https://one.example/", "http://two.example", "https://127.0.0.1", "", "three.example"];
+        let fit = ["one.example", "three.example"].map(|name| relay(name).unwrap());
+        assert_eq!(fit_ones(&told.map(String::from)), fit);
+        assert_eq!(fit_ones(&vec!["one.example".to_owned(); 100]).len(), MOST_RELAYS);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the public relays"]
+    async fn a_public_relay_steps_in_for_one_that_is_gone() {
+        let gone = vec![relay("relay.tincan.example").unwrap()];
+        let mode = RelayMode::Custom(RelayMap::from_iter(gone.clone()));
+        let endpoint = Endpoint::builder(presets::Minimal).relay_mode(mode).bind().await.unwrap();
+        let (_ours, given) = watch::channel(gone);
+        tokio::spawn(stay_near(endpoint.clone(), None, given));
+        timeout(RELAY_GONE, endpoint.online()).await.unwrap();
+        assert!(is_public(endpoint.addr().relay_urls().next().unwrap()));
     }
 }

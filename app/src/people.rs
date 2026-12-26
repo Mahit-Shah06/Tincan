@@ -136,7 +136,7 @@ impl Face {
     }
 
     fn is_relayed(&self) -> bool {
-        self.signal.is_some_and(|signal| matches!(signal.way, Way::Relay(_)))
+        self.signal.is_some_and(|signal| matches!(signal.way, Way::Ours | Way::Relay(_)))
     }
 
     pub fn route(&self) -> Option<String> {
@@ -144,6 +144,7 @@ impl Face {
         let way = match signal.way {
             Way::Near => "Straight to them on this network".into(),
             Way::Direct => "Straight to them over the internet".into(),
+            Way::Ours => "Through Tincan's own relay".into(),
             Way::Relay(Some(region)) => format!("Through a public relay in {region}"),
             Way::Relay(None) => "Through a relay of your own or theirs".into(),
         };

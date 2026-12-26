@@ -37,7 +37,7 @@ The trick is to never let one part wait for another. One task reads four pieces 
 
 On one laptop, from disk to disk, that made between 245 and 454 MB a second. A wired gigabit network carries 125. So on nearly every network, Tincan is not what you are waiting for.
 
-A public relay is another matter. It is shared by everybody and passes about 50 KB a second. That is fine for messages and for voice, but a film would take all night. The window says when you are on one.
+Through Tincan's own relay a file goes as fast as that computer allows. A public relay is another matter. It is shared by everybody and passes about 50 KB a second. That is fine for messages and for voice, but a film would take all night. The window says when you are on one.
 
 ## Going on after a break
 

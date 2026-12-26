@@ -7,7 +7,7 @@ use crate::{
     files::{self, End, Intake, Item, Mark, Taken},
     link::Link,
     newer,
-    node::{self, Heard, Net, Opened, Road, Signal, Welcome},
+    node::{self, Heard, Meeting, Net, Opened, Road, Signal, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
     screen::{self, Preview, SCREEN, Share, Source, Style, View, What},
@@ -399,7 +399,7 @@ enum News {
     Sent(TransferKey, u32, Result<End>),
     Taken(TransferKey, u32, End),
     Received(TransferKey, u64, Result<Taken>),
-    Answering(EndpointId, Option<RelayUrl>, bool),
+    Answering(EndpointId, Option<Meeting>, bool),
     Proven(Result<Ask>),
     Trouble(String),
     ShareEnded(Result<()>),
@@ -873,8 +873,13 @@ impl Hub {
 
     fn noted(&mut self, note: Note) {
         match note {
-            Note::In { name } => {
+            Note::In { name, relays } => {
                 self.reached(Reach::Online);
+                if let Some(ours) = relays.map(|told| node::fit_ones(&told)).filter(|ours| *ours != self.saved.ours) {
+                    self.saved.ours = ours.clone();
+                    self.net.ours.send_replace(ours);
+                    self.keep_and_tell();
+                }
                 if name != self.saved.username {
                     self.own.clear();
                     self.saved.username = name;
@@ -929,7 +934,7 @@ impl Hub {
                 }
             }
             Note::Knock { key, name, look } => self.knocked(key, name, look),
-            Note::Answered { key, name, relay } => self.answered(key, name, relay),
+            Note::Answered { key, name, relay, home } => self.answered(key, name, relay, home),
             Note::Gone { key } => {
                 if self.online.remove(&key) {
                     self.tell(Event::Mood(key, Mood::Ready));
@@ -1047,14 +1052,14 @@ impl Hub {
     }
 
     fn answer(&self, id: EndpointId, settles: bool) {
-        let (endpoint, news) = (self.net.endpoint.clone(), self.news.clone());
+        let meeting = node::meeting_point(self.net.endpoint.clone(), self.net.public.clone(), id);
+        let news = self.news.clone();
         tokio::spawn(async move {
-            let relay = node::meeting_point(&endpoint, id).await;
-            news.send(News::Answering(id, relay, settles)).await.ok();
+            news.send(News::Answering(id, meeting.await, settles)).await.ok();
         });
     }
 
-    fn answered(&mut self, id: EndpointId, username: Option<String>, relay: RelayUrl) {
+    fn answered(&mut self, id: EndpointId, username: Option<String>, relay: RelayUrl, home: Option<RelayUrl>) {
         let username = username.filter(|name| is_username(name));
         let own = username.is_some() && username == self.saved.username;
         let by_name = username.clone().and_then(|name| {
@@ -1089,7 +1094,18 @@ impl Hub {
         let known = self.whereabouts(id);
         let name = known.as_ref().map(|(name, _)| name.clone()).or(username).unwrap_or_default();
         let addr = known.map_or(EndpointAddr::new(id), |(_, addr)| addr);
-        self.call(addr.with_relay_url(relay), name, aim == Aim::Connect);
+        let addr = self.meet_at(addr, relay, home);
+        self.call(addr, name, aim == Aim::Connect);
+    }
+
+    fn meet_at(&self, mut addr: EndpointAddr, public: RelayUrl, home: Option<RelayUrl>) -> EndpointAddr {
+        let ours = &self.saved.ours;
+        let is_old = |relay: &RelayUrl| node::is_public(relay) || ours.contains(relay);
+        addr.addrs.retain(|addr| !matches!(addr, TransportAddr::Relay(relay) if is_old(relay)));
+        let Some(home) = home.filter(|home| ours.contains(home)) else { return addr.with_relay_url(public) };
+        let is_there = self.net.endpoint.addr().relay_urls().any(|relay| ours.contains(relay));
+        let addr = addr.with_relay_url(home);
+        if is_there { addr } else { addr.with_relay_url(public) }
     }
 
     fn learn_username(&mut self, id: EndpointId, username: Option<String>) {
@@ -1422,11 +1438,13 @@ impl Hub {
 
     fn trusts(&self, id: EndpointId, relay: &RelayUrl) -> bool {
         let told = [self.saved.relay.as_ref(), self.saved.relays.get(&id)];
-        node::is_public(relay) || told.contains(&Some(relay))
+        node::is_public(relay) || self.saved.ours.contains(relay) || told.contains(&Some(relay))
     }
 
     fn learn_relay(&mut self, addr: &EndpointAddr) {
-        match addr.relay_urls().find(|relay| !node::is_public(relay) && node::is_fit(relay)) {
+        let is_theirs =
+            |relay: &&RelayUrl| !node::is_public(relay) && !self.saved.ours.contains(relay) && node::is_fit(relay);
+        match addr.relay_urls().find(is_theirs) {
             Some(relay) => self.saved.relays.insert(addr.id, relay.clone()),
             None => self.saved.relays.remove(&addr.id),
         };
@@ -1517,7 +1535,7 @@ impl Hub {
         tokio::spawn(write_all(send, outgoing));
         tokio::spawn(read_all(conn.clone(), recv, self.news.clone()));
         let (events, road) = (self.events.clone(), Arc::new(Road::to(&conn)));
-        tokio::spawn(node::follow_path(conn.clone(), road.clone(), move |signal| {
+        tokio::spawn(node::follow_path(conn.clone(), road.clone(), self.saved.ours.clone(), move |signal| {
             events.unbounded_send(Event::Signal(id, signal)).ok();
         }));
         let peer = Peer {
@@ -1712,7 +1730,10 @@ impl Hub {
                     job.intake = None;
                 }
             }
-            News::Answering(id, Some(relay), settles) => self.ask(Ask::Answer { to: id, relay, settles }),
+            News::Answering(id, Some(Meeting { home, public }), settles) => {
+                let home = Some(home).filter(|home| self.saved.ours.contains(home));
+                self.ask(Ask::Answer { to: id, relay: public, home, settles });
+            }
             News::Answering(_, None, _) => log::warn!("no meeting point is reached"),
             News::Proven(Ok(ask)) if self.reach == Reach::Online => self.ask(ask),
             News::Proven(Ok(ask)) => self.entering = Some(ask),

@@ -142,11 +142,12 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
 
 ## Good to know
 
-- Some networks allow no direct connection, mostly mobile ones. Then a free public relay passes everything on, locked so
-  that it cannot read it, and the chat says **Through a relay**. Press the name to see which way you are connected, how
-  long it takes and how strong the signal is. A relay carries about 50 KB a second: enough to write and talk, but a
+- Some networks allow no direct connection, mostly mobile ones. Then a relay passes everything on, locked so
+  that it cannot read it, and the chat says **Through a relay**. Tincan has one of its own, and free public ones step in
+  when it does not answer. Press the name to see which way you are connected, how
+  long it takes and how strong the signal is. A public relay carries about 50 KB a second: enough to write and talk, but a
   shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the whole picture.
-- A relay of your own has no such limit, and can stand near you. Put its address under **Network** in the settings. The
+- You can also run a relay of your own, near you. Put its address under **Network** in the settings. The
   [guide](docs/guide/connecting.md#a-relay-of-your-own) says how to run one.
 - Files in a group start over when Tincan is closed. Files between two people go on.
 - Tincan asks GitHub every six hours whether there is a newer version, and tells you. Press **Update**, and it gets it, checks

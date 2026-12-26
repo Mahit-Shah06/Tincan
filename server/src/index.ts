@@ -52,7 +52,7 @@ type Ask =
   | { t: "who"; name: string }
   | ({ t: "profile" } & Profile)
   | { t: "knock"; to: string; look: boolean }
-  | { t: "answer"; to: string; relay: string; settles: boolean }
+  | { t: "answer"; to: string; relay: string; home?: string; settles: boolean }
 
 export default {
   async fetch(request, env) {
@@ -125,7 +125,7 @@ function understand(text: string | ArrayBuffer): Ask | null {
   } catch {
     return null
   }
-  const { t, name, proof, to, relay, look, settles } = ask ?? {}
+  const { t, name, proof, to, relay, home, look, settles } = ask ?? {}
   if (t === "profile") return profile(ask ?? {})
   if (text.length > LONGEST) return null
   if (t === "leave") return { t }
@@ -136,7 +136,7 @@ function understand(text: string | ArrayBuffer): Ask | null {
   if (t === "who" && typeof name === "string" && NAME.test(name)) return { t, name }
   if (t === "knock" && typeof to === "string" && (KEY.test(to) || NAME.test(to))) return { t, to, look: look === true }
   if (t === "answer" && typeof to === "string" && KEY.test(to) && typeof relay === "string") {
-    return { t, to, relay, settles: settles === true }
+    return { t, to, relay, home: typeof home === "string" ? home : undefined, settles: settles === true }
   }
   return null
 }
@@ -167,7 +167,7 @@ export class Desk extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server)
     const seat: Seat = { key, name: row?.name ?? null, address, asked: 0, since: Date.now() }
     server.serializeAttachment(seat)
-    server.send(JSON.stringify({ t: "in", name: seat.name }))
+    server.send(JSON.stringify({ t: "in", name: seat.name, relays: this.env.RELAYS }))
     return new Response(null, { status: 101, webSocket: client })
   }
 
@@ -214,7 +214,7 @@ export class Desk extends DurableObject<Env> {
       }
       case "answer":
         await this.remember([ask.to])
-        await this.env.DESK.getByName(ask.to).pass({ t: "answered", ...from, relay: ask.relay })
+        await this.env.DESK.getByName(ask.to).pass({ t: "answered", ...from, relay: ask.relay, home: ask.home })
         if (ask.settles) await this.tellOthers(seat, { t: "settled", key: ask.to })
         return
       case "knock": {

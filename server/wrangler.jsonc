@@ -8,6 +8,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
+  "vars": { "RELAYS": ["https://109-122-43-148.sslip.io"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "tincan", "database_id": "854bcfb9-06ea-4d89-b4ce-b7d812f1957a" }
   ],

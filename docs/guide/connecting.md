@@ -27,9 +27,11 @@ Chidi -> You: Knock. My router lets this in
 You -> Chidi: From here on, straight
 ```
 
-The relay is needed for the introduction only. Relays are run by n0, who make the library [iroh](https://github.com/n0-computer/iroh) that does all of this for Tincan. They see two addresses and sealed packets.
+When the path opens, the relay's work is done. It has seen two addresses and sealed packets.
 
-There is one in Asia, one in Europe and two in North America. Tincan opens a line to each three times, and stays with the one that answers quickest. It chooses again only when that one is out of reach for half a minute. Your friend reaches you through the relay nearest to you, and you reach them through theirs.
+Tincan has a relay of its own, and tries that one first. Its address is not built into the app: the [username server](server.md#where-the-relays-are) names it each time you come online, so it can move without anybody updating. If it does not answer, one of the public relays steps in. They are run by n0, who make the library [iroh](https://github.com/n0-computer/iroh) that does all of this for Tincan, and there is one in Asia, one in Europe and two in North America.
+
+Where there are several to choose from, Tincan asks each three times, and stays with the one that answers quickest. It chooses again when that one is out of reach for half a minute, or when the server names others. While it has to make do with a public one, it looks every five minutes whether Tincan's own is back. Your friend reaches you through the relay nearest to you, and you reach them through theirs.
 
 ## Three ways to arrive
 
@@ -37,13 +39,13 @@ There is one in Asia, one in Europe and two in North America. Tincan opens a lin
 
 1. **On the same network.** Tincan calls out "I am here" on the local network with a method called mDNS, the one that printers use. Two that hear each other connect at once, without the internet.
 2. **Straight, through two routers.** The knocking above.
-3. **Through a relay.** Some networks, in offices and on some phones, use a new door for every address you talk to. Then no knock ever fits. After 5 seconds Tincan stops insisting and goes through the relay, while both sides keep trying for a straight path.
+3. **Through a relay.** Some networks, in offices and on some phones, use a new door for every address you talk to. Then no knock ever fits. After 5 seconds Tincan stops insisting and goes through the relay, while both sides keep trying for a straight path. Press the name of your friend to see whose relay it is.
 
 You always see which one it is, beside the name of the person. [`node.rs`](../../core/src/node.rs) looks at the path every two seconds, because it can change in the middle of a call. A laptop leaves the Wi-Fi, the line moves to the phone's network, and nobody has to reconnect.
 
 ## A relay of your own
 
-The public relays are shared by everybody, and carry about 50 KB a second for each. If your network never allows a straight path, a relay of your own is the way out: it carries as much as its computer does, and it can stand in your own city.
+The public relays are shared by everybody, and carry about 50 KB a second for each. Tincan's own is quicker, but it is one computer in India, shared by all who use Tincan. If your network never allows a straight path, a relay of your own carries as much as its computer does, and it can stand in your own city.
 
 It needs a computer with a public address, a name that leads to it, and three open doors: 80 and 443 for TCP, and 7842 for UDP. The last one is how Tincan measures how near the relay is, so without it the relay is never chosen.
 

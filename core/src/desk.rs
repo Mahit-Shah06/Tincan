@@ -33,7 +33,7 @@ pub enum Ask {
     Who { name: String },
     Profile { title: String, line: String, photo: String },
     Knock { to: Whom, look: bool },
-    Answer { to: EndpointId, relay: RelayUrl, settles: bool },
+    Answer { to: EndpointId, relay: RelayUrl, home: Option<RelayUrl>, settles: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,6 +57,7 @@ impl fmt::Display for Whom {
 pub enum Note {
     In {
         name: Option<String>,
+        relays: Option<Vec<String>>,
     },
     Welcome {
         name: String,
@@ -90,6 +91,7 @@ pub enum Note {
         key: EndpointId,
         name: Option<String>,
         relay: RelayUrl,
+        home: Option<RelayUrl>,
     },
     Gone {
         key: EndpointId,
@@ -203,6 +205,12 @@ mod tests {
         assert!(matches!(note, Note::Knock { key: from, name: None, look: true } if from == key));
         let note = serde_json::from_str(r#"{"t":"nobody","to":"asha"}"#).unwrap();
         assert!(matches!(note, Note::Nobody { to: Whom::Name(name) } if name == "asha"));
+        let note = serde_json::from_str(r#"{"t":"in","name":null}"#).unwrap();
+        assert!(matches!(note, Note::In { name: None, relays: None }));
+        let note = serde_json::from_str(r#"{"t":"in","name":"asha","relays":["https://one.example"]}"#).unwrap();
+        assert!(matches!(note, Note::In { relays: Some(relays), .. } if relays == ["https://one.example"]));
+        let note = format!(r#"{{"t":"answered","key":"{key}","name":null,"relay":"https://one.example"}}"#);
+        assert!(matches!(serde_json::from_str(&note).unwrap(), Note::Answered { home: None, .. }));
         let ask = Ask::Knock { to: Whom::Key(key), look: false };
         assert_eq!(serde_json::to_string(&ask).unwrap(), format!(r#"{{"t":"knock","to":"{key}","look":false}}"#));
         assert_eq!(serde_json::to_string(&Ask::Leave).unwrap(), r#"{"t":"leave"}"#);

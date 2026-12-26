@@ -16,7 +16,7 @@ Each release has a small text file, `tincan.seal`.
 
 ```
 9f2c…  a signature of everything below
-tincan 1.3.1
+tincan 1.4.0
 4be1…  tincan-linux-x64.tar.gz
 a07d…  tincan-windows-x64.exe
 ```
@@ -26,10 +26,10 @@ Each file is there with its SHA-256, a fingerprint that changes completely if on
 ```thread
 Tincan, GitHub
 Tincan -> GitHub: Which version is the newest?
-GitHub -> Tincan: 1.3.1
+GitHub -> Tincan: 1.4.0
 Tincan: Newer than mine. Show it, and wait for Update to be pressed
 Tincan -> GitHub: The seal, please
-Tincan: Does the signature fit? Does it say 1.3.1?
+Tincan: Does the signature fit? Does it say 1.4.0?
 Tincan -> GitHub: Now the file
 Tincan: Does the fingerprint fit? Then put it in place
 ```

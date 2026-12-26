@@ -195,6 +195,7 @@ pub struct Saved {
     pub unpublished: bool,
     pub renews: bool,
     pub phones: HashSet<EndpointId>,
+    pub ours: Vec<RelayUrl>,
     pub relay: Option<RelayUrl>,
     pub relays: HashMap<EndpointId, RelayUrl>,
     pub mood: Mood,

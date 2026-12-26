@@ -60,7 +60,7 @@ Tasks and threads are not the same. A **thread** belongs to the system and is ex
 Read the disk: Your key, your friends, your groups and your settings.
 Tell the window: It can draw right away, before any network has answered.
 Pick up the files: Transfers that were interrupted go back to waiting, at the byte where they stopped.
-Open the line: The network endpoint starts, looks around the local network, and picks the nearest relay.
+Open the line: The network endpoint starts, looks around the local network, and picks a relay: Tincan's own, or else the nearest public one.
 Knock at the server: If you have a username, it says who else is online.
 Settle debts: Letters that waited are handed over to everyone who can be reached.
 ```
