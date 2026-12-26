@@ -34,6 +34,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/files.rs` | Sending and keeping files |
 | `core/src/disk.rs` | The one thread that writes |
 | `core/src/voice.rs` | A call: microphone, echo, Opus, lost packets, speaker |
+| `core/src/hush.rs` | Taking noise out of a voice, on processors quick enough for it |
 | `core/src/overhear.rs` | The sound of a window or of the computer, on Windows |
 | `core/src/tape.rs` | Voice messages |
 | `core/src/screen.rs` | Recording, encoding and watching a screen |

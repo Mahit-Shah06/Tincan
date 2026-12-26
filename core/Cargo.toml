@@ -34,6 +34,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi
 tokio-websockets = { version = "0.13", features = ["client", "getrandom", "ring", "rustls-webpki-roots"] }
 xcap = "0.11"
 
+[target.'cfg(all(target_arch = "x86_64", not(target_os = "android")))'.dependencies]
+dfn3_rs = "0.1.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18", features = ["pipewire"] }
 libloading = "0.8"

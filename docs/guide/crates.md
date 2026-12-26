@@ -59,7 +59,8 @@ The keys themselves, Ed25519, come with iroh.
 | --- | --- |
 | `cpal` | One way to reach microphones and loudspeakers on each system |
 | `opus` | Squeezes sound, and hides what was lost |
-| `sonora` | Removes echo and noise, and evens out loudness |
+| `sonora` | Removes echo and steady noise, and evens out loudness |
+| `dfn3_rs` | On computers, takes every other noise out of a voice, with the network DeepFilterNet3 |
 | `wasapi` | On Windows, the sound of a single program |
 
 The system calls **cpal** every few milliseconds and wants the next sound now. If the answer is late, you hear a crack. So in that moment nothing may be waited for: no disk, no network, no lock that somebody else holds for long. How the rest fits together is in [voice](voice.md).

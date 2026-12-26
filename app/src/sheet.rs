@@ -579,7 +579,14 @@ impl Root {
                 el.child(self.devices("Microphone", microphones, microphone, cx, |choice, id| choice.microphone = id))
                     .child(self.devices("Speaker", speakers, speaker, cx, |choice, id| choice.speaker = id))
             })
-            .child(row(about("Quieten noise", "Fans, keys and streets are left out of your voice.", cx), noise))
+            .child(row(
+                about(
+                    "Quieten noise",
+                    "Fans, keys and streets are left out of your voice. Switch it off to play music.",
+                    cx,
+                ),
+                noise,
+            ))
             .child(sounds)
             .children(test)
     }

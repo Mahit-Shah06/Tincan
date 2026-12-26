@@ -4,6 +4,7 @@ mod files;
 #[cfg(windows)]
 mod graphics;
 mod hub;
+mod hush;
 mod link;
 mod newer;
 mod node;
