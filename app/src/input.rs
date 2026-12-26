@@ -125,6 +125,7 @@ pub enum FieldEvent {
     Changed,
     Submitted,
     Steered(isize),
+    Recalled,
     Pasted(ClipboardItem),
 }
 
@@ -427,6 +428,9 @@ impl TextField {
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
         if self.steers {
             return cx.emit(FieldEvent::Steered(-1));
+        }
+        if self.long && self.text().is_empty() {
+            return cx.emit(FieldEvent::Recalled);
         }
         if self.long { self.move_to(self.beside(-1.), window, cx) } else { cx.propagate() }
     }

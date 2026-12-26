@@ -268,6 +268,7 @@ impl Root {
                     root.tell_typing(cx);
                 }
                 FieldEvent::Steered(by) => root.steer_mention(*by, cx),
+                FieldEvent::Recalled => root.edit_last(window, cx),
                 FieldEvent::Pasted(item) => root.paste(item, cx),
             }),
             cx.subscribe_in(&self.find_field, window, |root: &mut Self, field, event, window, cx| {
@@ -788,6 +789,21 @@ impl Root {
         self.put_away(cx);
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.page.filter(|place| self.can_write(*place)) else { return };
+        if self.draft != Draft::New || !self.attached.is_empty() {
+            return;
+        }
+        let me = self.me;
+        let last = self.people.talk(place).entries.iter().rev().find_map(|entry| match &entry.what {
+            crate::people::What::Text(said, _) if me == Some(said.from) => Some(said.mark),
+            _ => None,
+        });
+        if let Some(mark) = last {
+            self.start_draft(Draft::Edit(mark), window, cx);
+        }
     }
 
     pub fn drop_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
