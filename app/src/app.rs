@@ -89,6 +89,7 @@ pub struct Root {
     pub swipe: Option<crate::swipe::Swipe>,
     pub draft: Draft,
     pub previews: Previews,
+    pub glide: Option<crate::glide::Glide>,
     pub gaze: Option<crate::gaze::Gaze>,
     pub attached: Vec<PathBuf>,
     pub hunt: Option<Hunt>,
@@ -211,6 +212,7 @@ impl Root {
             swipe: None,
             draft: Draft::New,
             previews: Previews::default(),
+            glide: None,
             gaze: None,
             attached: Vec::new(),
             hunt: None,
@@ -702,6 +704,7 @@ impl Root {
             self.drop_tape();
             self.look_away(cx);
             self.previews.clear(cx);
+            self.glide = None;
         }
         if !self.find_field.read(cx).text().is_empty() {
             self.find_field.update(cx, |field, cx| field.set_text("", window, cx));

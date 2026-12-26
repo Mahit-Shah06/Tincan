@@ -68,6 +68,7 @@ impl Root {
             return self.handle.tell(Command::Back(place, Some(mark)));
         };
         self.wanted = None;
+        self.glide = None;
         self.picked = Some(mark);
         talk.list.remeasure();
         talk.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: Pixels::ZERO });

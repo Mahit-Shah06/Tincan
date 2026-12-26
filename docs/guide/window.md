@@ -14,6 +14,8 @@ A window that is drawn afresh 60 times a second keeps a laptop warm. So it is di
 
 A chat of ten thousand messages costs no more than one of ten, because only the ones you can see are laid out.
 
+A notch of a mouse wheel is a jump. [`glide.rs`](../../app/src/glide.rs) gives it to a spring instead, which takes the messages there within a fraction of a second. The arrow that appears when you scroll up takes you back to the newest message in the same way. If you told your system that you want less movement, both jump.
+
 ## A patch from a key
 
 Your key is 32 random bytes, and nobody can remember that. So the first bytes choose a patch.

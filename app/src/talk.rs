@@ -1,5 +1,6 @@
 use crate::app::{Draft, Root};
 use crate::clock;
+use crate::glide::BELOW;
 use crate::linen::{cloth, medal, patch, placed, seam, sewing};
 use crate::links::{linked, links, open_link};
 use crate::pane::kept;
@@ -151,11 +152,14 @@ impl Root {
         }
         let talk = self.people.talk(place);
         let (state, quiet) = (talk.list.clone(), talk.entries.is_empty());
+        self.glide(&state, window);
+        let down = self.down(place, &state, cx);
+        let gliding = div().absolute().inset_0().on_scroll(cx.listener(|root, event, _, cx| root.wheel(event, cx)));
         let root = cx.entity();
         let entries = list(state, move |ix, window, cx| root.update(cx, |root, cx| root.entry(place, ix, window, cx)))
             .size_full()
             .px(px(if compact(window) || self.is_watching(place) { 14. } else { 28. }))
-            .pb(px(8.));
+            .pb(BELOW);
         let hint = quiet.then(|| {
             let hint = match (self.can_write(place), cfg!(target_os = "android")) {
                 (false, _) => "Connect first. Then you can write, call and send files.",
@@ -176,6 +180,8 @@ impl Root {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|root, _, window, cx| root.let_go(window, cx)))
             .child(entries)
             .children(hint)
+            .child(gliding)
+            .child(down)
             .into_any_element()
     }
 

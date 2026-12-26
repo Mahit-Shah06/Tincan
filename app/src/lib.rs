@@ -7,6 +7,7 @@ mod clock;
 mod cord;
 mod crop;
 mod gaze;
+mod glide;
 mod hunt;
 mod input;
 #[cfg(target_os = "linux")]

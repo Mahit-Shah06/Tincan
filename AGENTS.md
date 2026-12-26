@@ -53,6 +53,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/sticker.rs` | Keeping stickers, and sending and showing them. They travel as files with a name from `core/src/sticker.rs` |
 | `app/src/writing.rs`, `input.rs` | Writing, pasting and recording a message, and every field for text |
 | `app/src/hunt.rs`, `links.rs` | Searching a chat, and links in messages |
+| `app/src/glide.rs` | Scrolling a chat smoothly, and the button to its newest message |
 | `app/src/mention.rs` | Mentioning someone in a group with `@` |
 | `app/src/offline.rs` | The bar that says you are not connected |
 | `app/src/side.rs` | Friends and groups beside a chat, and your status |
