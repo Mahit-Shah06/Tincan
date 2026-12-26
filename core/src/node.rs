@@ -4,7 +4,7 @@ use crate::{
     wire::{self, ALPN, BEFORE, Message, OLDEST},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use futures::StreamExt;
+use futures::{StreamExt, future::join_all};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
     address_lookup::{AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item as Found},
@@ -23,15 +23,24 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+use tokio::{
+    net::TcpStream,
+    sync::mpsc,
+    task::JoinSet,
+    time::{sleep, timeout},
+};
 
 const NOTHING_IN_COMMON: &str = "error 120";
 const PHONE: bool = cfg!(target_os = "android");
 const PATIENCE: Duration = Duration::from_secs(20);
 const PUNCH: Duration = Duration::from_secs(5);
 const RELAY_WITHIN: Duration = Duration::from_secs(8);
+const RELAY_ANSWERS: Duration = Duration::from_secs(3);
+const RELAY_TRIES: usize = 3;
+const RELAY_GONE: Duration = Duration::from_secs(30);
+const RELAY_SOON: Duration = Duration::from_secs(10);
 const HERE: &[u8] = b"tincan/here";
 const SILENCE: Duration = Duration::from_secs(15);
 const WINDOW: u32 = 16 * 1024 * 1024;
@@ -185,6 +194,9 @@ impl Net {
         let mut tasks = JoinSet::new();
         tasks.spawn(watch(endpoint.clone(), heard.clone()));
         tasks.spawn(listen(endpoint.clone(), saved.name.clone(), welcome, heard.clone()));
+        if saved.online {
+            tasks.spawn(stay_near(endpoint.clone()));
+        }
         match MdnsAddressLookup::builder().advertise(!saved.hidden).service_name("tincan").build(endpoint.id()) {
             Ok(mdns) => {
                 endpoint.address_lookup()?.add(Shout {
@@ -319,6 +331,41 @@ pub fn relay(text: &str) -> Result<RelayUrl> {
     let whole = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
     let relay = whole.parse().ok().filter(is_fit);
     relay.context("This is not the address of a relay. It looks like https://relay.example.org.")
+}
+
+async fn stay_near(endpoint: Endpoint) {
+    let public = RelayMode::Default.relay_map();
+    loop {
+        let seen = join_all(public.urls::<Vec<_>>().into_iter().map(distance)).await;
+        let Some((nearest, _)) = seen.into_iter().flatten().min_by_key(|(_, took)| *took) else {
+            sleep(RELAY_SOON).await;
+            continue;
+        };
+        let relays = public.relays::<Vec<_>>().into_iter();
+        let (near, far): (Vec<_>, Vec<_>) = relays.partition(|relay| relay.url == nearest);
+        for relay in near {
+            endpoint.insert_relay(relay.url.clone(), relay).await;
+        }
+        for relay in far {
+            endpoint.remove_relay(&relay.url).await;
+        }
+        while timeout(RELAY_GONE, endpoint.online()).await.is_ok() {
+            sleep(RELAY_GONE).await;
+        }
+    }
+}
+
+async fn distance(relay: RelayUrl) -> Option<(RelayUrl, Duration)> {
+    let host = relay.host_str()?.trim_end_matches('.').to_owned();
+    let mut quickest: Option<Duration> = None;
+    for _ in 0..RELAY_TRIES {
+        let start = Instant::now();
+        if let Ok(Ok(_)) = timeout(RELAY_ANSWERS, TcpStream::connect((host.as_str(), 443))).await {
+            let took = start.elapsed();
+            quickest = Some(quickest.map_or(took, |quickest| quickest.min(took)));
+        }
+    }
+    Some((relay, quickest?))
 }
 
 pub async fn meeting_point(endpoint: &Endpoint, with: EndpointId) -> Option<RelayUrl> {

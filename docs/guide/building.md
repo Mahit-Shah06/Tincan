@@ -23,10 +23,10 @@ Form: `cargo fmt` and `clippy`. A warning counts as an error.
 The server: Its types, and then real questions to a real one that runs on the test machine.
 The core: Small parts first, such as names, seals and lost packets. Then two complete Tincans talk to each other.
 The app: Built for Linux and Android each time, and for Windows and macOS when it matters.
-The whole thing: The app is opened, and used.
+The whole thing: The app is opened, and used. Only when someone asks for it.
 ```
 
-The last one is the most useful. [`screenshots.sh`](../../tests/screenshots.sh) opens the real app with real peers. A machine voice speaks into a pretend microphone. At the other end, the loudspeaker is recorded and has to be loud enough. A screen is shared, and at least 30 pictures of it have to arrive within a few seconds. At the end there are screenshots of everything, for a person to look at.
+The last one takes the longest, and runs when `look` is ticked for the CI workflow on GitHub. [`screenshots.sh`](../../tests/screenshots.sh) opens the real app with real peers. A machine voice speaks into a pretend microphone. At the other end, the loudspeaker is recorded and has to be loud enough. A screen is shared, and at least 30 pictures of it have to arrive within a few seconds. At the end there are screenshots of everything, for a person to look at.
 
 ![A machine speaks into a pretend microphone. One Tincan calls another. Its pretend loudspeaker is recorded, and the recording has to be loud enough.](drawings/ear.excalidraw.svg)
 
