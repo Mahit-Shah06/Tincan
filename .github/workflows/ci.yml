@@ -77,6 +77,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo clippy --locked -p tincan --all-targets --release -- -D warnings
       - run: cargo build --locked --release -p tincan
+      - if: runner.os == 'Linux'
+        run: cargo test --locked --release -p tincan --lib
       - name: Package it for Linux
         if: runner.os == 'Linux'
         run: |

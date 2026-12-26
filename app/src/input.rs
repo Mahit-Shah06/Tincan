@@ -12,6 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 const DOT: &str = "•";
 const TALL: Pixels = px(26.);
 const MOST_LINES: f32 = 6.;
+const MOST_STEPS: usize = 200;
 
 actions!(
     text_field,
@@ -27,8 +28,23 @@ actions!(
         SelectUp,
         SelectDown,
         SelectAll,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToHome,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        Top,
+        Bottom,
+        SelectTop,
+        SelectBottom,
+        Undo,
+        Redo,
         Paste,
         Cut,
         Copy,
@@ -43,6 +59,12 @@ macro_rules! command {
     };
 }
 pub(crate) use command;
+
+macro_rules! by_word {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("alt-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
 
 pub fn bind_keys(cx: &mut App) {
     let field = Some("TextField");
@@ -61,10 +83,41 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(command!("v"), Paste, field),
         KeyBinding::new(command!("c"), Copy, field),
         KeyBinding::new(command!("x"), Cut, field),
+        KeyBinding::new("shift-insert", Paste, field),
+        KeyBinding::new("ctrl-insert", Copy, field),
+        KeyBinding::new("shift-delete", Cut, field),
+        KeyBinding::new("shift-backspace", Backspace, field),
         KeyBinding::new("home", Home, field),
         KeyBinding::new("end", End, field),
+        KeyBinding::new("shift-home", SelectHome, field),
+        KeyBinding::new("shift-end", SelectEnd, field),
+        KeyBinding::new(command!("home"), Top, field),
+        KeyBinding::new(command!("end"), Bottom, field),
+        KeyBinding::new(command!("shift-home"), SelectTop, field),
+        KeyBinding::new(command!("shift-end"), SelectBottom, field),
+        KeyBinding::new(command!("z"), Undo, field),
+        KeyBinding::new(command!("shift-z"), Redo, field),
+        KeyBinding::new(command!("y"), Redo, field),
+        KeyBinding::new(by_word!("left"), WordLeft, field),
+        KeyBinding::new(by_word!("right"), WordRight, field),
+        KeyBinding::new(by_word!("shift-left"), SelectWordLeft, field),
+        KeyBinding::new(by_word!("shift-right"), SelectWordRight, field),
+        KeyBinding::new(by_word!("backspace"), DeleteWordLeft, field),
+        KeyBinding::new(by_word!("delete"), DeleteWordRight, field),
         KeyBinding::new("enter", Submit, field),
         KeyBinding::new("shift-enter", NewLine, field),
+    ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-left", Home, field),
+        KeyBinding::new("cmd-right", End, field),
+        KeyBinding::new("cmd-up", Top, field),
+        KeyBinding::new("cmd-down", Bottom, field),
+        KeyBinding::new("cmd-shift-left", SelectHome, field),
+        KeyBinding::new("cmd-shift-right", SelectEnd, field),
+        KeyBinding::new("cmd-shift-up", SelectTop, field),
+        KeyBinding::new("cmd-shift-down", SelectBottom, field),
+        KeyBinding::new("cmd-backspace", DeleteToHome, field),
     ]);
 }
 
@@ -125,6 +178,58 @@ impl Laid {
     }
 }
 
+#[derive(PartialEq)]
+enum Piece {
+    Space,
+    Line,
+    Word,
+    Sign,
+}
+
+fn piece(text: &str) -> Piece {
+    match text {
+        _ if text.contains('\n') => Piece::Line,
+        _ if text.trim().is_empty() => Piece::Space,
+        _ if text.contains(char::is_alphanumeric) => Piece::Word,
+        _ => Piece::Sign,
+    }
+}
+
+fn reach<'a>(pieces: impl Iterator<Item = &'a str>) -> usize {
+    let mut pieces = pieces.map(|text| (piece(text), text.len())).peekable();
+    let mut far = 0;
+    while let Some((_, len)) = pieces.next_if(|(kind, _)| *kind == Piece::Space) {
+        far += len;
+    }
+    let Some((first, len)) = pieces.next() else { return far };
+    if first == Piece::Line && far > 0 {
+        return far;
+    }
+    far += len;
+    while let Some((_, len)) = pieces.next_if(|(kind, _)| first == Piece::Sign && *kind == Piece::Sign) {
+        far += len;
+    }
+    far
+}
+
+fn word_before(text: &str, at: usize) -> usize {
+    at - reach(text[..at].split_word_bounds().rev())
+}
+
+fn word_after(text: &str, at: usize) -> usize {
+    at + reach(text[at..].split_word_bounds())
+}
+
+fn word_around(text: &str, at: usize) -> Range<usize> {
+    let mut words = text.split_word_bound_indices().map(|(ix, word)| ix..ix + word.len());
+    words.find(|word| at < word.end).unwrap_or(text.len()..text.len())
+}
+
+struct Step {
+    content: SharedString,
+    cursor: usize,
+}
+
 pub struct TextField {
     focus: FocusHandle,
     content: SharedString,
@@ -132,6 +237,9 @@ pub struct TextField {
     selection: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
+    done: Vec<Step>,
+    undone: Vec<Step>,
+    typing: bool,
     laid: Laid,
     bounds: Option<Bounds<Pixels>>,
     selecting: bool,
@@ -153,6 +261,9 @@ impl TextField {
             selection: 0..0,
             reversed: false,
             marked: None,
+            done: Vec::new(),
+            undone: Vec::new(),
+            typing: false,
             laid: Laid::default(),
             bounds: None,
             selecting: false,
@@ -227,6 +338,8 @@ impl TextField {
         self.selection = self.content.len()..self.content.len();
         self.reversed = false;
         self.marked = None;
+        self.done.clear();
+        self.undone.clear();
         self.follows = true;
         window.notify_text_input_changed(&self.focus);
         cx.emit(FieldEvent::Changed);
@@ -263,6 +376,7 @@ impl TextField {
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selection = offset..offset;
         self.reversed = false;
+        self.typing = false;
         self.follows = true;
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
@@ -270,6 +384,7 @@ impl TextField {
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.follows = true;
+        self.typing = false;
         if self.reversed {
             self.selection.start = offset;
         } else {
@@ -353,29 +468,99 @@ impl TextField {
         self.select_everything(window, cx);
     }
 
+    fn word_before(&self) -> usize {
+        if self.secret { 0 } else { word_before(&self.content, self.cursor()) }
+    }
+
+    fn word_after(&self) -> usize {
+        if self.secret { self.content.len() } else { word_after(&self.content, self.cursor()) }
+    }
+
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_before(), window, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_after(), window, cx);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_before(), window, cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_after(), window, cx);
+    }
+
+    fn line_start(&self) -> usize {
+        self.content[..self.cursor()].rfind('\n').map_or(0, |end| end + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        let from = self.cursor();
+        self.content[from..].find('\n').map_or(self.content.len(), |end| from + end)
+    }
+
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        let start = self.content[..self.cursor()].rfind('\n').map_or(0, |end| end + 1);
-        self.move_to(start, window, cx);
+        self.move_to(self.line_start(), window, cx);
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        let from = self.cursor();
-        let end = self.content[from..].find('\n').map_or(self.content.len(), |end| from + end);
-        self.move_to(end, window, cx);
+        self.move_to(self.line_end(), window, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.line_start(), window, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.line_end(), window, cx);
+    }
+
+    fn top(&mut self, _: &Top, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, window, cx);
+    }
+
+    fn bottom(&mut self, _: &Bottom, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), window, cx);
+    }
+
+    fn select_top(&mut self, _: &SelectTop, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_bottom(&mut self, _: &SelectBottom, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), window, cx);
+    }
+
+    fn delete_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() && self.marked.is_none() {
+            if offset == self.cursor() {
+                return;
+            }
+            self.select_to(offset, window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_empty() {
-            self.select_to(self.previous(self.cursor()), window, cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(self.previous(self.cursor()), window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_empty() {
-            self.select_to(self.next(self.cursor()), window, cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(self.next(self.cursor()), window, cx);
+    }
+
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(self.word_before(), window, cx);
+    }
+
+    fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(self.word_after(), window, cx);
+    }
+
+    fn delete_to_home(&mut self, _: &DeleteToHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(self.line_start(), window, cx);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,6 +582,11 @@ impl TextField {
 
     fn put(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = if self.long { text.to_owned() } else { text.replace(['\r', '\n'], " ") };
+        let typed = range.is_none() && text.chars().count() == 1;
+        if self.marked.is_none() && !(typed && self.typing && self.selection.is_empty()) {
+            self.remember();
+        }
+        self.typing = typed && !text.trim().is_empty();
         let end = self.splice(range, &text) + text.len();
         self.selection = end..end;
         self.marked = None;
@@ -404,6 +594,41 @@ impl TextField {
         window.notify_text_input_changed(&self.focus);
         cx.emit(FieldEvent::Changed);
         cx.notify();
+    }
+
+    fn step(&self) -> Step {
+        Step { content: self.content.clone(), cursor: self.selection.end }
+    }
+
+    fn remember(&mut self) {
+        if self.secret {
+            return;
+        }
+        if self.done.len() == MOST_STEPS {
+            self.done.remove(0);
+        }
+        self.done.push(self.step());
+        self.undone.clear();
+    }
+
+    fn go_back(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        self.content = step.content;
+        self.marked = None;
+        self.move_to(step.cursor, window, cx);
+        window.notify_text_input_changed(&self.focus);
+        cx.emit(FieldEvent::Changed);
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.done.pop() else { return };
+        self.undone.push(self.step());
+        self.go_back(step, window, cx);
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.undone.pop() else { return };
+        self.done.push(self.step());
+        self.go_back(step, window, cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -424,10 +649,21 @@ impl TextField {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.selecting = true;
         window.focus(&self.focus, cx);
         let at = self.index_at(event.position);
-        if event.modifiers.shift { self.select_to(at, window, cx) } else { self.move_to(at, window, cx) }
+        self.selecting = event.click_count < 2;
+        if event.modifiers.shift {
+            return self.select_to(at, window, cx);
+        }
+        self.move_to(at, window, cx);
+        let chosen = match event.click_count {
+            0 | 1 => return,
+            _ if self.secret => 0..self.content.len(),
+            2 => word_around(&self.content, at),
+            _ => self.line_start()..self.line_end(),
+        };
+        self.move_to(chosen.start, window, cx);
+        self.select_to(chosen.end, window, cx);
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -542,6 +778,10 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.marked.is_none() {
+            self.remember();
+        }
+        self.typing = false;
         let start = self.splice(range, text);
         self.marked = (!text.is_empty()).then(|| start..start + text.len());
         let start_utf16 = self.offset_to_utf16(start);
@@ -738,6 +978,21 @@ impl Render for TextField {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_home))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::top))
+            .on_action(cx.listener(Self::bottom))
+            .on_action(cx.listener(Self::select_top))
+            .on_action(cx.listener(Self::select_bottom))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -761,5 +1016,32 @@ impl Render for TextField {
 impl Focusable for TextField {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{word_after, word_around, word_before};
+
+    #[test]
+    fn words_end_where_people_expect() {
+        for (text, before) in [
+            ("hello world", 6),
+            ("hello world  ", 6),
+            ("can't", 0),
+            ("wait...", 4),
+            ("one\n", 3),
+            ("one\n  ", 4),
+            ("नमस्ते दोस्त", "नमस्ते ".len()),
+            ("  ", 0),
+            ("", 0),
+        ] {
+            assert_eq!(word_before(text, text.len()), before, "{text:?}");
+        }
+        assert_eq!(word_after("hello world", 0), 5);
+        assert_eq!(word_after("hello world", 5), 11);
+        assert_eq!(word_after("one\ntwo", 3), 4);
+        assert_eq!(word_around("hello world", 8), 6..11);
+        assert_eq!(word_around("hello", 5), 5..5);
     }
 }

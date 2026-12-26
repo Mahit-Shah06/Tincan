@@ -92,7 +92,7 @@ impl Hub {
     }
 
     fn tell_said(&self, place: Place, mark: u64, event: fn(Said) -> Event) {
-        if let Some(said) = self.talks.said(place, mark) {
+        if let Some(said) = self.talks.said(place, self.me(), mark) {
             self.tell(event(said));
         }
     }

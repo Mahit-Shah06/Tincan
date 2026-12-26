@@ -22,6 +22,8 @@ Two Tincans often need to ask "do you have this one?". Sending the letter to fin
 
 The same letter gives the same mark on every device, with nobody handing out numbers. Two different letters with the same mark are possible in theory, but in a chat of a million letters the chance is about one in forty million.
 
+A reply carries the mark of what it answers, not a copy of it. Files have a number of their own that both sides know, so a picture, a voice message or a sticker can be answered just like a text. A Tincan older than 1.5.0 shows the reply, but not which file it is about.
+
 ## To a friend who is away
 
 ```thread

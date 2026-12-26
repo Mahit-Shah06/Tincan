@@ -3,7 +3,7 @@ use crate::clock;
 use crate::linen::{cloth, medal, patch, placed, seam, sewing};
 use crate::links::{linked, links, open_link};
 use crate::pane::kept;
-use crate::people::{Entry, Face, Moving, What, signal_name};
+use crate::people::{Entry, Face, Moving, What};
 use crate::sheet::SearchHere;
 use crate::sheet::Tab;
 use crate::theme::{paint, palette};
@@ -282,8 +282,8 @@ impl Root {
             _ if self.people.on_call == Some(place) && self.people.lost => "Reconnecting".to_owned(),
             (Place::Peer(_), _) if self.people.on_call == Some(place) && ringing => "Calling".to_owned(),
             (Place::Peer(_), [face]) => match face.handle() {
-                Some(handle) if !narrow => format!("{}, {handle}", face.status()),
-                _ => face.status().to_owned(),
+                Some(handle) if !narrow => format!("{}, {handle}", face.presence()),
+                _ => face.presence().to_owned(),
             },
             _ => self.people.who_is_online(place),
         };
@@ -309,6 +309,7 @@ impl Root {
                     .line_height(px(18.))
                     .text_color(if open { colors.good } else { colors.soft })
                     .children(strength.map(|strength| signal(strength, cx)))
+                    .children(way(faces.iter().filter_map(Face::is_relayed), cx))
                     .child(div().min_w_0().truncate().child(status)),
             )
             .on_click(cx.listener(move |root, _, _, cx| root.open_details(place, cx)))
@@ -385,9 +386,10 @@ impl Root {
                 (_, true) => format!("{name}, speaking"),
                 _ => name.clone(),
             };
-            let strength = self.people.face(id).signal.map(|signal| signal.strength);
-            let label = match strength {
-                Some(strength) => format!("{label}. {}", signal_name(strength)),
+            let face = self.people.face(id);
+            let (strength, relayed) = (face.signal.map(|signal| signal.strength), face.is_relayed());
+            let label = match face.route() {
+                Some(route) => format!("{label}. {route}"),
                 None => label,
             };
             let speaker = div().id(ElementId::Name(format!("speaker-{id}").into()));
@@ -410,6 +412,7 @@ impl Root {
                 .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(name))
                 .when(muted, |el| el.child(icon("mic-off", 15., colors.soft)))
                 .children(strength.map(|strength| signal(strength, cx)))
+                .children(way(relayed, cx))
         });
         let people: Vec<_> = people.collect();
         let lasted = self
@@ -558,7 +561,20 @@ impl Root {
                 }
                 let quote = said.answers.map(|to| {
                     let (who, words) = self.quoted(place, to, said.quoted.as_ref());
+                    let is_here = who.is_some();
                     div()
+                        .id("quote")
+                        .when(is_here, |el| {
+                            el.on_click(cx.listener(move |root, _, _, cx| {
+                                if root.was_swiped(mark) {
+                                    return;
+                                }
+                                cx.stop_propagation();
+                                root.put_away(cx);
+                                root.jump(place, to);
+                                cx.notify();
+                            }))
+                        })
                         .mb(px(6.))
                         .pl(px(10.))
                         .border_l_2()
@@ -658,7 +674,7 @@ impl Root {
                     cx,
                 ),
             );
-        let row = self.swiping(place, &entry.what, row, cx);
+        let row = self.swiping(place, &entry.what, mine, row, cx);
         let row = match ix + 1 == talk.entries.len() {
             true => arriving(("arriving", entry.at), row).into_any_element(),
             false => row.into_any_element(),
@@ -677,7 +693,14 @@ impl Root {
     fn quoted(&self, place: Place, mark: u64, kept: Option<&(EndpointId, String)>) -> (Option<String>, SharedString) {
         let shown = self.people.talks.get(&place).and_then(|talk| talk.said(mark));
         let shown = shown.map(|(said, text)| (said.from, text.clone()));
-        match shown.or_else(|| kept.map(|(from, text)| (*from, text.clone().into()))) {
+        let file = || {
+            let talk = self.people.talks.get(&place)?;
+            let What::File(key) = talk.entries[talk.place_of(mark)?].what else { return None };
+            let transfer = &self.people.moving.get(&key)?.transfer;
+            let from = if transfer.mine { self.me? } else { key.peer };
+            Some((from, transfer.title().into()))
+        };
+        match shown.or_else(file).or_else(|| kept.map(|(from, text)| (*from, text.clone().into()))) {
             Some((from, text)) if self.me == Some(from) => (Some("You".into()), text),
             Some((from, text)) => (Some(self.people.face(from).name), text),
             None => (None, "A message that is not here any more".into()),
@@ -874,13 +897,6 @@ impl Root {
         }
         let plays = voice.is_some() && (transfer.mine || matches!(transfer.flow, Flow::Kept(_)));
         let heard = self.listening.filter(|(listened, _)| *listened == key).map(|(_, part)| part);
-        let name = match transfer.names.as_slice() {
-            _ if voice.is_some() => "Voice message".into(),
-            _ if transfer.is_sticker() => "Sticker".into(),
-            [one] => one.clone(),
-            [first, rest @ ..] => format!("{first} and {} more", rest.len()),
-            [] => "Files".into(),
-        };
         let size = match transfer.files {
             _ if voice.is_some() => clock::lasted(voice.unwrap_or_default()),
             1 => size_text(transfer.bytes),
@@ -966,6 +982,10 @@ impl Root {
             icon_button("hold", name, label, cx)
                 .on_click(cx.listener(move |root, _, _, _| root.handle.tell(command(key))))
         });
+        let reply = (hold.is_none() && self.can_write(place)).then(|| {
+            icon_button("reply-file", "reply", "Reply", cx)
+                .on_click(cx.listener(move |root, _, window, cx| root.start_draft(Draft::Reply(key.id), window, cx)))
+        });
         let takers = self.people.taken_from_us(key.id).filter(|_| group && voice.is_none()).map(|taken| {
             let name = self.people.face(taken.transfer.key.peer).name;
             let text = match &taken.transfer.flow {
@@ -997,7 +1017,7 @@ impl Root {
         };
         let name = match plays {
             true => div().py(px(4.)).child(sewing(heard.unwrap_or(0.), colors.thread, colors.ink.opacity(0.35))),
-            false => div().truncate().font_weight(FontWeight::SEMIBOLD).child(name),
+            false => div().truncate().font_weight(FontWeight::SEMIBOLD).child(transfer.title()),
         };
         let kept = match &transfer.flow {
             Flow::Kept(paths) if transfer.files == 1 => paths.first().cloned(),
@@ -1048,6 +1068,7 @@ impl Root {
                             .child(name)
                             .child(div().text_size(px(13.)).line_height(px(18.)).text_color(colors.soft).child(status)),
                     )
+                    .children(reply)
                     .children(hold)
                     .children(stop)
                     .children(erase),

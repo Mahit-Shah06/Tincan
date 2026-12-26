@@ -193,6 +193,35 @@ pub fn signal(strength: u8, cx: &App) -> Div {
     div().flex().flex_none().items_end().gap(px(2.)).children(bars)
 }
 
+pub fn way(relayed: impl IntoIterator<Item = bool>, cx: &App) -> Option<Stateful<Div>> {
+    let relayed: Vec<_> = relayed.into_iter().collect();
+    let colors = palette(cx);
+    let (label, says, ink) = match (relayed.contains(&true), relayed.contains(&false)) {
+        (true, true) => {
+            ("Relay and direct", "A relay passes on what goes to some of them, and cannot read it", colors.ink)
+        }
+        (true, false) => ("Relay", "A relay passes everything on, and cannot read it", colors.thread),
+        (false, true) => ("Direct", "Straight from one device to the other", colors.good),
+        (false, false) => return None,
+    };
+    let way = div()
+        .id("way")
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(20.))
+        .px(px(8.))
+        .rounded(px(10.))
+        .bg(ink.opacity(0.16))
+        .text_color(ink)
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .tooltip(move |_, cx| cx.new(|_| Tip(says)).into())
+        .child(label);
+    Some(way)
+}
+
 pub fn badge(count: usize, cx: &App) -> Div {
     let colors = palette(cx);
     div()

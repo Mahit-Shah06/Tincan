@@ -80,8 +80,9 @@ On Windows, Tincan stays out of the way of a game:
 - **Say how you are:** online, away, or busy, so that nothing pops up. Give a friend a nickname only you see.
 - **Online is not connected.** You see who is there. The thread between you appears when you press **Connect**, and is
   cut when you press **Disconnect**.
-- **Reply, react, change or delete** a message, also in groups. Swipe one to the right to reply, with a finger, a
-  touchpad or the mouse. Pictures are shown in the chat, links open with a click, and `Shift+Enter` starts a new line.
+- **Reply, react, change or delete** a message, also in groups. Swipe one towards the middle to reply, with a
+  finger, a touchpad or the mouse. Files, pictures, voice messages and stickers can be answered too, and a click on what was
+  answered takes you there. Pictures are shown in the chat, links open with a click, and `Shift+Enter` starts a new line.
 - **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. Each has
   a switch of its own.
 - **Emojis and stickers** are next to the field. Any picture or GIF can be a sticker, and you can keep the ones you get.
@@ -143,14 +144,15 @@ What changed is in the [releases](https://github.com/SpreadSheets600/Tincan/rele
 ## Good to know
 
 - Some networks allow no direct connection, mostly mobile ones. Then a relay passes everything on, locked so
-  that it cannot read it, and the chat says **Through a relay**. Tincan has one of its own, and free public ones step in
+  that it cannot read it, and **Relay** instead of **Direct** stands beside the name. Tincan has one of its own, and free public ones step in
   when it does not answer. Press the name to see which way you are connected, how
   long it takes and how strong the signal is. A public relay carries about 50 KB a second: enough to write and talk, but a
   shared screen is small and coarse, and big files take hours. Whoever has a direct path still gets the whole picture.
 - You can also run a relay of your own, near you. Put its address under **Network** in the settings. The
   [guide](docs/guide/connecting.md#a-relay-of-your-own) says how to run one.
 - Files in a group start over when Tincan is closed. Files between two people go on.
-- Tincan asks GitHub every six hours whether there is a newer version, and tells you. Press **Update**, and it gets it, checks
+- Tincan asks GitHub every six hours whether there is a newer version, and tells you. **Check for updates** in the
+  settings asks right away, and **What is new** shows what changed. Press **Update**, and it gets it, checks
   that it is ours and opens again. Android asks you before it installs, and macOS opens the page. Nothing is installed
   before you press, unless you turn on **Update by itself** in the settings on Windows or Linux. Then a new version is
   there the next time you open Tincan.

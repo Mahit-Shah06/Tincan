@@ -7588,7 +7588,7 @@ dependencies = [
 
 [[package]]
 name = "tincan"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -7616,7 +7616,7 @@ dependencies = [
 
 [[package]]
 name = "tincan-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "argon2",

@@ -12,18 +12,31 @@ const BEGINS: f32 = 8.;
 const STILL: Duration = Duration::from_millis(180);
 const RESTS: Duration = Duration::from_millis(500);
 
+fn inward(along: Pixels, mine: bool) -> f32 {
+    if mine { -f32::from(along) } else { f32::from(along) }
+}
+
 pub struct Swipe {
     mark: u64,
+    mine: bool,
     held: Option<Point<Pixels>>,
     by: f32,
     moved: bool,
+    times: u64,
     ended: Option<Instant>,
     letting_go: Task<()>,
 }
 
 impl Swipe {
-    fn new(mark: u64, held: Option<Point<Pixels>>) -> Self {
-        Self { mark, held, by: 0., moved: false, ended: None, letting_go: Task::ready(()) }
+    fn new(before: Option<&Self>, mark: u64, mine: bool, held: Option<Point<Pixels>>) -> Self {
+        let times = before.filter(|before| before.mark == mark).map_or(0, |before| before.times);
+        Self { mark, mine, held, by: 0., moved: false, times, ended: None, letting_go: Task::ready(()) }
+    }
+
+    fn drag(&mut self, by: f32) {
+        self.times += u64::from(!self.moved);
+        self.moved = true;
+        self.by = by.clamp(0., FARTHEST);
     }
 }
 
@@ -32,8 +45,8 @@ impl Root {
         self.swipe.as_ref().is_some_and(|swipe| swipe.mark == mark && swipe.moved)
     }
 
-    fn hold(&mut self, mark: u64, at: Point<Pixels>) {
-        self.swipe = Some(Swipe::new(mark, Some(at)));
+    fn hold(&mut self, mark: u64, mine: bool, at: Point<Pixels>) {
+        self.swipe = Some(Swipe::new(self.swipe.as_ref(), mark, mine, Some(at)));
     }
 
     pub fn drag_message(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -42,17 +55,24 @@ impl Root {
         if event.pressed_button != Some(MouseButton::Left) {
             return self.let_go(window, cx);
         }
-        let (along, aside) = (f32::from(event.position.x - from.x), f32::from(event.position.y - from.y).abs());
+        let (along, aside) =
+            (inward(event.position.x - from.x, swipe.mine), f32::from(event.position.y - from.y).abs());
         if swipe.moved || (along > BEGINS && along > aside) {
-            swipe.moved = true;
-            swipe.by = along.clamp(0., FARTHEST);
+            swipe.drag(along);
             cx.notify();
         }
     }
 
-    fn scroll_message(&mut self, mark: u64, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_message(
+        &mut self,
+        mark: u64,
+        mine: bool,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let delta = event.delta.pixel_delta(px(20.));
-        let (along, aside) = (f32::from(delta.x), f32::from(delta.y).abs());
+        let (along, aside) = (inward(delta.x, mine), f32::from(delta.y).abs());
         let going = self.swipe.as_ref().is_some_and(|swipe| swipe.mark == mark && swipe.moved && swipe.ended.is_none());
         let rests = self.swipe.as_ref().and_then(|swipe| swipe.ended).is_some_and(|ended| ended.elapsed() < RESTS);
         if event.touch_phase == TouchPhase::Ended && going {
@@ -62,11 +82,10 @@ impl Root {
             return;
         }
         if !going {
-            self.swipe = Some(Swipe::new(mark, None));
+            self.swipe = Some(Swipe::new(self.swipe.as_ref(), mark, mine, None));
         }
         let Some(swipe) = &mut self.swipe else { return };
-        swipe.moved = true;
-        swipe.by = (swipe.by + along).clamp(0., FARTHEST);
+        swipe.drag(swipe.by + along);
         swipe.letting_go = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(STILL).await;
             this.update_in(cx, |root, window, cx| root.let_go(window, cx)).ok();
@@ -86,29 +105,36 @@ impl Root {
         cx.notify();
     }
 
-    pub fn swiping(&self, place: Place, what: &What, row: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let What::Text(said, _) = what else { return row };
-        let mark = said.mark;
+    pub fn swiping(
+        &self,
+        place: Place,
+        what: &What,
+        mine: bool,
+        row: Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(mark) = what.mark() else { return row };
         if !self.can_write(place) {
             return row;
         }
         row.on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |root, event: &MouseDownEvent, _, _| root.hold(mark, event.position)),
+            cx.listener(move |root, event: &MouseDownEvent, _, _| root.hold(mark, mine, event.position)),
         )
-        .on_scroll(cx.listener(move |root, event, window, cx| root.scroll_message(mark, event, window, cx)))
+        .on_scroll(cx.listener(move |root, event, window, cx| root.scroll_message(mark, mine, event, window, cx)))
     }
 
     pub fn swiped(&self, what: &What, content: Div, cx: &App) -> AnyElement {
-        let swipe = self.swipe.as_ref().filter(|swipe| matches!(what, What::Text(said, _) if said.mark == swipe.mark));
-        let Some(swipe) = swipe.filter(|swipe| swipe.moved) else { return content.into_any_element() };
+        let swipe = self.swipe.as_ref().filter(|swipe| what.mark() == Some(swipe.mark));
+        let Some(swipe) = swipe.filter(|swipe| swipe.times > 0) else { return content.into_any_element() };
         let colors = palette(cx);
         let ready = swipe.by >= FAR;
         let (ground, ink) = if ready { (colors.thread, colors.on_thread) } else { (colors.paper, colors.ink) };
+        let mine = swipe.mine;
         let sign = move |by: f32| {
             div()
                 .absolute()
-                .left(px(-40.))
+                .map(|el| if mine { el.right(px(-40.)) } else { el.left(px(-40.)) })
                 .top(px(5.))
                 .size(px(30.))
                 .rounded(px(15.))
@@ -122,9 +148,9 @@ impl Root {
         content
             .relative()
             .with_spring(
-                ("swipe", swipe.mark),
+                ("swipe", swipe.mark.wrapping_add(swipe.times)),
                 SpringAnimation::new(lively()).to(swipe.by).from(0.),
-                move |el, by: f32| el.left(px(by)).child(sign(by)),
+                move |el, by: f32| el.left(px(if mine { -by } else { by })).child(sign(by)),
             )
             .into_any_element()
     }

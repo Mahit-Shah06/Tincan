@@ -1,4 +1,4 @@
-use crate::app::{RENEWS, Root, UPDATES};
+use crate::app::{BEGINS, RENEWS, Root, STARTS, UPDATES};
 use crate::card::{Finding, acts};
 use crate::crop::Crop;
 use crate::input::{FieldEvent, TextField, command};
@@ -603,21 +603,34 @@ impl Root {
 
     fn version(&self, cx: &mut Context<Self>) -> Div {
         let ours = format!("Tincan {}", env!("CARGO_PKG_VERSION"));
-        let version = match &self.newer {
-            None => div().text_color(palette(cx).soft).text_size(px(14.)).child(ours),
-            Some(version) => {
-                let news = match self.coming {
-                    None => format!("Tincan {version} is out."),
-                    Some(100) => format!("Tincan {version} is here. It starts when you quit and open Tincan again."),
-                    Some(part) => format!("Getting Tincan {version}: {part}%"),
-                };
-                let update = self.coming.is_none().then(|| {
-                    button("update", UPDATES, Tone::Thread, cx)
-                        .on_click(cx.listener(|root, _, _, cx| root.get_newer(cx)))
-                });
-                row(about(ours, news, cx), div().children(update))
-            }
+        let news = match (&self.newer, self.coming) {
+            (None, _) if self.looking => "Asking GitHub for a newer one.".to_owned(),
+            (None, _) => "New versions come from GitHub.".to_owned(),
+            (Some(version), None) => format!("Tincan {version} is out."),
+            (Some(version), _) if self.ready.is_some() => format!("Tincan {version} is ready. {STARTS}"),
+            (Some(version), Some(part)) => format!("Getting Tincan {version}: {part}%"),
         };
+        let act = match (&self.newer, self.coming) {
+            (None, _) => Some(
+                button("check", "Check for updates", Tone::Quiet, cx)
+                    .when(self.looking, |el| el.opacity(0.5))
+                    .on_click(cx.listener(|root, _, _, cx| root.look_for_newer(cx))),
+            ),
+            (_, None) => Some(
+                button("update", UPDATES, Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.get_newer(cx))),
+            ),
+            _ => self.ready.is_some().then(|| {
+                button("begin", BEGINS, Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.use_newer(cx)))
+            }),
+        };
+        let notes =
+            button("notes", "What is new", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.show_notes(cx)));
+        let version = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(about(ours, news, cx))
+            .child(div().flex().flex_wrap().gap(px(8.)).children(act).child(notes));
         let renews = self.people.saved.renews;
         let renew = RENEWS.then(|| {
             let turn = switch("renew", "Update by itself", renews, cx).on_click(cx.listener(move |root, _, _, cx| {

@@ -41,7 +41,7 @@ Where there are several to choose from, Tincan asks each three times, and stays 
 2. **Straight, through two routers.** The knocking above.
 3. **Through a relay.** Some networks, in offices and on some phones, use a new door for every address you talk to. Then no knock ever fits. After 5 seconds Tincan stops insisting and goes through the relay, while both sides keep trying for a straight path. Press the name of your friend to see whose relay it is.
 
-You always see which one it is, beside the name of the person. [`node.rs`](../../core/src/node.rs) looks at the path every two seconds, because it can change in the middle of a call. A laptop leaves the Wi-Fi, the line moves to the phone's network, and nobody has to reconnect.
+You always see which one it is: **Direct** or **Relay** stands beside the name of the person, and beside everyone in a call. [`node.rs`](../../core/src/node.rs) looks at the path every two seconds, because it can change in the middle of a call. A laptop leaves the Wi-Fi, the line moves to the phone's network, and nobody has to reconnect.
 
 ## A relay of your own
 

@@ -1,4 +1,4 @@
-use crate::app::Root;
+use crate::app::{Draft, Root};
 use crate::reel;
 use crate::theme::palette;
 use crate::ui::*;
@@ -14,7 +14,7 @@ use std::{
     time::SystemTime,
 };
 use tincan_core::{
-    Flow, Transfer,
+    Flow, Transfer, TransferKey,
     sticker::{LARGEST_STICKER, sticker_name},
 };
 
@@ -137,6 +137,14 @@ impl Root {
         .detach();
     }
 
+    fn hold_sticker(&mut self, held: Option<TransferKey>, cx: &mut Context<Self>) {
+        self.held = held;
+        if let Some(place) = self.page {
+            self.people.talk(place).list.remeasure();
+        }
+        cx.notify();
+    }
+
     pub fn stuck(&self, transfer: &Transfer, picture: Arc<RenderImage>, cx: &mut Context<Self>) -> AnyElement {
         let key = transfer.key;
         let size = picture.size(0);
@@ -146,11 +154,7 @@ impl Root {
             .child(img(ImageSource::Render(picture)).id("picture").w(px(wide * scale)).h(px(tall * scale)))
             .on_click(cx.listener(move |root, _, _, cx| {
                 cx.stop_propagation();
-                root.held = (root.held != Some(key)).then_some(key);
-                if let Some(place) = root.page {
-                    root.people.talk(place).list.remeasure();
-                }
-                cx.notify();
+                root.hold_sticker((root.held != Some(key)).then_some(key), cx);
             }));
         let keep = match &transfer.flow {
             Flow::Kept(paths) if self.held == Some(key) && !transfer.mine => paths.first().cloned(),
@@ -158,11 +162,18 @@ impl Root {
         };
         let keep = keep.map(|path| {
             button("keep-sticker", "Keep this sticker", Tone::Quiet, cx).on_click(cx.listener(move |root, _, _, cx| {
-                root.held = None;
+                root.hold_sticker(None, cx);
                 root.keep_stickers(vec![path.clone()], cx);
             }))
         });
-        div().flex().flex_col().items_start().gap(px(6.)).child(shown).children(keep).into_any_element()
+        let reply = (self.held == Some(key) && self.can_write(transfer.place)).then(|| {
+            icon_button("reply-sticker", "reply", "Reply", cx).on_click(cx.listener(move |root, _, window, cx| {
+                root.hold_sticker(None, cx);
+                root.start_draft(Draft::Reply(key.id), window, cx);
+            }))
+        });
+        let acts = div().flex().gap(px(6.)).children(reply).children(keep);
+        div().flex().flex_col().items_start().gap(px(6.)).child(shown).child(acts).into_any_element()
     }
 }
 

@@ -22,6 +22,16 @@ pub enum What {
     Note(String),
 }
 
+impl What {
+    pub fn mark(&self) -> Option<u64> {
+        match self {
+            What::Text(said, _) => Some(said.mark),
+            What::File(key) => Some(key.id),
+            What::Note(_) => None,
+        }
+    }
+}
+
 pub struct Entry {
     pub at: u64,
     pub what: What,
@@ -52,11 +62,7 @@ impl Talk {
     }
 
     pub fn place_of(&self, mark: u64) -> Option<usize> {
-        self.entries.iter().rposition(|entry| match &entry.what {
-            What::Text(said, _) => said.mark == mark,
-            What::File(key) => key.id == mark,
-            What::Note(_) => false,
-        })
+        self.entries.iter().rposition(|entry| entry.what.mark() == Some(mark))
     }
 
     pub fn said(&self, mark: u64) -> Option<(&Said, &SharedString)> {
@@ -135,8 +141,8 @@ impl Face {
         is_sought(&self.name) || self.username.as_deref().is_some_and(is_sought)
     }
 
-    fn is_relayed(&self) -> bool {
-        self.signal.is_some_and(|signal| matches!(signal.way, Way::Ours | Way::Relay(_)))
+    pub fn is_relayed(&self) -> Option<bool> {
+        self.signal.map(|signal| matches!(signal.way, Way::Ours | Way::Relay(_)))
     }
 
     pub fn route(&self) -> Option<String> {
@@ -156,15 +162,19 @@ impl Face {
     }
 
     pub fn status(&self) -> &'static str {
+        match self.signal.map(|signal| signal.way).filter(|_| self.is_open()) {
+            Some(Way::Ours | Way::Relay(_)) => "Through a relay",
+            Some(Way::Near) if self.mood == Mood::Ready => "Connected on this network",
+            Some(Way::Direct) if self.mood == Mood::Ready => "Connected directly",
+            _ => self.presence(),
+        }
+    }
+
+    pub fn presence(&self) -> &'static str {
         match self.standing {
-            Standing::Open if self.is_relayed() => "Through a relay",
             Standing::Open if self.mood == Mood::Busy => "Connected, busy",
             Standing::Open if self.mood == Mood::Away => "Connected, away",
-            Standing::Open => match self.signal.map(|signal| signal.way) {
-                Some(Way::Near) => "Connected on this network",
-                Some(Way::Direct) => "Connected directly",
-                _ => "Connected",
-            },
+            Standing::Open => "Connected",
             Standing::Calling => "Connecting",
             Standing::Waiting => "Waiting for an answer",
             Standing::Asking => "Wants to connect",
@@ -177,7 +187,7 @@ impl Face {
     }
 }
 
-pub fn signal_name(strength: u8) -> &'static str {
+fn signal_name(strength: u8) -> &'static str {
     match strength {
         4.. => "Strong signal",
         3 => "Good signal",

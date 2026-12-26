@@ -16,7 +16,7 @@ Each release has a small text file, `tincan.seal`.
 
 ```
 9f2c…  a signature of everything below
-tincan 1.4.0
+tincan 1.5.0
 4be1…  tincan-linux-x64.tar.gz
 a07d…  tincan-windows-x64.exe
 ```
@@ -26,10 +26,10 @@ Each file is there with its SHA-256, a fingerprint that changes completely if on
 ```thread
 Tincan, GitHub
 Tincan -> GitHub: Which version is the newest?
-GitHub -> Tincan: 1.4.0
+GitHub -> Tincan: 1.5.0
 Tincan: Newer than mine. Show it, and wait for Update to be pressed
 Tincan -> GitHub: The seal, please
-Tincan: Does the signature fit? Does it say 1.4.0?
+Tincan: Does the signature fit? Does it say 1.5.0?
 Tincan -> GitHub: Now the file
 Tincan: Does the fingerprint fit? Then put it in place
 ```
@@ -51,7 +51,7 @@ If anything fails on the way, the old one gets its name back.
 
 ## Without being asked
 
-On Windows and Linux there is a switch in the settings, **Update by itself**. It is off until you turn it on. With it, nobody has to press Update: Tincan gets the new version, checks it in just the same way and puts it in place. It does not restart on its own, so no call is cut off. The new one is there the next time you open Tincan.
+On Windows and Linux there is a switch in the settings, **Update by itself**. It is off until you turn it on. With it, nobody has to press Update: Tincan gets the new version, checks it in just the same way and puts it in place. It does not restart on its own, so no call is cut off. The new one is there the next time you open Tincan, or at once when you press **Restart**.
 
 ## On other systems
 
@@ -59,4 +59,6 @@ On Android, Tincan gets the file, checks the seal and hands it to the phone. The
 
 ## What GitHub learns
 
-Tincan asks when it starts and every six hours. GitHub sees an IP address and nothing about you. If you set yourself to offline, it does not ask at all.
+Tincan asks when it starts, every six hours, and when you press **Check for updates** in the settings. GitHub sees an IP address and nothing about you. If you set yourself to offline, it asks only when you press.
+
+**What is new** opens the page of the release in your browser, with everything that changed.

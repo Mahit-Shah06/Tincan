@@ -2,7 +2,7 @@ use crate::clock;
 use crate::cord::Cords;
 use crate::hunt::Hunt;
 use crate::input::{FieldEvent, TextField};
-use crate::linen::{Places, patch, seam, show_photo};
+use crate::linen::{Places, patch, seam, sewing, show_photo};
 use crate::links::open_link;
 use crate::offline::Drift;
 use crate::pane::{Pane, Part};
@@ -16,7 +16,7 @@ use futures::{StreamExt, channel::mpsc::UnboundedReceiver};
 use gpui::{prelude::*, *};
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 use tincan_core::{
@@ -27,8 +27,15 @@ use tincan_core::{
 const MISSED: u64 = 15_000;
 const SETTLES: Duration = Duration::from_millis(1200);
 const LATEST: &str = "https://github.com/SpreadSheets600/Tincan/releases/latest";
+const NOTES: &str = "https://github.com/SpreadSheets600/Tincan/releases/tag/v";
 pub const RENEWS: bool = CAN_UPDATE && cfg!(not(target_os = "android"));
 pub const UPDATES: &str = if CAN_UPDATE { "Update" } else { "Get it" };
+pub const STARTS: &str = if cfg!(target_os = "android") {
+    "Your phone asks whether to install it."
+} else {
+    "It starts when you open Tincan again."
+};
+pub const BEGINS: &str = if cfg!(target_os = "android") { "Install" } else { "Restart" };
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Draft {
@@ -89,8 +96,10 @@ pub struct Root {
     pub recording: Option<(f32, Duration)>,
     pub listening: Option<(TransferKey, f32)>,
     pub newer: Option<String>,
-    later: bool,
+    put_off: Option<String>,
+    pub looking: bool,
     pub coming: Option<u8>,
+    pub ready: Option<PathBuf>,
     unasked: bool,
     typed: Option<Instant>,
     pub sure: Option<&'static str>,
@@ -209,8 +218,10 @@ impl Root {
             recording: None,
             listening: None,
             newer: None,
-            later: false,
+            put_off: None,
+            looking: false,
             coming: None,
+            ready: None,
             unasked: false,
             typed: None,
             sure: None,
@@ -497,11 +508,7 @@ impl Root {
                     self.jump(*place, mark);
                 }
             }
-            Event::Newer(version) if self.coming.is_none() => {
-                self.newer = Some(version.clone());
-                self.later = false;
-                self.renew(cx);
-            }
+            Event::Newer(newer) => self.hear_of_newer(newer, cx),
             Event::Update(update) => self.follow_update(update, cx),
             Event::Problem(text) => self.say(text.clone(), cx),
             _ => {}
@@ -598,10 +605,38 @@ impl Root {
         cx.notify();
     }
 
+    pub fn look_for_newer(&mut self, cx: &mut Context<Self>) {
+        self.looking = true;
+        self.handle.tell(Command::Check);
+        cx.notify();
+    }
+
+    fn hear_of_newer(&mut self, newer: &Result<Option<String>, String>, cx: &mut Context<Self>) {
+        let is_asked = std::mem::take(&mut self.looking);
+        match newer {
+            Ok(Some(version)) if self.coming.is_none() => {
+                self.newer = Some(version.clone());
+                self.renew(cx);
+            }
+            Ok(None) if is_asked => self.say("You have the newest Tincan.", cx),
+            Err(why) if is_asked => self.say(format!("GitHub did not say whether there is a newer one: {why}"), cx),
+            _ => {}
+        }
+    }
+
+    pub fn show_notes(&self, cx: &App) {
+        let version = self.newer.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+        open_link(&format!("{NOTES}{version}"), cx);
+    }
+
     pub fn renew(&mut self, cx: &mut Context<Self>) {
-        if RENEWS && self.people.saved.renews && self.newer.is_some() && self.coming.is_none() {
+        if let Some(version) = self.newer.clone()
+            && RENEWS
+            && self.people.saved.renews
+            && self.coming.is_none()
+        {
             self.unasked = true;
-            self.fetch_newer(cx);
+            self.fetch(version, cx);
         }
     }
 
@@ -611,13 +646,11 @@ impl Root {
             return open_link(LATEST, cx);
         }
         self.unasked = false;
-        self.say(format!("Getting Tincan {version}"), cx);
-        self.fetch_newer(cx);
+        self.put_off = None;
+        self.fetch(version, cx);
     }
 
-    fn fetch_newer(&mut self, cx: &mut Context<Self>) {
-        let Some(version) = self.newer.clone() else { return };
-        self.later = true;
+    fn fetch(&mut self, version: String, cx: &mut Context<Self>) {
         self.coming = Some(0);
         self.handle.tell(Command::Update(version));
         cx.notify();
@@ -625,17 +658,18 @@ impl Root {
 
     fn follow_update(&mut self, update: &Update, cx: &mut Context<Self>) {
         match update {
-            Update::Part(part) => {
-                self.coming = Some(*part);
-                if !self.unasked {
-                    self.say(format!("Getting the new Tincan: {part}%"), cx);
+            Update::Part(part) => self.coming = Some(*part),
+            Update::Ready(path) => {
+                self.coming = Some(100);
+                self.ready = Some(path.clone());
+                let is_writing = !self.composer.read(cx).text().is_empty();
+                if !self.unasked && self.people.on_call.is_none() && !is_writing {
+                    self.use_newer(cx);
                 }
             }
-            Update::Ready(path) => self.use_newer(path, cx),
             Update::Failed(why) if self.unasked => {
                 log::info!("could not update by itself: {why}");
                 self.coming = None;
-                self.later = false;
             }
             Update::Failed(why) => {
                 self.coming = None;
@@ -646,20 +680,18 @@ impl Root {
     }
 
     #[cfg(target_os = "android")]
-    fn use_newer(&mut self, package: &Path, cx: &mut Context<Self>) {
-        self.coming = None;
-        self.say("Your phone asks whether to install it.", cx);
-        crate::android::install(package);
+    pub fn use_newer(&mut self, _: &mut Context<Self>) {
+        if let Some(package) = &self.ready {
+            crate::android::install(package);
+        }
     }
 
     #[cfg(not(target_os = "android"))]
-    fn use_newer(&mut self, program: &Path, cx: &mut Context<Self>) {
-        let is_writing = !self.composer.read(cx).text().is_empty();
-        if self.unasked || self.people.on_call.is_some() || is_writing {
-            return self.say("The new Tincan is ready. It starts when you quit and open it again.", cx);
+    pub fn use_newer(&mut self, cx: &mut Context<Self>) {
+        if let Some(program) = self.ready.clone() {
+            crate::AGAIN.set(program).ok();
+            cx.quit();
         }
-        crate::AGAIN.set(program.into()).ok();
-        cx.quit();
     }
 
     pub fn go(&mut self, page: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1056,21 +1088,7 @@ impl Root {
                 cx,
             ));
         }
-        if let (Some(version), Some(me), false) = (&self.newer, self.me, self.later) {
-            cards.push(self.ask(
-                ("ask", cards.len()),
-                me,
-                format!("Tincan {version} is out"),
-                (UPDATES, "Later", None),
-                |root, yes, _, cx| {
-                    root.later = true;
-                    if yes {
-                        root.get_newer(cx);
-                    }
-                },
-                cx,
-            ));
-        }
+        cards.extend(self.fresh(cx));
         let wide = (window.viewport_size().width - px(24.)).min(px(380.));
         div()
             .absolute()
@@ -1081,6 +1099,54 @@ impl Root {
             .flex_col()
             .gap(px(10.))
             .children(cards)
+    }
+
+    fn fresh(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let version = self.newer.as_ref().filter(|_| self.newer != self.put_off)?;
+        let is_ready = self.ready.is_some();
+        if self.unasked && self.coming.is_some() && !is_ready {
+            return None;
+        }
+        let colors = palette(cx);
+        let (heading, news) = match self.coming {
+            None => (format!("Tincan {version} is out"), format!("You have {}.", env!("CARGO_PKG_VERSION"))),
+            Some(_) if is_ready => (format!("Tincan {version} is ready"), STARTS.to_owned()),
+            Some(part) => (format!("Getting Tincan {version}"), format!("{part}%")),
+        };
+        let act = match self.coming {
+            None => Some(
+                button("update", UPDATES, Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.get_newer(cx))),
+            ),
+            Some(_) => is_ready.then(|| {
+                button("begin", BEGINS, Tone::Thread, cx).on_click(cx.listener(|root, _, _, cx| root.use_newer(cx)))
+            }),
+        };
+        let bar = self
+            .coming
+            .filter(|_| !is_ready)
+            .map(|part| sewing(f32::from(part) / 100., colors.thread, colors.ink.opacity(0.35)));
+        let notes =
+            button("notes", "What is new", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.show_notes(cx)));
+        let later = button("later", "Later", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| {
+            root.put_off = root.newer.clone();
+            cx.notify();
+        }));
+        let card = felt(18., cx)
+            .id("fresh")
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .w_full()
+            .p(px(18.))
+            .child(
+                div()
+                    .child(title(heading, 20.))
+                    .child(div().mt(px(3.)).text_size(px(14.)).text_color(colors.soft).child(news)),
+            )
+            .children(bar)
+            .child(div().flex().flex_wrap().gap(px(8.)).children(act).child(notes).child(later));
+        Some(arriving("card-fresh", card).into_any_element())
     }
 
     fn ask(

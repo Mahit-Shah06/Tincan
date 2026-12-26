@@ -242,7 +242,7 @@ impl Talk {
         }
     }
 
-    fn said(&self, place: Place, mark: u64) -> Option<Said> {
+    fn said(&self, place: Place, me: EndpointId, mark: u64) -> Option<Said> {
         let kept = self.letters.get(&mark)?;
         let from = kept.letter.from;
         let (mut text, answers) = match &kept.letter.body {
@@ -267,12 +267,16 @@ impl Talk {
         }
         reactions.retain(|_, people| !people.is_empty());
         let (at, arrived, text) = (kept.at, kept.arrived, text.clone());
-        let quoted = answers.and_then(|mark| self.quoted(mark));
+        let quoted = answers.and_then(|mark| self.quoted(place, me, mark));
         let reactions = reactions.into_iter().collect();
         Some(Said { place, mark, from, text, at, arrived, answers, quoted, edited, reactions })
     }
 
-    fn quoted(&self, mark: u64) -> Option<(EndpointId, String)> {
+    fn quoted(&self, place: Place, me: EndpointId, mark: u64) -> Option<(EndpointId, String)> {
+        if let Some(transfer) = self.transfer(place, me, mark) {
+            let from = if transfer.mine { me } else { transfer.key.peer };
+            return Some((from, transfer.title().chars().take(LONGEST_QUOTE).collect()));
+        }
         let letter = &self.letters.get(&mark)?.letter;
         let (Body::Text(first) | Body::Reply { text: first, .. }) = &letter.body else { return None };
         let newer = self.letters_about(mark).filter(|edit| edit.from == letter.from);
@@ -288,10 +292,13 @@ impl Talk {
         stamps
     }
 
+    fn transfer(&self, place: Place, me: EndpointId, id: u64) -> Option<Transfer> {
+        let kept = self.letters.get(&id).and_then(|kept| kept.transfer(place, id, me));
+        kept.or_else(|| self.files.values().find(|file| file.key.id == id).cloned())
+    }
+
     fn shown(&self, place: Place, me: EndpointId, id: u64) -> Option<Shown> {
-        let kept = || self.letters.get(&id)?.transfer(place, id, me);
-        let file = || self.files.values().find(|file| file.key.id == id).cloned();
-        self.said(place, id).map(Shown::Said).or_else(|| kept().or_else(file).map(Shown::Files))
+        self.said(place, me, id).map(Shown::Said).or_else(|| self.transfer(place, me, id).map(Shown::Files))
     }
 
     fn write(&self) -> Vec<u8> {
@@ -395,8 +402,8 @@ impl Talks {
             || talk.letters_about(mark).any(taken_back)
     }
 
-    pub fn said(&self, place: Place, mark: u64) -> Option<Said> {
-        self.talks.get(&place)?.said(place, mark)
+    pub fn said(&self, place: Place, me: EndpointId, mark: u64) -> Option<Said> {
+        self.talks.get(&place)?.said(place, me, mark)
     }
 
     pub fn places(&self) -> impl Iterator<Item = Place> {
@@ -545,7 +552,7 @@ mod tests {
         post(&mut talks, &ben, Body::React { of, with: Reaction::Heart, on: true });
         post(&mut talks, &ann, Body::React { of, with: Reaction::Fire, on: true });
         post(&mut talks, &ann, Body::React { of, with: Reaction::Fire, on: false });
-        let said = talks.said(place, of).unwrap();
+        let said = talks.said(place, ann.public(), of).unwrap();
         assert_eq!((said.text.as_str(), said.edited), ("a typo", true));
         assert_eq!(said.reactions, vec![(Reaction::Heart, vec![ben.public()])]);
 
@@ -557,7 +564,9 @@ mod tests {
         talks.erase(place, of);
         disk.settle();
         let mut talks = Talks::read(home.path(), disk.clone()).unwrap();
-        assert!(talks.said(place, of).is_none() && talks.page(place, ann.public(), None, None).0.is_empty());
+        assert!(
+            talks.said(place, ann.public(), of).is_none() && talks.page(place, ann.public(), None, None).0.is_empty()
+        );
         assert!(talks.have(7, 0).1.contains(&of));
         let kept = fs::read_to_string(home.path().join("talks").join(file_name(place))).unwrap();
         assert!(!kept.contains("typo") && !kept.contains("tpyo"));
@@ -631,6 +640,21 @@ mod tests {
         let answer = Letter::new(&key, Room::Direct, 999, Body::Reply { to: marks[3], text: "yes".into() });
         let mark = answer.mark(Room::Direct);
         talks.keep(place, Kept { letter: answer, at: 999, arrived: true, items: None });
-        assert_eq!(talks.said(place, mark).unwrap().quoted, Some((me, "Letter 3".into())));
+        assert_eq!(talks.said(place, me, mark).unwrap().quoted, Some((me, "Letter 3".into())));
+
+        let (peer, writer) = (SecretKey::generate().public(), key);
+        for (id, mine, names, quoted) in [
+            (7, false, vec!["a.txt".to_owned()], (peer, "a.txt")),
+            (8, true, vec!["a.txt".to_owned(), "b.txt".to_owned()], (me, "a.txt and 1 more")),
+        ] {
+            let key = TransferKey { peer, id };
+            let files = names.len() as u64;
+            talks.keep_file(&Transfer { key, place, mine, names, files, bytes: 1, at: 1000, flow: Flow::Queued });
+            let body = Body::Reply { to: id, text: "nice".into() };
+            let answer = Letter::new(&writer, Room::Direct, 1000 + id, body);
+            let mark = answer.mark(Room::Direct);
+            talks.keep(place, Kept { letter: answer, at: 1000, arrived: true, items: None });
+            assert_eq!(talks.said(place, me, mark).unwrap().quoted, Some((quoted.0, quoted.1.into())));
+        }
     }
 }

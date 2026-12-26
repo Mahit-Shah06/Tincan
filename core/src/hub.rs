@@ -115,6 +115,16 @@ impl Transfer {
         self.files == 1 && self.bytes <= crate::sticker::LARGEST_STICKER && crate::sticker::is_sticker(name)
     }
 
+    pub fn title(&self) -> String {
+        match &self.names[..] {
+            _ if self.voice().is_some() => "Voice message".into(),
+            _ if self.is_sticker() => "Sticker".into(),
+            [one] => one.clone(),
+            [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+            [] => "Files".into(),
+        }
+    }
+
     fn is_small_talk(&self) -> bool {
         self.voice().is_some() || self.is_sticker()
     }
@@ -209,6 +219,7 @@ pub enum Command {
     Silent(bool),
     Smooth(bool),
     Pace(u32),
+    Check,
     Update(String),
     Quit(oneshot::Sender<()>),
 }
@@ -259,7 +270,7 @@ pub enum Event {
     Sharing(Option<What>),
     Screen(EndpointId, Option<View>),
     Drawn(EndpointId),
-    Newer(String),
+    Newer(Result<Option<String>, String>),
     Update(Update),
     Problem(String),
 }
@@ -595,11 +606,11 @@ impl Hub {
     fn look_for_newer(&self) {
         let events = self.events.clone();
         tokio::spawn(async move {
-            match newer::newer().await {
-                Ok(Some(version)) => drop(events.unbounded_send(Event::Newer(version))),
-                Ok(None) => {}
-                Err(error) => log::info!("no word of a newer version: {error:#}"),
+            let newer = newer::newer().await.map_err(|error| format!("{error:#}"));
+            if let Err(error) = &newer {
+                log::info!("no word of a newer version: {error}");
             }
+            events.unbounded_send(Event::Newer(newer)).ok();
         });
     }
 
@@ -1418,6 +1429,7 @@ impl Hub {
                 self.saved.pace = Some(pace);
                 self.restyle();
             }
+            Command::Check => self.look_for_newer(),
             Command::Update(version) => self.update(version),
             Command::Quit(_) => {}
         }
