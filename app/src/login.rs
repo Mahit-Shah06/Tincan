@@ -86,11 +86,16 @@ impl Root {
         let on =
             turn("starts", "Start with the computer", starts, if starts { Start::Never } else { Start::Hidden }, cx);
         let hide = turn("hides", "Keep its window away", hides, if hides { Start::Open } else { Start::Hidden }, cx);
-        let hide = row(about("Keep its window away", "Starts minimised, and tells you when someone writes.", cx), hide);
+        let hidden = match self.perched {
+            true => "Waits by the clock, and tells you when someone writes.",
+            false => "Starts minimised, and tells you when someone writes.",
+        };
+        let hide = row(about("Keep its window away", hidden, cx), hide);
         div()
             .flex()
             .flex_col()
             .gap(px(24.))
+            .children(self.stays(cx))
             .child(row(about("Start with the computer", "Opens when you log in, so that friends reach you.", cx), on))
             .when(starts, |el| el.child(hide))
     }

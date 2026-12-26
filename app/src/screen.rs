@@ -117,7 +117,7 @@ impl Root {
         if let Some(place) = self.page.filter(|_| !on && window.is_window_active()) {
             self.people.talk(place).unread = 0;
         }
-        self.preview_own(window);
+        self.preview_own();
         self.show_controls(cx);
         cx.notify();
     }
@@ -127,9 +127,9 @@ impl Root {
         self.fill(true, window, cx);
     }
 
-    pub fn stop_filling_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn stop_filling_nothing(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let shows = if self.own_fills { self.screens.own.is_some() } else { !self.screens.is_empty() };
-        if self.filling && !shows {
+        if let Some(window) = window.filter(|_| self.filling && !shows) {
             self.fill(false, window, cx);
         }
     }
@@ -160,10 +160,10 @@ impl Root {
         .detach();
     }
 
-    pub fn preview_own(&self, window: &Window) {
+    pub fn preview_own(&self) {
         self.handle.tell(Command::Preview(match self.sharing {
             Some(_) if self.own_fills => Preview::Whole,
-            Some(_) if !self.unseen && window.is_window_active() => Preview::Small,
+            Some(_) if !self.unseen && self.awake => Preview::Small,
             _ => Preview::Off,
         }));
     }
@@ -213,7 +213,7 @@ impl Root {
 
     fn close_screen(&mut self, id: EndpointId, closed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.screens.close(id, closed, cx);
-        self.stop_filling_nothing(window, cx);
+        self.stop_filling_nothing(Some(window), cx);
         cx.notify();
     }
 
@@ -270,9 +270,9 @@ impl Root {
         Some(mirror)
     }
 
-    fn hide_own(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn hide_own(&mut self, cx: &mut Context<Self>) {
         self.unseen = true;
-        self.preview_own(window);
+        self.preview_own();
         cx.notify();
     }
 
@@ -285,8 +285,8 @@ impl Root {
             .rounded(px(10.))
             .child(self.mirror(160., window, cx)?)
             .on_click(cx.listener(|root, _, window, cx| root.fill_own(window, cx)));
-        let hide = button("hide-own", "Hide", Tone::Quiet, cx)
-            .on_click(cx.listener(|root, _, window, cx| root.hide_own(window, cx)));
+        let hide =
+            button("hide-own", "Hide", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.hide_own(cx)));
         let text = "What others see. This picture rests while you are in another window, theirs goes on.";
         let about = about("Your screen", text, cx);
         let felt = felt(16., cx).flex_none().mx(px(12.)).mb(px(10.)).p(px(10.)).flex().gap(px(14.)).items_center();
@@ -302,7 +302,7 @@ impl Root {
             .size(px(30.))
             .bg(palette(cx).paper)
             .occlude()
-            .on_click(cx.listener(|root, _, window, cx| root.hide_own(window, cx)));
+            .on_click(cx.listener(|root, _, _, cx| root.hide_own(cx)));
         let tile = pressable(div().id("own-screen"), "Fill the screen with yours", cx)
             .occlude()
             .absolute()

@@ -229,18 +229,17 @@ fn shown(keys: &str) -> String {
 }
 
 impl Root {
-    pub fn hear_keys(home: &Path, window: &Window, cx: &mut Context<Self>) {
+    pub fn hear_keys(home: &Path, cx: &mut Context<Self>) {
         let mut hears = match listen(home) {
             Ok(hears) => hears,
             Err(error) => return log::warn!("shortcuts do not work: {error:#}"),
         };
-        let window = window.window_handle();
         cx.spawn(async move |this, cx| {
             while let Some(does) = hears.next().await {
-                let heard = match does {
-                    Some(does) => this.update(cx, |root, cx| root.press(does, cx)),
-                    None => window.update(cx, |_, window, _| window.activate_window()),
-                };
+                let heard = this.update(cx, |root, cx| match does {
+                    Some(does) => root.press(does, cx),
+                    None => root.show(cx),
+                });
                 if heard.is_err() {
                     return;
                 }

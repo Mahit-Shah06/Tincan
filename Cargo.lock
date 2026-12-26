@@ -7564,6 +7564,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-registry 0.6.1",
  "winresource",
+ "zbus 6.8.0",
 ]
 
 [[package]]

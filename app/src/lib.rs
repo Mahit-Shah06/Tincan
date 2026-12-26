@@ -23,6 +23,8 @@ mod pane;
 #[cfg(windows)]
 mod pc;
 mod people;
+#[cfg(target_os = "linux")]
+mod perch;
 mod photo;
 mod reel;
 mod screen;
@@ -108,6 +110,21 @@ fn start_again(program: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn open_again(root: gpui::Entity<app::Root>, cx: &mut App) {
+    let opened = cx.open_window(window_options(cx), move |window, cx| {
+        root.update(cx, |root, cx| root.attach(window, cx));
+        root
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = opened.await {
+            log::error!("no window: {error:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
 fn start(
     home: PathBuf,
     handle: Handle,
@@ -121,9 +138,37 @@ fn start(
     }
     input::bind_keys(cx);
     sheet::bind_keys(cx);
+    let options = window_options(cx);
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| {
+            app::Root::new(
+                home,
+                handle,
+                events,
+                #[cfg(windows)]
+                pc::Pc::new(news, heard, window, cx),
+                window,
+                cx,
+            )
+        })
+    })
+    .detach_and_log_err(cx);
+    #[cfg(target_os = "linux")]
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
+    #[cfg(not(target_os = "linux"))]
+    cx.on_window_closed(|cx, _| {
+        if !cx.windows().iter().any(|window| window.downcast::<app::Root>().is_some()) {
+            cx.quit();
+        }
+    })
+    .detach();
+    cx.activate(true);
+}
+
+fn window_options(cx: &App) -> WindowOptions {
     let bounds =
         (!cfg!(target_os = "android")).then(|| WindowBounds::Windowed(Bounds::centered(None, first_size(), cx)));
-    let options = WindowOptions {
+    WindowOptions {
         window_bounds: bounds,
         #[cfg(windows)]
         show: !pc::starts_hidden(),
@@ -138,32 +183,7 @@ fn start(
         #[cfg(target_os = "linux")]
         icon: image::load_from_memory(include_bytes!("../../assets/icon.png")).ok().map(|icon| icon.to_rgba8().into()),
         ..Default::default()
-    };
-    cx.open_window(options, |window, cx| {
-        cx.new(|cx| {
-            #[cfg(target_os = "linux")]
-            if login::starts_hidden() {
-                window.on_next_frame(|window, _| window.minimize_window());
-            }
-            app::Root::new(
-                home,
-                handle,
-                events,
-                #[cfg(windows)]
-                pc::Pc::new(news, heard, window, cx),
-                window,
-                cx,
-            )
-        })
-    })
-    .detach_and_log_err(cx);
-    cx.on_window_closed(|cx, _| {
-        if !cx.windows().iter().any(|window| window.downcast::<app::Root>().is_some()) {
-            cx.quit();
-        }
-    })
-    .detach();
-    cx.activate(true);
+    }
 }
 
 fn first_size() -> Size<Pixels> {

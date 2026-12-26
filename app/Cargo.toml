@@ -29,6 +29,9 @@ env_logger = "0.11"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 whoami = "2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "6.8"
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 tray-icon = { version = "0.29", default-features = false }

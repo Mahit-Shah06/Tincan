@@ -83,6 +83,7 @@ The system calls **cpal** every few milliseconds and wants the next sound now. I
 | `gpui-mobile` | The same on Android |
 | `jiff` | Dates, times and time zones |
 | `unicode-segmentation` | Knows where one letter ends. An emoji of a family is one, made of seven characters |
+| `zbus` | On Linux, talks to the desktop about the icon by the clock |
 | `tray-icon`, `windows-registry`, `raw-window-handle` | The small things only Windows needs |
 | `android-activity`, `jni` | The way from Rust to Android and back |
 

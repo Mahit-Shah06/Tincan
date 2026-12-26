@@ -55,6 +55,10 @@ in it.
 On GNOME, **mute and hear nobody** take keys of your own under **Shortcuts** in the settings, and work from any window.
 On other Linux desktops, give `tincan mute` and `tincan deafen` a shortcut in the settings of the desktop.
 
+**Close the window and stay reachable.** Tincan waits by the clock, rings when a friend calls, and can start with the
+computer. Quit it with its icon. On Linux, this needs a desktop that shows such icons, like Ubuntu or KDE. Without one,
+closing the window quits Tincan.
+
 On Windows, Tincan stays out of the way of a game:
 
 - **Push to talk, mute and hear nobody** with keys or mouse buttons of your own, inside a game or any other window. They
@@ -66,8 +70,6 @@ On Windows, Tincan stays out of the way of a game:
 - **Screens are recorded, packed and watched on the graphics card**, by the part made for video, so the processor is left
   to the game. Without such a card, the processor does it.
 - **A big file does not drown a voice.** Files take what the line has to spare, and calls stay without delay.
-- **Close the window and stay reachable.** Tincan waits by the clock, rings when a friend calls, and can start with the
-  computer.
 
 ## Nobody misses anything
 
