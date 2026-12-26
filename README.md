@@ -82,8 +82,9 @@ On Windows, Tincan stays out of the way of a game:
   cut when you press **Disconnect**.
 - **Reply, react, change or delete** a message, also in groups. Swipe one towards the middle to reply, with a
   finger, a touchpad or the mouse. Files, pictures, voice messages and stickers can be answered too, and a click on what was
-  answered takes you there. Pictures are shown in the chat, links open with a click, and `Shift+Enter` starts a new line.
-  In an empty field, the up arrow changes the last message you sent.
+  answered takes you there. Pictures are shown in the chat, and `Shift+Enter` starts a new line. In an empty field,
+  the up arrow changes the last message you sent.
+- **See where a link goes.** The title and picture of a page or a film stand under the message, and a click opens it.
 - **Hear it.** A short sound when a message leaves or arrives, and when someone joins or leaves your call. Each has
   a switch of its own.
 - **Emojis and stickers** are next to the field. Any picture or GIF can be a sticker, and you can keep the ones you get.

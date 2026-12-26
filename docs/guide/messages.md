@@ -74,6 +74,14 @@ Any member can rename a group. The new name goes to the others as `Named`, toget
 
 An `@` in a group offers the names of its members. What is sent is plain text, `@Ben`, and nothing more. Each Tincan looks for its own name in what arrives, and tells you even if you have made the group quiet.
 
+## What a link leads to
+
+Under a message with a link stands a card with the title and the picture of the page. Nobody sends it along. Your own Tincan asks the website when the message comes into view, in [`peek.rs`](../../core/src/peek.rs), and so does your friend's.
+
+That means the website sees your IP address, as if you had opened the page. If you would rather not have that, switch off **Show what links lead to** in the settings under Network. While you are set to be offline, nothing is asked.
+
+A link could also point into your own home, at your router for example. So Tincan looks up the address first and asks only if it is a public one, again after every redirect. It reads at most 1 MB of a page and runs nothing in it.
+
 ## Stickers
 
 A sticker is a small file, a PNG or a GIF of at most 1 MB, with a name like `Sticker 4be19c02d7a35f68.png`. Tincan knows it by that name and shows it without a frame. From a friend or in a group it is fetched at once. From anybody else it waits for your yes, like every other file. It is kept in a folder of its own, not between your downloads.

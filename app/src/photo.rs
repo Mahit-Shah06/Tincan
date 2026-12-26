@@ -6,7 +6,12 @@ use image::{
     DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
 };
-use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    io::{BufRead, Cursor, Seek},
+    path::Path,
+    sync::Arc,
+};
 use tincan_core::{LARGEST_PHOTO, TransferKey};
 
 const SIDE: u32 = 256;
@@ -70,8 +75,16 @@ pub fn whole(path: &Path) -> Result<Vec<Frame>> {
     }
 }
 
+pub fn read(bytes: &[u8]) -> Result<RgbaImage> {
+    decoded(ImageReader::new(Cursor::new(bytes))).map(|image| small(&image))
+}
+
 pub fn open(path: &Path) -> Result<DynamicImage> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    decoded(ImageReader::open(path)?)
+}
+
+fn decoded(reader: ImageReader<impl BufRead + Seek>) -> Result<DynamicImage> {
+    let mut reader = reader.with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(WIDEST);
     limits.max_image_height = Some(WIDEST);

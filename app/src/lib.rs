@@ -23,6 +23,7 @@ mod over;
 mod pane;
 #[cfg(windows)]
 mod pc;
+mod peek;
 mod people;
 #[cfg(target_os = "linux")]
 mod perch;

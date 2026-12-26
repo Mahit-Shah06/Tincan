@@ -17,6 +17,7 @@ actions!(tincan, [Close, Search, SearchHere]);
 
 const ONLINE: &str = "A small server keeps your username, your picture and your line, never your password, and tells friends when you are online. A relay helps the two devices find a way to each other, and sees their IP addresses: Tincan's own, or one run by n0 when that does not answer. Files, messages and calls go straight between you. Where two networks do not allow that, the relay passes them on, locked so that it cannot read them.";
 const RELAY: &str = "Where no direct path works, a relay passes everything on: Tincan's own, or a slow public one when that does not answer. With the address of your own iroh relay, friends reach you through it too.";
+const PEEKS: &str = "A title and a picture under a message with a link. Your computer asks the website for them, so the website sees your IP address.";
 
 pub fn bind_keys(cx: &mut App) {
     let window = Some("Tincan");
@@ -870,6 +871,9 @@ impl Root {
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Online(!root.people.saved.online))));
         let hidden = switch("hidden", "Hide on this network", saved.hidden, cx)
             .on_click(cx.listener(|root, _, _, _| root.handle.tell(Command::Hide(!root.people.saved.hidden))));
+        let peeks = switch("peeks", "Show what links lead to", !saved.plain_links, cx).on_click(
+            cx.listener(|root, _, _, _| root.handle.tell(Command::PlainLinks(!root.people.saved.plain_links))),
+        );
         let link = button("link", "Copy", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.copy_link(cx)));
         let keep =
             button("keep-relay", "Save", Tone::Quiet, cx).on_click(cx.listener(|root, _, _, cx| root.keep_relay(cx)));
@@ -903,6 +907,7 @@ impl Root {
                 ),
                 link,
             ))
+            .child(row(about("Show what links lead to", PEEKS, cx), peeks).items_start())
             .when(saved.online, |el| el.child(own))
     }
 

@@ -9,6 +9,7 @@ mod link;
 mod newer;
 mod node;
 mod overhear;
+mod peek;
 mod safety;
 mod saved;
 mod screen;
@@ -28,6 +29,7 @@ pub use link::Link;
 pub use newer::CAN_UPDATE;
 pub use node::{Signal, Way, relay};
 pub use overhear::CAN_OVERHEAR;
+pub use peek::{Look, Peek};
 pub use safety::{Safety, safety};
 pub use saved::{
     Choice, Friend, Group, LARGEST_PHOTO, LONGEST_LINE, List, MOST_MEMBERS, Mood, Play, Profile, Saved, Shortcut,

@@ -205,6 +205,7 @@ pub struct Saved {
     pub tucked: bool,
     pub quiet: HashSet<Place>,
     pub rushes: bool,
+    pub plain_links: bool,
 }
 
 impl Saved {

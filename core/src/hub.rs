@@ -9,6 +9,7 @@ use crate::{
     newer,
     node::{self, Heard, Meeting, Net, Opened, Road, Signal, Welcome},
     overhear::{CAN_OVERHEAR, Overheard},
+    peek::{self, Peek},
     saved::{self, Choice, Friend, Group, List, Mood, Play, Profile, Saved},
     screen::{self, Preview, SCREEN, Share, Source, Style, View, What},
     talks::{Body, Bundle, LONGEST_FILE_NAME, MOST_NAMES, Reaction, Said, Shown, Stamp, Talks, now},
@@ -35,13 +36,14 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Semaphore, mpsc, oneshot},
     task::{AbortHandle, JoinHandle},
     time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
 const MOST_OFFERS: usize = 32;
 const MOST_ASKING: usize = 8;
+const MOST_PEEKS: usize = 4;
 const AGAIN: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(100);
 const RINGS_FOR: Duration = Duration::from_secs(120);
@@ -206,6 +208,8 @@ pub enum Command {
     Hush(bool),
     Hear(Cue, bool),
     Rush(bool),
+    PlainLinks(bool),
+    Peek(String),
     Volume(EndpointId, Kind, f32),
     Devices,
     Sound(Choice),
@@ -270,6 +274,7 @@ pub enum Event {
     Sharing(Option<What>),
     Screen(EndpointId, Option<View>),
     Drawn(EndpointId),
+    Peeked(String, Option<Arc<Peek>>),
     Newer(Result<Option<String>, String>),
     Update(Update),
     Problem(String),
@@ -460,6 +465,7 @@ struct Hub {
     dropped: HashMap<EndpointId, Instant>,
     hung: Option<(EndpointId, Instant)>,
     ringing: Option<EndpointId>,
+    peeking: Arc<Semaphore>,
 }
 
 async fn run(
@@ -523,6 +529,7 @@ async fn run(
         dropped: HashMap::new(),
         hung: None,
         ringing: None,
+        peeking: Arc::new(Semaphore::new(MOST_PEEKS)),
     };
     hub.keep_port();
     hub.keep();
@@ -623,6 +630,18 @@ impl Hub {
                 Err(error) => Update::Failed(format!("{error:#}")),
             };
             events.unbounded_send(Event::Update(update)).ok();
+        });
+    }
+
+    fn peek(&self, link: String) {
+        let (events, peeking) = (self.events.clone(), self.peeking.clone());
+        tokio::spawn(async move {
+            let Ok(_turn) = peeking.acquire().await else { return };
+            let peek = peek::peek(&link).await;
+            if let Err(error) = &peek {
+                log::debug!("nothing to show of a link: {error:#}");
+            }
+            events.unbounded_send(Event::Peeked(link, peek.ok().map(Arc::new))).ok();
         });
     }
 
@@ -1363,6 +1382,11 @@ impl Hub {
                 self.saved.rushes = rushes;
                 self.keep_and_tell();
             }
+            Command::PlainLinks(plain) => {
+                self.saved.plain_links = plain;
+                self.keep_and_tell();
+            }
+            Command::Peek(link) => self.peek(link),
             Command::Hush(hushed) => {
                 self.saved.hushed = hushed;
                 self.keep_and_tell();

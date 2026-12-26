@@ -500,6 +500,7 @@ impl Root {
     fn entry(&mut self, place: Place, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = palette(cx);
         let picture = self.picture(place, ix, cx);
+        let peeks = self.peeks(place, ix);
         if ix == 0 && std::mem::take(&mut self.people.talk(place).more) {
             self.handle.tell(Command::Back(place, None));
         }
@@ -613,6 +614,7 @@ impl Root {
                         root.put_away(cx);
                         root.picked = opens.then_some(mark);
                     }));
+                let peeks: Vec<_> = peeks.into_iter().map(|shown| self.peek_card(mark, shown, cx)).collect();
                 let folding = self.folding.as_ref().is_some_and(|(folding, _)| *folding == mark);
                 let bubble = div()
                     .relative()
@@ -626,6 +628,7 @@ impl Root {
                     .gap(px(4.))
                     .map(|el| if mine { el.items_end() } else { el.items_start() })
                     .child(bubble)
+                    .children(peeks)
                     .children(self.reactions(place, said, cx))
                     .into_any_element()
             }

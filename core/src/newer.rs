@@ -68,9 +68,9 @@ async fn latest() -> Result<String> {
 }
 
 pub struct Answer {
-    head: String,
-    body: Vec<u8>,
-    stream: MaybeTlsStream<TcpStream>,
+    pub head: String,
+    pub body: Vec<u8>,
+    pub stream: MaybeTlsStream<TcpStream>,
 }
 
 impl Answer {
@@ -80,25 +80,25 @@ impl Answer {
 }
 
 pub async fn ask(method: &str, host: &str, path: &str) -> Result<Answer> {
-    let asking = async {
-        let stream = TcpStream::connect((host, 443)).await?;
-        let mut stream = Connector::new()?.wrap(host, stream).await?;
-        let ask =
-            format!("{method} /{path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Tincan\r\nConnection: close\r\n\r\n");
-        stream.write_all(ask.as_bytes()).await?;
-        stream.flush().await?;
-        let mut answer = Vec::new();
-        let end = loop {
-            if let Some(at) = answer.windows(4).position(|end| end == b"\r\n\r\n") {
-                break at + 4;
-            }
-            let goes_on = answer.len() < MOST_BYTES && stream.read_buf(&mut answer).await? > 0;
-            ensure!(goes_on, "GitHub said nothing of use");
-        };
-        let body = answer.split_off(end);
-        Ok(Answer { head: String::from_utf8_lossy(&answer).into(), body, stream })
-    };
+    let asking = async { ask_over(TcpStream::connect((host, 443)).await?, method, host, path).await };
     timeout(PATIENCE, asking).await.context("GitHub does not answer")?
+}
+
+pub async fn ask_over(stream: TcpStream, method: &str, host: &str, path: &str) -> Result<Answer> {
+    let mut stream = Connector::new()?.wrap(host, stream).await?;
+    let ask = format!("{method} /{path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Tincan\r\nConnection: close\r\n\r\n");
+    stream.write_all(ask.as_bytes()).await?;
+    stream.flush().await?;
+    let mut answer = Vec::new();
+    let end = loop {
+        if let Some(at) = answer.windows(4).position(|end| end == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let goes_on = answer.len() < MOST_BYTES && stream.read_buf(&mut answer).await? > 0;
+        ensure!(goes_on, "the answer is of no use");
+    };
+    let body = answer.split_off(end);
+    Ok(Answer { head: String::from_utf8_lossy(&answer).into(), body, stream })
 }
 
 async fn download(place: &str, largest: usize, told: impl Fn(u8)) -> Result<Vec<u8>> {
@@ -135,7 +135,7 @@ async fn download(place: &str, largest: usize, told: impl Fn(u8)) -> Result<Vec<
     bail!("GitHub sends us around in circles")
 }
 
-fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+pub fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     let mut headers = head.lines().filter_map(|line| line.split_once(':'));
     headers.find(|(header, _)| header.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
 }

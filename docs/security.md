@@ -11,6 +11,7 @@ What Tincan protects, how, and where it stops. Last reviewed on 25 December 2026
 | Tincan's own relay, and the public ones run by n0 | The IP addresses and keys of two devices that look for each other. When their networks allow no direct path, also when and how much they send | Anything readable: messages, files, calls and screens are encrypted on your device, and only the other person can open them |
 | A relay that you or a friend runs | The same as Tincan's own | The same |
 | GitHub | Your IP address, when Tincan starts and every six hours, to ask which version is the newest, and when you press **Update** | Who you are: nothing else is sent, and nothing at all while you are set to be offline |
+| A website that somebody sends you a link to | Your IP address, and that the link was shown, once you see the message. Nothing with **Show what links lead to** off, or while you are set to be offline | Who you are, who sent it, and anything else in the chat |
 | Someone on the same Wi-Fi | Your name, key and local address, unless **Hide on this network** is on | Anything readable |
 | Someone who only knows your username | Your name, your line and your photo | Your key, your IP address, or whether you are online, until you let them in |
 

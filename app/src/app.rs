@@ -89,6 +89,7 @@ pub struct Root {
     pub swipe: Option<crate::swipe::Swipe>,
     pub draft: Draft,
     pub previews: Previews,
+    pub peeks: crate::peek::Peeks,
     pub glide: Option<crate::glide::Glide>,
     pub gaze: Option<crate::gaze::Gaze>,
     pub attached: Vec<PathBuf>,
@@ -212,6 +213,7 @@ impl Root {
             swipe: None,
             draft: Draft::New,
             previews: Previews::default(),
+            peeks: crate::peek::Peeks::default(),
             glide: None,
             gaze: None,
             attached: Vec::new(),
@@ -511,6 +513,8 @@ impl Root {
                     self.jump(*place, mark);
                 }
             }
+            Event::Peeked(link, Some(peek)) => return self.peeked(link.clone(), peek.clone(), cx),
+            Event::Peeked(..) => return,
             Event::Newer(newer) => self.hear_of_newer(newer, cx),
             Event::Update(update) => self.follow_update(update, cx),
             Event::Problem(text) => self.say(text.clone(), cx),
@@ -704,6 +708,7 @@ impl Root {
             self.drop_tape();
             self.look_away(cx);
             self.previews.clear(cx);
+            self.peeks.tidy(cx);
             self.glide = None;
         }
         if !self.find_field.read(cx).text().is_empty() {

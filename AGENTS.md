@@ -42,6 +42,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `core/src/graphics.rs` | Recording and encoding on the graphics card, on Windows |
 | `core/src/graphics/watch.rs` | Watching a screen on the graphics card, on Windows |
 | `core/src/vaapi.rs` | Encoding on the graphics card, on Linux |
+| `core/src/peek.rs` | What a link leads to: its title and picture, from public websites only |
 | `core/src/newer.rs` | Whether GitHub has a newer version, getting it, checking its seal and putting it in place |
 | `core/src/saved.rs` | Name, key, friends, groups and settings on disk |
 | `core/examples/peer.rs` | Someone who agrees to everything, for the screenshots |
@@ -53,6 +54,7 @@ Files, chat, calls and screens, straight from one computer to another. Rust and 
 | `app/src/sticker.rs` | Keeping stickers, and sending and showing them. They travel as files with a name from `core/src/sticker.rs` |
 | `app/src/writing.rs`, `input.rs` | Writing, pasting and recording a message, and every field for text |
 | `app/src/hunt.rs`, `links.rs` | Searching a chat, and links in messages |
+| `app/src/peek.rs` | The card under a message with a link |
 | `app/src/glide.rs` | Scrolling a chat smoothly, and the button to its newest message |
 | `app/src/mention.rs` | Mentioning someone in a group with `@` |
 | `app/src/offline.rs` | The bar that says you are not connected |
